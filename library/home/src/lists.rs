@@ -5,6 +5,7 @@
 //! that we know, in several ways, and remember which song it led to.
 
 use crate::home::{ids, path};
+use crate::missing::hidden;
 use crate::scan::folders;
 use crate::{Home, ListId, OwnList, Problem, Scan};
 use decks_types::AudioId;
@@ -40,7 +41,7 @@ pub enum Kind {
 pub struct List {
     pub name: String,
     pub kind: Kind,
-    /// One of the owner also has the songs whose files are gone (rule P7).
+    /// One of the owner also has the songs whose files are gone (rule P7), except those that the owner took out (M7).
     pub songs: Vec<AudioId>,
     /// The number of each place, only for one of the owner: see [`crate::Item`].
     pub items: Vec<u32>,
@@ -103,8 +104,11 @@ impl Home {
         all.sort_by(|a, b| by_name(&a.0, &b.0).then_with(|| (a.1, &a.2).cmp(&(b.1, &b.2))));
 
         // The owner's keep their names, and have different ones already.
+        // A song that the owner took out keeps its places. They are here again when its file is found.
+        let hidden = hidden(&self.db)?;
         let own = self.own_lists()?.into_iter().map(|OwnList { id, name, items }| {
-            let (items, songs) = items.into_iter().map(|item| (item.number, item.song)).unzip();
+            let shown = items.into_iter().filter(|item| there.contains(&item.song) || !hidden.contains(&item.song));
+            let (items, songs) = shown.map(|item| (item.number, item.song)).unzip();
             List { name, kind: Kind::Own(id), songs, items }
         });
         let mut lists: Vec<List> = own.collect();

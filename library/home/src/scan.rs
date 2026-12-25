@@ -1,6 +1,7 @@
 //! Looks for music in a folder. It analyses nothing, and only reads what is new or has changed (rule A10).
 
 use crate::home::{ids, path, today};
+use crate::missing::{came_back, hidden, single_files, take_over};
 use crate::{Home, Problem, Scan, lists};
 use decks_analyse::{Identity, MUSIC, identify};
 use decks_types::AudioId;
@@ -128,7 +129,42 @@ impl Home {
         if stop.load(Ordering::Relaxed) {
             return Ok(Scan { stopped: true, ..Scan::default() });
         }
+        self.read(Some(&folder), &music, &m3us, scan, all, stop, tell)
+    }
 
+    /// Adds these files alone, without the folders that they are in (rule M6). The rest is as in `scan`. For one in a
+    /// folder that was added, look through that folder.
+    pub fn scan_files(
+        &mut self,
+        files: &[PathBuf],
+        stop: &AtomicBool,
+        tell: &mut dyn FnMut(usize, usize),
+    ) -> Result<Scan, Problem> {
+        self.backup_if_due()?;
+        let (mut scan, mut music) = (Scan::default(), Vec::new());
+        for file in files {
+            let file = file.canonicalize().unwrap_or_else(|_| whole(file));
+            match why_not(&file) {
+                None => music.push(file),
+                Some(why) => scan.unreadable.push((file, why)),
+            }
+        }
+        self.read(None, &music, &[], scan, false, stop, tell)
+    }
+
+    /// Reads those of this music that are new or have changed. `folder`: the one that they were found in. Without one,
+    /// each of them was added alone.
+    #[allow(clippy::too_many_arguments)]
+    fn read(
+        &mut self,
+        folder: Option<&Path>,
+        music: &[PathBuf],
+        m3us: &[PathBuf],
+        mut scan: Scan,
+        all: bool,
+        stop: &AtomicBool,
+        tell: &mut dyn FnMut(usize, usize),
+    ) -> Result<Scan, Problem> {
         let (known, broken) = (self.known_files()?, self.broken_files()?);
         let mut had: HashMap<AudioId, HashSet<&Path>> = HashMap::new();
         for (path, file) in &known {
@@ -163,18 +199,18 @@ impl Home {
             }
             fresh.push(Fresh { path: file.clone(), stamp: stamp.map(Stamp::when_old_enough), found });
             if saved.elapsed() > SAVE {
-                self.save_files(&folder, &mut fresh, &mut scan.new)?;
+                self.save_files(folder, &mut fresh, &mut scan.new)?;
                 saved = Instant::now();
             }
         }
-        self.save_files(&folder, &mut fresh, &mut scan.new)?;
+        self.save_files(folder, &mut fresh, &mut scan.new)?;
         if !scan.stopped {
             tell(music.len(), music.len());
         }
         scan.unreadable.sort();
 
         let change = self.write()?;
-        let away = away(&change, Some(&folder))?;
+        let away = away(&change, folder)?;
         // Songs in files that weren't there at the last look.
         let was_there = |path: &Path, id| known.get(path).is_some_and(|file| file.there && file.id == id);
         let found = seen.iter().filter(|(path, id)| !was_there(path, **id)).map(|(_, id)| *id);
@@ -193,7 +229,7 @@ impl Home {
                 // In other folders, we only look whether it is still there. When its folder isn't there, nobody knows,
                 // and it stays as it was. Unless its song was found in a new place: then the folder has moved.
                 None => {
-                    let still = !path.starts_with(&folder) && path.is_file();
+                    let still = folder.is_none_or(|folder| !path.starts_with(folder)) && path.is_file();
                     file.there && (still || away(path) && !found.contains(&file.id))
                 }
             };
@@ -218,7 +254,11 @@ impl Home {
         for id in touched {
             tags_of_the_first(&change, id)?;
         }
-        lists::look_again(&change, &folder, &m3us, &away, &mut scan)?;
+        take_over(&change, folder, seen.keys().copied())?;
+        came_back(&change)?;
+        if let Some(folder) = folder {
+            lists::look_again(&change, folder, m3us, &away, &mut scan)?;
+        }
         if scan.stopped {
             // Some of them may lead to files that we didn't come to.
             scan.missing.clear();
@@ -247,12 +287,13 @@ impl Home {
         if done == 0 {
             return Err(Problem(format!("The folder {} isn't in the library.", folder.display())));
         }
-        let others = folders(&change)?;
+        let (others, alone) = (folders(&change)?, single_files(&change)?);
         let mut rows = change.prepare("SELECT path FROM files WHERE there")?;
         let files = rows.query_map([], |row| path(row, 0))?.collect::<Result<Vec<_>, _>>()?;
         drop(rows);
         // A folder can be inside another one that was added too.
-        for file in files.iter().filter(|file| !others.iter().any(|other| file.starts_with(other))) {
+        let stays = |file: &PathBuf| others.iter().any(|other| file.starts_with(other)) || alone.contains(file);
+        for file in files.iter().filter(|file| !stays(file)) {
             change.execute("UPDATE files SET there = 0 WHERE path = ?", [file.as_os_str().as_bytes()])?;
         }
         Ok(change.commit()?)
@@ -275,13 +316,20 @@ impl Home {
     }
 
     /// Saves what was read, and empties the list. Songs that nobody knew go into `new`.
-    fn save_files(&mut self, folder: &Path, fresh: &mut Vec<Fresh>, new: &mut Vec<AudioId>) -> Result<(), Problem> {
+    fn save_files(
+        &mut self,
+        folder: Option<&Path>,
+        fresh: &mut Vec<Fresh>,
+        new: &mut Vec<AudioId>,
+    ) -> Result<(), Problem> {
         let (decoder, today) = (self.decoder, today());
         let change = self.write()?;
-        let sql = "INSERT INTO folders (path, inode) VALUES (?, ?)
-                   ON CONFLICT (path) DO UPDATE SET inode = coalesce(excluded.inode, inode)";
-        let inode = inode(folder).filter(|_| !is_empty(folder));
-        change.execute(sql, params![folder.as_os_str().as_bytes(), inode])?;
+        if let Some(folder) = folder {
+            let sql = "INSERT INTO folders (path, inode) VALUES (?, ?)
+                       ON CONFLICT (path) DO UPDATE SET inode = coalesce(excluded.inode, inode)";
+            let inode = inode(folder).filter(|_| !is_empty(folder));
+            change.execute(sql, params![folder.as_os_str().as_bytes(), inode])?;
+        }
         for Fresh { path, stamp, found } in fresh.drain(..) {
             let name = path.as_os_str().as_bytes();
             change.prepare_cached("DELETE FROM unreadable WHERE path = ?")?.execute([name])?;
@@ -362,22 +410,56 @@ fn tags_of_the_first(change: &Connection, id: AudioId) -> rusqlite::Result<()> {
         .map(drop)
 }
 
-/// Known songs without a file.
+/// Known songs without a file, except those that the owner took out.
 fn gone(change: &Connection) -> rusqlite::Result<Vec<AudioId>> {
-    let there = ids(change, "SELECT id FROM files WHERE there")?;
+    let mut there = ids(change, "SELECT id FROM files WHERE there")?;
+    there.extend(hidden(change)?);
     let mut all = change.prepare("SELECT id FROM songs ORDER BY nr")?;
     let all = all.query_map([], |row| Ok(AudioId(row.get(0)?)))?;
     all.filter(|id| id.as_ref().map_or(true, |id| !there.contains(id))).collect()
 }
 
 /// The path from the top of the disk, without a `/` at its end. It doesn't have to exist.
-fn whole(path: &Path) -> PathBuf {
+pub(crate) fn whole(path: &Path) -> PathBuf {
     std::path::absolute(path).unwrap_or(path.into()).components().collect()
 }
 
 /// Music that we can't read. The owner has to hear why it isn't there.
 const OTHERS: [&str; 14] =
     ["ogg", "oga", "opus", "wma", "aifc", "m4p", "m4b", "ape", "wv", "mpc", "dsf", "dff", "mp2", "mka"];
+
+/// The end of its name, in small letters.
+fn ending(path: &Path) -> String {
+    path.extension().unwrap_or_default().to_string_lossy().to_lowercase()
+}
+
+fn is_music(path: &Path) -> bool {
+    MUSIC.contains(&ending(path).as_str())
+}
+
+/// Why this name of a file that is there says that we don't read it, when it is music.
+fn other_kind(path: &Path) -> Option<String> {
+    let other = OTHERS.iter().find(|other| ending(path) == **other)?;
+    Some(format!("This is a kind of music file that we don't read: {}.", other.to_uppercase()))
+}
+
+/// Why a file that the owner chose alone can't be added. The owner meant this one, so there is always a reason.
+fn why_not(file: &Path) -> Option<String> {
+    let Ok(about) = std::fs::metadata(file) else { return Some("This file isn't there.".into()) };
+    if !about.is_file() {
+        return Some("This is no file.".into());
+    }
+    if is_music(file) {
+        return None;
+    }
+    let list = "A playlist file needs its songs around it. Add the folder that it is in.";
+    let is_list = is_m3u(file).then(|| list.into());
+    Some(is_list.or_else(|| other_kind(file)).unwrap_or_else(|| "This isn't music.".into()))
+}
+
+fn is_m3u(path: &Path) -> bool {
+    ["m3u", "m3u8"].contains(&ending(path).as_str())
+}
 
 /// All music and M3U files, in the order of their names. What looks like music and isn't taken goes to `unreadable`. A
 /// link to a folder isn't followed: it could lead back.
@@ -404,8 +486,6 @@ fn look(
             return;
         }
         let (name, path) = (entry.file_name(), entry.path());
-        let ending = |path: &Path| path.extension().unwrap_or_default().to_string_lossy().to_lowercase();
-        let is_music = |path: &Path| MUSIC.contains(&ending(path).as_str());
         // A Mac hides these. `...And Justice` is a name like any other.
         if name.as_bytes().starts_with(b".") && !name.as_bytes().starts_with(b"..") {
             let inside = Path::new(OsStr::from_bytes(&name.as_bytes()[1..])).with_extension("");
@@ -423,7 +503,7 @@ fn look(
         let is_link = kind.is_some_and(|kind| kind.is_symlink());
         // For a link, what it leads to.
         let kind = if is_link { std::fs::metadata(&path).ok().map(|about| about.file_type()) } else { kind };
-        let wanted = is_music(&path) || ["m3u", "m3u8"].contains(&ending(&path).as_str());
+        let wanted = is_music(&path) || is_m3u(&path);
         match kind {
             Some(kind) if kind.is_dir() && is_link => {
                 let why = "This is a link to a folder, and links aren't followed. Look through that folder itself.";
@@ -433,8 +513,7 @@ fn look(
             Some(kind) if kind.is_file() && is_music(&path) => music.push(path),
             Some(kind) if kind.is_file() && wanted => m3us.push(path),
             Some(kind) if kind.is_file() => {
-                if let Some(other) = OTHERS.iter().find(|other| ending(&path) == **other) {
-                    let why = format!("This is a kind of music file that we don't read: {}.", other.to_uppercase());
+                if let Some(why) = other_kind(&path) {
                     unreadable.push((path, why));
                 }
             }
