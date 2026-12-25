@@ -474,12 +474,15 @@ def _needs(evening, samples):
 
     most, hungry = {}, []
     for (who, life), some in sorted(lives.items()):
-        share = max(((after["cpu"] - before["cpu"]) / (after["at"] - before["at"]) for before, after in zip(some, some[30:])), default=0)
+        if len(some) <= 30:
+            continue
+        share = max(((after["cpu"] - before["cpu"]) / (after["at"] - before["at"]) for before, after in zip(some, some[30:]))
         most[who] = max(most.get(who, 0), share)
         if share > SHARE:
             hungry.append(f"{name(who)}, life {life}: {share:.0%} of a processor")
-    checks.append(Check("No program needs much time of a processor", not hungry,
-                        "; ".join(hungry) or ", ".join(f"{name(who)} {share:.1%}" for who, share in most.items()) + " at most, over half a minute"))
+    looked = ", ".join(f"{name(who)} {share:.1%}" for who, share in most.items())
+    checks.append(Check("No program needs much time of a processor", False if hungry else True if looked else None,
+                        "; ".join(hungry) or (f"{looked} at most, over half a minute" if looked else "not judged, because no life was long enough")))
     return checks
 
 

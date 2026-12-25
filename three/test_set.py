@@ -553,7 +553,7 @@ class Sets(unittest.TestCase):
             f(13, "crash", "mixer", 0.7), f(15, "freeze", "B", 0.6), f(16.5, "freeze", "mixer", 1), f(17, "crash", "B", 1),
         )  # fmt: skip
         self.assertEqual(found, {}, self.said)
-        self.assertEqual(self.said.count("the mixer says"), 6, self.said)
+        self.assertEqual(self.said.count("later the mixer says"), 6, self.said)
 
     def test_a_program_that_ends_without_a_plan(self):
         for who in ("A", "mixer"):
