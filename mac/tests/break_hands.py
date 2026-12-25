@@ -1658,7 +1658,7 @@ def options():
         o.ref.sort(key=lambda ref: ref != 'origin/t3/mac-app')
         o.together = o.ref
         # A branch without anything new in the window looks like the common state.
-        new = lambda ref: subprocess.run(['git', 'diff', '--quiet', f'{o.ref[0]}...{ref}', '--', 'mac/window', 'mac/tests/pretend.js'], cwd=HERE, capture_output=True).returncode
+        new = lambda ref: subprocess.run(['git', 'diff', '--quiet', f'{o.ref[0]}...{ref}', '--', ':/mac/window', ':/mac/tests/pretend.js'], cwd=HERE, capture_output=True).returncode
         o.ref = [o.ref[0], *(filter(new, o.ref[1:]) if every else []), 'together']
         piece, pieces = map(int, o.part.split('/'))
         # Every machine needs the common state, to say what a branch changes.
