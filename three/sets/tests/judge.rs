@@ -5,6 +5,7 @@ use deck_sets::evening::word::one;
 use deck_sets::faults::Fault;
 use deck_sets::judge::check;
 use deck_sets::plan::{What, Who};
+use mixer_core::Channel;
 
 /// Plants the fault with these words in its name.
 fn finds(name: &str, seed: u64, minutes: f64, how: How) {
@@ -74,6 +75,11 @@ fn a_player_that_waits() {
 fn one_bit_and_3_ms() {
     finds("one changed bit", 1, 1.1, How::Calm);
     finds("a gap of 3 ms", 1, 1.1, How::Calm);
+}
+
+#[test]
+fn a_player_that_never_comes_back() {
+    finds("never heard again", 4, 1.0, How::Only(What::Crash(Who::Player(Channel::A))));
 }
 
 #[test]
