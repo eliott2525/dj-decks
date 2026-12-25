@@ -2,6 +2,10 @@
 from hand import asked, expect, load, run, until
 
 
+# So many seconds the page goes on without an answer: SILENT in core.js.
+SILENT = 1
+
+
 def mix(page, listen='separate'):
     """Deck A plays on a sound card with four outputs."""
     load(page, 0, 1)
@@ -22,13 +26,25 @@ def names(page):
 
 def test_a_song_beside_the_mix(page):
     mix(page)
-    page.evaluate('app.hear("5", 30)')
-    # A machine that does much else can stand still at first.
-    until(page, 'app.hearing?.time > 30.2 && heard.length > 5')
+    page.evaluate("""() => {
+        window.pictures = []
+        window.trip = 0
+        app.on('state', asked => { trip = Math.max(trip, app.now() - asked) })
+        app.on('frame', at => { if (app.hearing) pictures.push([at / 1000, app.hearing.time, heard.length]) })
+        app.hear('5', 30)
+    }""")
+    # Counted in pictures and not in seconds. The first WebKit on a fresh Linux machine compiles its shaders and shows
+    # nothing new for up to a second meanwhile. A second browser finds them in Mesa's cache and has no such pause.
+    until(page, 'pictures.length > 20', 20)
     assert asked(page, 'mixHear') == [{'id': '5', 'start': 30}] and 'audio' not in names(page)
-    # It goes on with each picture, and never back.
-    times = [one['time'] for one in page.evaluate('heard')]
-    assert len(times) > 5 and all(b > a - .02 for a, b in zip(times, times[1:])), times
+    pictures, slack = page.evaluate('[pictures, trip / 2000 + .02]')
+    assert 30 <= pictures[0][1] < 30 + SILENT + slack, pictures
+    # Each picture shows a new time. It never goes back and never faster than the clock, but for half the way of the
+    # slowest answer: nobody knows when on its way the program read the place.
+    for (at, time, told), (next_at, next_time, next_told) in zip(pictures, pictures[1:]):
+        assert next_told == told + 1, pictures
+        assert -slack < next_time - time < next_at - at + slack, (slack, pictures)
+    assert pictures[-1][1] > pictures[0][1], pictures
     # The deck goes its own way, and its buttons don't end it.
     page.evaluate('app.press(0, "play")')
     until(page, '!app.decks[0].busy')
