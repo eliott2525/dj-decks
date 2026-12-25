@@ -35,10 +35,16 @@ def turn(page, label, right, up, steps=8):
 
 def sent(page, op='mixTurn'):
     """What went to the program since the last look."""
-    page.wait_for_timeout(60)
+    page.evaluate('() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(done, 30))))')
     all = asked(page, op)
     page.evaluate('() => { pretend.asks.length = 0 }')
     return all
+
+
+def resize(page, width, height):
+    page.set_viewport_size({'width': width, 'height': height})
+    until(page, f'innerWidth === {width} && innerHeight === {height}')
+    page.evaluate('() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)))')
 
 
 def desk(page, name):
@@ -180,7 +186,7 @@ def test_the_volumes_of_the_top_bar(page):
     for name in ['Headphones volume', BLEND]:
         expect(named(page, name)).to_have_attribute('aria-disabled', 'true')
         turn(page, name, 30, 0)
-        named(page, name).dblclick()
+        page.mouse.dblclick(*middle(named(page, name)))
         named(page, name).press('End')
         page.mouse.wheel(0, 20)
     assert not sent(page)
@@ -281,7 +287,8 @@ def test_effects(page):
     seen = []
     for name, times in [('Longer', 6), ('Shorter', 9)]:
         for _ in range(times):
-            named(page, name).click()
+            # At the end it is switched off, and Playwright would wait for it.
+            page.mouse.click(*middle(named(page, name)))
             seen.append(time.text_content())
     assert seen == ['¾ beat', '1 beat', '2 beats', '4 beats', '4 beats', '4 beats', '2 beats', '1 beat', '¾ beat', '½ beat',
                     '¼ beat', '⅛ beat', '1/16 beat', '1/16 beat', '1/16 beat'], seen
@@ -360,6 +367,31 @@ def test_the_question_before_the_headphones_mix(page):
     page.locator('.plays [data-to=room]').click()
     expect(output).to_have_class('opens')
     expect(output).to_have_text('Headphones')
+
+
+@opens(before=BOTH, begins=SHOWN)
+def test_a_double_click_never_reaches_the_deck_below(page):
+    """The first click makes this lower, or closes it. The big waveform is under the second one, and a press there jumps."""
+    page.evaluate("""() => { window.through = []
+        for (const type of ['pointerdown', 'mousedown', 'click', 'dblclick'])
+            document.getElementById('decks').addEventListener(type, () => { through.push(type) }) }""")
+    page.locator('#output').click()
+    split = page.locator('.plays [data-to=split]')
+    x, y = middle(split)
+    split.dblclick()
+    expect(page.locator('.sure')).to_be_visible()
+    box = page.locator(POP).bounding_box()
+    assert y > box['y'] + box['height'], 'The second click would have been inside, so this shows nothing'
+    assert page.evaluate('through') == []
+    # A press of its own at the same place, later or elsewhere, counts.
+    page.wait_for_timeout(600)
+    page.mouse.click(x, y)
+    expect(page.locator(POP)).to_be_hidden()
+    assert page.evaluate('through') == ['pointerdown', 'mousedown', 'click']
+    page.locator('#output').click()
+    split.click()
+    page.mouse.click(x - 40, y)
+    assert page.evaluate('through').count('pointerdown') == 2
 
 
 @opens(begins=SHOWN)
@@ -454,6 +486,24 @@ def test_a_lost_output(page):
     expect(page.locator('.places')).to_have_text('No output is connected. Connect one, and it appears here.')
 
 
+CROWDED = """() => {
+  const box = element => element.getBoundingClientRect(), wrong = []
+  const bar = [...document.querySelectorAll('#sound > .way, #sound > button, #sound > .spot, #screens')].filter(one => box(one).width)
+  for (const row of [bar, ...document.querySelectorAll('#effects, #effects .fx')]) {
+      const all = Array.isArray(row) ? row : [...row.children].filter(one => box(one).width)
+      all.sort((a, b) => box(a).left - box(b).left).slice(1).forEach((one, n) => {
+          if (box(all[n]).right > box(one).left + .5) wrong.push(all[n].outerHTML.slice(0, 90) + ' lies on ' + one.outerHTML.slice(0, 90))
+      })
+  }
+  if (box(document.getElementById('screens')).right > innerWidth) wrong.push('The screens leave the window')
+  // What the output plays must be read in full.
+  const how = document.querySelector('#output em'), output = box(document.getElementById('output'))
+  if (how.scrollWidth > how.clientWidth || box(how.nextElementSibling).right > output.right - 2 || box(how).left < output.left) wrong.push('What the output plays is cut')
+  // And which effects are on, in every window that a Mac has unless its screen is smaller.
+  const on = document.querySelector('[aria-controls=effects] span')
+  if (innerWidth >= 1180 && on.scrollWidth > on.clientWidth) wrong.push('Which effects are on is cut')
+  return wrong
+}"""
 FULL = """() => { const { desk } = pretend; desk.late = 1234; desk.output.name = 'Sound card with a long name'; desk.output.alone = true
   desk.listen = 'phones'; desk.meters.roomHeld = desk.meters.phonesHeld = .5; Object.assign(desk.controls, { echo: [1, 1], reverb: [1, 1] }) }"""
 
@@ -469,28 +519,16 @@ def test_the_top_bar_has_room_for_everything(page):
             fx.click()
         for view in ['one', 'music', 'two']:
             page.evaluate('view => app.show(view)', view)
-            for width in range(960, 1800, 60):
-                page.set_viewport_size({'width': width, 'height': 680})
-                page.wait_for_timeout(40)
-                wrong = page.evaluate("""() => {
-                    const box = element => element.getBoundingClientRect(), wrong = []
-                    const bar = [...document.querySelectorAll('#sound > .way, #sound > button, #sound > .spot, #screens')].filter(one => box(one).width)
-                    for (const row of [bar, ...document.querySelectorAll('#effects, #effects .fx')]) {
-                        const all = Array.isArray(row) ? row : [...row.children].filter(one => box(one).width)
-                        all.sort((a, b) => box(a).left - box(b).left).slice(1).forEach((one, n) => {
-                            if (box(all[n]).right > box(one).left + .5) wrong.push(all[n].outerHTML.slice(0, 90) + ' lies on ' + one.outerHTML.slice(0, 90))
-                        })
-                    }
-                    if (box(document.getElementById('screens')).right > innerWidth) wrong.push('The screens leave the window')
-                    // What the output plays must be read in full.
-                    const how = document.querySelector('#output em'), output = box(document.getElementById('output'))
-                    if (how.scrollWidth > how.clientWidth || box(how).right > output.right || box(how).left < output.left) wrong.push('What the output plays is cut')
-                    return wrong
-                }""")
+            for width in [960, 1024, 1100, 1179, 1180, 1240, 1280, 1281, 1360, 1361, 1440, 1728]:
+                resize(page, width, 680)
+                # WebKit can need a moment more for a new size.
+                for _ in range(20):
+                    if not (wrong := page.evaluate(CROWDED)):
+                        break
+                    page.wait_for_timeout(50)
                 assert not wrong, (effects, view, width, wrong)
             for width in [1180, 1440]:
-                page.set_viewport_size({'width': width, 'height': 760 if width == 1180 else 900})
-                page.wait_for_timeout(40)
+                resize(page, width, 760 if width == 1180 else 900)
                 picture(page, f'full-{effects}-{view}-{width}')
 
 
@@ -499,7 +537,7 @@ def test_nothing_in_a_strip_lies_on_something_else(page):
     page.evaluate("""() => Object.assign(pretend.desk.controls, { echo: [1, 0], echoAmount: .5, low: [-1, 0], filter: [0, .4],
         fader: [.7, .6], gain: [.2, 0], blend: .4, cue: [0, 1] })""")
     for width, height in [(960, 560), (1180, 680), (1180, 760), (1440, 900), (1728, 1080)]:
-        page.set_viewport_size({'width': width, 'height': height})
+        resize(page, width, height)
         for view in ['two', 'one', 'music']:
             page.evaluate('view => app.show(view)', view)
             page.wait_for_timeout(120)
@@ -561,6 +599,7 @@ def test_another_screen_sends_nothing(page):
     # The headphones buttons are at the output now.
     page.locator('#output').click()
     expect(named(page, 'Headphones, deck B')).to_have_attribute('aria-pressed', 'true')
+    picture(page, 'library-output')
 
 
 @opens(before="pretend => { for (const name of ['filter', 'echo', 'reverb', 'echoAmount', 'echoBeats', 'reverbAmount', 'reverbLength']) delete pretend.desk.controls[name] }", begins=SHOWN)

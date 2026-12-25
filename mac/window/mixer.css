@@ -18,7 +18,8 @@
 #sound .way { position: relative; display: flex; align-items: center; gap: 8px; flex: none; color: var(--soft) } #sound .way small { font-size: 12px }
 /* Only while the limiter works, and where it moves nothing */
 #sound .way .limits { position: absolute; right: 0; bottom: -7px; padding: 1px 4px; border-radius: 4px; background: var(--on); color: #fff; font-size: 10px; font-weight: 600; line-height: 12px }
-#sound > .opens { flex: 0 1 auto; min-width: 62px; max-width: 170px }
+/* Which effects are on is worth more than the whole name of the output. */
+#sound > .opens { display: inline-flex; align-items: center; justify-content: center; flex: none; min-width: 62px; max-width: 184px } #sound > .opens > span { min-width: 0 }
 #sound .spot { position: relative; display: flex; min-width: 0 }
 #output { position: relative; min-width: 0; max-width: 270px } #output > .cut { min-width: 24px } #output em { flex: none; font-style: normal; color: var(--soft) }
 #output.loud { background: var(--on); color: #fff } #output:is(.loud, [aria-expanded=true]) em { color: #c4c4c9 }
@@ -35,12 +36,13 @@
 #effects .set > span { display: grid; place-items: center; min-width: 62px; height: 26px; background: #fff; box-shadow: 0 0 0 1px var(--edge) inset; color: var(--ink) } #effects .set > [aria-disabled=true] { color: #b4b4ba; cursor: default }
 #effects .close { margin-left: auto; background: none; box-shadow: none } #effects .close:hover { background: var(--up) }
 
+/* Up to here, everything that can be on at once needs the shorter sliders. */
+@media (max-width: 1360px) { #sound { gap: 9px } #sound .way { gap: 6px } #sound .way .slide { width: 58px } #sound > .opens, #output { padding: 0 8px } #output { gap: 6px } }
 @media (max-width: 1280px) {
-  #sound { gap: 9px } #sound .way { gap: 6px } #sound .way .slide { width: 58px }
   #effects { gap: 8px } #effects .fx { gap: 8px } #effects .slide { width: 62px } #effects .split { margin: 0 }
 }
 /* The Mac window ends at 1180. Only a small screen makes it narrower. */
 @media (max-width: 1179px) {
-  #sound .way .slide { width: 44px } #output { max-width: 200px } #sound > .opens { max-width: 110px }
+  #sound .way .slide { width: 44px } #sound .way > small:not(.limits), #late { display: none } #sound > .opens { max-width: 110px }
   #effects, #effects .fx { gap: 6px } #effects .slide { width: 40px } #effects .set > span { min-width: 56px }
 }
