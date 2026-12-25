@@ -57,24 +57,45 @@ impl Room {
 }
 
 /// How many frames this song needs, or why it can't be on a deck of this computer. `length` is that of the file, and
-/// `start` its first bytes.
-pub fn needs(track: &Track, length: u64, start: &[u8], room: &Room) -> Result<u64, String> {
+/// `start` its first bytes. When the length of the track is `guessed`, or not known, only a file that is too long at its
+/// shortest is refused. Any other ends at the third when it gets there (`Memory::stop_at`).
+pub fn needs(track: &Track, guessed: bool, length: u64, start: &[u8], room: &Room) -> Result<u64, String> {
     let rate = track.rate();
     if !RATES.contains(&rate) {
         return Err(format!("it says that it has {rate} samples a second"));
     }
-    let frames = match track.expected_len() {
+    let (frames, least) = match track.expected_len() {
         // A damaged head can promise any length, and a small file has room for it.
-        Some(says) => says.min(at_most(rate, length, start)),
-        None => roughly(rate, length, start),
+        Some(says) if !guessed => {
+            let frames = says.min(at_most(rate, length, start));
+            (frames, frames)
+        }
+        says => {
+            let frames = says.unwrap_or_else(|| roughly(rate, length, start));
+            (frames, frames.min(at_least(rate, length, start)))
+        }
     };
-    if frames > room.most_frames() {
+    if least > room.most_frames() {
         return Err(format!(
             "it is {} minutes long, and this computer has no room for that",
             frames / u64::from(rate) / 60
         ));
     }
-    Ok(frames)
+    Ok(frames.min(room.most_frames()))
+}
+
+/// The music in a file of this length is at least so long, in frames.
+fn at_least(rate: u32, length: u64, start: &[u8]) -> u64 {
+    if start.starts_with(b"RIFF") {
+        // Its length isn't a guess.
+        u64::MAX
+    } else if start.starts_with(b"fLaC") {
+        // 32 bits for both sides, and nothing of it packed.
+        length / 8
+    } else {
+        // 320 kilobits a second: an MP3 has no more, and who would pack an AAC with more?
+        in_frames(rate, length, 40_000)
+    }
 }
 
 /// No music is longer than this in a file of this length, in frames. When some is, it still ends at the third
@@ -170,7 +191,7 @@ mod tests {
         move |length, start, memory| {
             // Without its writer, it would be finished, and empty.
             let _open = &writer;
-            needs(&track, length, start, &Room::new(memory)).err()
+            needs(&track, false, length, start, &Room::new(memory)).err()
         }
     }
 
@@ -262,8 +283,10 @@ mod tests {
         assert_eq!(unknown(1000, &wav[..end + 1], PLAYER), None);
 
         assert_eq!(unknown(30 * 60 * 16_000, b"\xff\xfb", PLAYER), None);
-        assert!(unknown(100 * 60 * 16_000, b"\xff\xfb", PLAYER).is_some());
-        assert_eq!(unknown(50 * 60 * 88_200, b"fLaC", PLAYER), None);
-        assert!(unknown(100 * 60 * 88_200, b"fLaC", PLAYER).is_some());
+        // Two hours, or only 48 minutes with many more bits. Four hours are too long with any.
+        assert_eq!(unknown(120 * 60 * 16_000, b"\xff\xfb", PLAYER), None);
+        assert!(unknown(240 * 60 * 16_000, b"\xff\xfb", PLAYER).unwrap().contains("240 minutes"));
+        assert_eq!(unknown(100 * 60 * 88_200, b"fLaC", PLAYER), None);
+        assert!(unknown(300 * 60 * 88_200, b"fLaC", PLAYER).is_some());
     }
 }

@@ -56,8 +56,14 @@ const SILENCE_BLOCK: [Frame; 1024] = [SILENCE; 1024];
 pub struct Decoding {
     /// Ready to play from the start. The rest arrives while it plays.
     pub track: Arc<Track>,
+    /// The length that the track expects is a guess: an MP3 or AAC that doesn't say it has the bits of its first sound for all
+    /// of it. After a quiet start, that is many times too long.
+    pub guessed: bool,
     done: Arc<(Mutex<Option<Outcome>>, Condvar)>,
 }
+
+/// The track that can be played, and whether its length is a guess.
+type Ready = Result<(Arc<Track>, bool), Problem>;
 
 /// How a whole file went.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -99,7 +105,7 @@ pub fn open(path: &Path) -> Result<Decoding, Problem> {
 pub fn open_from(file: impl MediaSource + 'static) -> Result<Decoding, Problem> {
     let done = Arc::new((Mutex::new(None), Condvar::new()));
     let done_bg = done.clone();
-    let (ready_tx, ready_rx) = mpsc::sync_channel::<Result<Arc<Track>, Problem>>(1);
+    let (ready_tx, ready_rx) = mpsc::sync_channel::<Ready>(1);
 
     std::thread::Builder::new()
         .name("deck-decode".into())
@@ -122,7 +128,7 @@ pub fn open_from(file: impl MediaSource + 'static) -> Result<Decoding, Problem> 
         .map_err(|err| Problem::Unreadable(err.to_string()))?;
 
     match ready_rx.recv() {
-        Ok(Ok(track)) => Ok(Decoding { track, done }),
+        Ok(Ok((track, guessed))) => Ok(Decoding { track, guessed, done }),
         Ok(Err(problem)) => Err(problem),
         Err(_) => Err(Problem::Unknown(None)),
     }
@@ -219,7 +225,7 @@ impl Decoding {
 
     /// Lets go of the track, and waits for the end of the work. That comes early when nobody else holds the track.
     pub fn wait_without_track(self) -> Outcome {
-        let Decoding { track, done } = self;
+        let Decoding { track, done, .. } = self;
         drop(track);
         let (lock, cvar) = &*done;
         let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
@@ -255,7 +261,7 @@ fn finish_outcome(done: &(Mutex<Option<Outcome>>, Condvar), outcome: Outcome) {
 
 fn decode_file(
     mut file: impl MediaSource + 'static,
-    ready_tx: &mut Option<mpsc::SyncSender<Result<Arc<Track>, Problem>>>,
+    ready_tx: &mut Option<mpsc::SyncSender<Ready>>,
     done: &(Mutex<Option<Outcome>>, Condvar),
     outcome: &mut Outcome,
 ) {
@@ -318,6 +324,8 @@ fn decode_file(
     let mp3_delay = selected.mp3_delay;
     let mp3_padding = selected.mp3_padding;
     let exact_declared = selected.exact_declared;
+    // The tables of an M4A are its length, also when it was cut.
+    let guessed = declared_frames.is_some() && !exact_declared && format_id != FORMAT_ID_ISOMP4;
     // Only FLAC embeds per-frame sample numbers that allow detecting packets skipped by the demuxer.
     let trusted_gap_pts = format_id == FORMAT_ID_FLAC;
 
@@ -520,7 +528,7 @@ fn decode_file(
             // Move the Track handle out so only outside callers and TrackWriter hold references.
             sent_ready = true;
             if let Some(track) = state.track.take()
-                && tx.send(Ok(track)).is_err()
+                && tx.send(Ok((track, guessed))).is_err()
             {
                 abandoned = true;
                 break;
@@ -570,7 +578,7 @@ fn decode_file(
         if let Some(track) = state.track.take() {
             finish_outcome(done, outcome.clone());
             if let Some(tx) = ready_tx.take() {
-                let _ = tx.send(Ok(track));
+                let _ = tx.send(Ok((track, guessed)));
             }
             return;
         }
@@ -756,7 +764,7 @@ fn write_to_track(writer: &mut TrackWriter, frames: &[Frame], written: &mut u64,
     true
 }
 
-fn send_err(ready_tx: &mut Option<mpsc::SyncSender<Result<Arc<Track>, Problem>>>, problem: Problem) {
+fn send_err(ready_tx: &mut Option<mpsc::SyncSender<Ready>>, problem: Problem) {
     if let Some(tx) = ready_tx.take() {
         let _ = tx.send(Err(problem));
     }
@@ -1051,7 +1059,7 @@ mod tests {
         let _ = std::fs::remove_file(&path);
 
         let done = Arc::new((Mutex::new(None), Condvar::new()));
-        let (tx, rx) = mpsc::sync_channel::<Result<Arc<Track>, Problem>>(1);
+        let (tx, rx) = mpsc::sync_channel::<Ready>(1);
         // Drop the receiver before the first frame is even decoded.
         drop(rx);
 
