@@ -154,7 +154,7 @@ class Editor:
         self.page.wait_for_timeout(500)
 
     def home(self):
-        self.until(lambda: self.heads()[1] is not None and abs(self.heads()[1] - HOME) < .0015,
+        self.until(lambda: (head := self.heads()[1]) is not None and abs(head - HOME) < .0015,
                    lambda: f'the playhead stands at {self.heads()}')
 
     def untouched(self):
@@ -291,7 +291,9 @@ def listening(browser, theme):
     place = w.position()
     w.until(lambda: w.position() > place + .4, 'the sound stopped')
     near(w.view()[0], start, .001, 'the picture moves under the hand that looks')
-    assert w.heads()[1] is None or w.heads()[1] > HOME
+    # It is about to leave the window, so it can be gone at a second look.
+    head = w.heads()[1]
+    assert head is None or head > HOME
     assert count and len(w.asked('audio')) == 1
     w.at('#toPlayhead').click()
     w.home()
