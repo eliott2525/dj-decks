@@ -135,6 +135,8 @@ pub struct Report {
     /// Blocks at the end that nobody can play again, because a program that crashes doesn't write everything.
     pub cut: u64,
     pub pieces: [u64; 2],
+    /// So long after the last block pieces still came. Then the card had stopped asking.
+    pub rest: Nanos,
     /// The clock of the mixer at the last block.
     pub until: Nanos,
 }
@@ -388,7 +390,7 @@ impl Life {
     /// [`Step::NotYet`] it can be called again, and goes on where it was.
     pub fn step(&mut self, over: bool, ear: &mut impl Ear) -> Result<Step, String> {
         let Some([number, now, count, flags]) = self.desk.peek()? else {
-            return Ok(if over { Step::End } else { Step::NotYet });
+            return self.stops(if over { Step::End } else { Step::NotYet });
         };
         if count != NOTICED as u64 {
             return Err(format!("the file 'desk' has an entry of {count} numbers at block {number}"));
@@ -499,6 +501,21 @@ impl Life {
     fn stops(&mut self, how: Step) -> Result<Step, String> {
         if how == Step::End {
             self.report.cut = self.desk.ahead()? / 96;
+            // A block that only 'out' has can't be played again either.
+            let mut only = 0;
+            while let Some([_, _, frames, _]) = self.out.peek()? {
+                self.out.next(frames)?;
+                only += 1;
+            }
+            self.report.cut = self.report.cut.max(only);
+            let mut last = self.report.until;
+            for player in &mut self.players {
+                while let Some([_, _, count, now]) = player.file.peek()? {
+                    last = last.max(now);
+                    player.file.next(count)?;
+                }
+            }
+            self.report.rest = last - self.report.until;
         }
         Ok(how)
     }
