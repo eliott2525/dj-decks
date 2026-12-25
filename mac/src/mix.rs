@@ -28,7 +28,7 @@ use deck_core::Track;
 use deck_decode::Decoding;
 use deck_live::Nanos;
 use decks_types::Grid;
-use desk::{Desk, Songs};
+use desk::{Desk, LIST, REPLACED, Songs};
 use serde_json::Value;
 use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
@@ -44,6 +44,8 @@ enum Ask {
     Page(Request, Nanos),
     /// A load is on its way to the library. It ends with its answer.
     Coming(usize, Weak<()>),
+    /// The same for a listen in the headphones.
+    Asked(Weak<()>),
     /// The library has found the song for a load, or for a listen in the headphones.
     Song(Request, Result<(audio::Source, Song), String>),
     /// Its file is open.
@@ -64,6 +66,8 @@ pub struct Mix {
     /// The presses of Play and Cue that are on their way to the decks.
     starts: Arc<AtomicIsize>,
     songs: Arc<Mutex<Songs>>,
+    /// The newest load for each deck, and the newest listen.
+    newest: Arc<Mutex<[Weak<()>; 3]>>,
 }
 
 /// Whether a deck can start with this.
@@ -86,11 +90,22 @@ fn deck(request: &Request) -> Result<usize, String> {
     at.map(|n| n as usize).ok_or_else(|| "Choose a deck.".into())
 }
 
+/// Where the song of a load or a listen goes: a deck, or [`LIST`].
+fn way(request: &Request) -> Option<usize> {
+    if request.op == "mixHear" { Some(LIST) } else { deck(request).ok() }
+}
+
 impl Mix {
     pub fn start() -> Self {
         let (asks, incoming) = mpsc::channel();
         let desk = Desk::new(Box::new(card::System));
-        let mix = Self { asks: asks.clone(), sounding: desk.sounding(), starts: Arc::default(), songs: desk.songs() };
+        let mix = Self {
+            asks: asks.clone(),
+            sounding: desk.sounding(),
+            starts: Arc::default(),
+            songs: desk.songs(),
+            newest: Arc::default(),
+        };
         let ended = Ended(mix.clone());
         thread::spawn(move || {
             // The desk goes first, and its card with it. Then the presses that still wait, so that none is counted later.
@@ -136,16 +151,23 @@ impl Mix {
         self.send(Ask::Page(request, when));
     }
 
-    /// A load goes to the library first. The deck hears of it at once, so that Play after it never starts the song before.
+    /// A load and a listen go to the library first. The desk hears of them at once, so that Play after a load never starts
+    /// the song before, and nothing brings back a listen that has ended meanwhile.
     pub fn coming(&self, mut request: Request) -> Request {
-        if request.op == "mixLoad"
-            && let Ok(at) = deck(&request)
-        {
-            let load = Arc::new(());
-            self.send(Ask::Coming(at, Arc::downgrade(&load)));
-            request.coming = Some(load);
-        }
+        let Some(way) = way(&request) else { return request };
+        let wish = Arc::new(());
+        let newest = Arc::downgrade(&wish);
+        self.newest.lock().unwrap()[way] = newest.clone();
+        self.send(if way == LIST { Ask::Asked(newest) } else { Ask::Coming(way, newest) });
+        request.coming = Some(wish);
         request
+    }
+
+    /// Whether a newer load of the same deck, or a newer listen, was asked for. The library doesn't have to look at the
+    /// file then: that can take long, and the newer one waits behind it.
+    pub fn replaced(&self, request: &Request) -> bool {
+        let (Some(way), Some(wish)) = (way(request), &request.coming) else { return false };
+        !self.newest.lock().unwrap()[way].ptr_eq(&Arc::downgrade(wish))
     }
 
     /// Called by the thread that also saves corrections, so none can fall between this and [`Mix::regrid`].
@@ -235,7 +257,11 @@ fn answer(desk: &mut Desk, ask: Ask, asks: &mpsc::Sender<Ask>, waiting: &AtomicI
             request.reply(result);
         }
         Ask::Coming(at, load) => desk.coming(at, load),
+        Ask::Asked(listen) => desk.asked(listen),
         Ask::Song(request, found) if request.op == "mixHear" => {
+            if request.coming.as_ref().is_some_and(|listen| !desk.waits(listen)) {
+                return request.reply(Ok(Value::Bool(false)));
+            }
             let ready = desk.listen().and_then(|wish| {
                 let (source, song) = found?;
                 Ok((wish, source, place(&request, &song)?, song))
@@ -256,6 +282,9 @@ fn answer(desk: &mut Desk, ask: Ask, asks: &mpsc::Sender<Ask>, waiting: &AtomicI
         Ask::Song(request, found) => {
             let song = found.as_ref().ok().map(|(_, song)| song);
             let wish = deck(&request).and_then(|at| desk.wish(at, song));
+            if wish == Ok(REPLACED) {
+                return request.reply(Ok(Value::Bool(false)));
+            }
             let (wish, (source, song)) = match wish.and_then(|wish| Ok((wish, found?))) {
                 Ok(both) => both,
                 Err(why) => return request.reply(Err(why)),

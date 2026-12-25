@@ -49,6 +49,8 @@ struct Bench {
     /// The last number of the first channel before a card stopped.
     last: AtomicU32,
     opens: AtomicU64,
+    /// Blocks that cards asked for in [`Trial::run`], [`Trial::sleep`] and while the sound falls.
+    asked: AtomicU64,
     /// Goes up when everything is pulled out and plugged in again. A card from before is dead then, whatever its name.
     plugs: AtomicU64,
 }
@@ -87,6 +89,7 @@ impl Outputs for Arc<Bench> {
             let now = self.now();
             stage.fill(&mut out, row.channels, false, Some(now + length), || now);
             self.clock.fetch_add(length, Ordering::Relaxed);
+            self.asked.fetch_add(1, Ordering::Relaxed);
         }
         self.last.store(out[out.len() - row.channels].abs().to_bits(), Ordering::Relaxed);
     }
@@ -241,6 +244,7 @@ impl Trial {
                 all.extend(out.iter().skip(channel).step_by(row.channels));
             }
             self.bench.clock.fetch_add(length, Ordering::Relaxed);
+            self.bench.asked.fetch_add(1, Ordering::Relaxed);
             self.desk.tick();
         }
         all
@@ -286,6 +290,7 @@ impl Trial {
         let now = self.bench.now();
         let mut out = vec![1.0; BLOCK * row.channels];
         stage.fill(&mut out, row.channels, true, None, || now);
+        self.bench.asked.fetch_add(1, Ordering::Relaxed);
         out
     }
 
