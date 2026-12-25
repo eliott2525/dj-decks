@@ -68,6 +68,8 @@ struct Chosen {
     load: Option<u64>,
     /// The songs before it still fill the memory (D12).
     no_room: bool,
+    /// Since then, only the stick can keep it waiting.
+    since: Nanos,
 }
 
 /// A track that went to the deck.
@@ -323,7 +325,7 @@ impl Show {
             }
             Step::NoRoom(waits) => {
                 if let Some(chosen) = self.chosen.as_mut().filter(|chosen| chosen.ticket == ticket) {
-                    chosen.no_room = waits;
+                    (chosen.no_room, chosen.since) = (waits, now);
                 }
             }
             Step::Refused { why } => {
@@ -379,7 +381,9 @@ impl Show {
     /// Tells the deck how much of the newest track was read, as long as that grows.
     fn keep_up(&mut self, now: Nanos) {
         let gone = self.source.is_away();
-        let late = |chosen: &Chosen| chosen.load.is_none() && now.saturating_sub(chosen.at) >= LATE;
+        let late = |chosen: &Chosen| {
+            chosen.load.is_none() && now.saturating_sub(if chosen.no_room { chosen.at } else { chosen.since }) >= LATE
+        };
         let late = self.chosen.as_ref().filter(|chosen| late(chosen)).map(|chosen| chosen.no_room);
         let mut waits = !gone && late == Some(false);
         for landed in &mut self.landed {
@@ -452,8 +456,15 @@ impl Show {
                     };
                     self.says.chosen();
                     self.deck.coming(Some(when));
-                    self.chosen =
-                        Some(Chosen { ticket: self.music.load(id), song, id, at: when, load: None, no_room: false });
+                    self.chosen = Some(Chosen {
+                        ticket: self.music.load(id),
+                        song,
+                        id,
+                        at: when,
+                        load: None,
+                        no_room: false,
+                        since: when,
+                    });
                 }
                 Wish::Cover(id) => self.music.cover(id),
                 Wish::Small(id) => self.music.small(id),

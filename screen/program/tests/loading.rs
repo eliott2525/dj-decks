@@ -573,9 +573,11 @@ fn a_song_that_waits_for_memory_says_so_and_blames_nobody() {
     assert!(test.says("Loading") && test.says(words));
     test.wait(50_000);
     assert!(test.says(words) && !test.says(stick) && test.state() == State::Playing);
-    // From here on it is the stick again.
+    // From here on it is the stick again, and it has its time.
     test.feed.step(ticket, Step::NoRoom(false));
-    test.wait(2500);
+    test.wait(1900);
+    assert!(!test.says(stick));
+    test.wait(600);
     assert!(!test.says(words) && test.says(stick));
     test.feed.step(ticket, Step::NoRoom(true));
     test.wait(2500);
