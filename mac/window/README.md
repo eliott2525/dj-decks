@@ -14,6 +14,8 @@ bash tests/try.sh /tmp/decks-window
 
 Then open `/tmp/decks-window/index.html`. [A pretend program](../tests/pretend.js) answers, with 5,000 invented songs and no sound. Songs 4 to 9 are the awkward ones: no beats, no key, a very long title, a missing file, and two that aren't prepared yet. `?songs=0` starts empty. In a test, `pretend.asks` has every message that the window sent, `pretend.slow` makes the answers late, and `pretend.desk` is the state of the decks.
 
+The tests of each part are one file in [tests/page](../tests/page/hand.py), which belongs to the same owner as the part: `songs.py`, `decks.py` and so on. Push a commit to `export-check/page/<part>`, and GitHub runs all of them in Chromium and WebKit, without Rust.
+
 ## Parts
 
 | Part | Files |
@@ -54,7 +56,7 @@ A part makes its own elements, in its own place, and never touches those of anot
 
 `songs`, `song` (id), `playlists`, `open`, `view`, `decks` (another song on a deck), `state` (30 times a second, with the time of the question), `frame` (each picture), `wave` (id), `cover` (id), `hearing`, `progress`, `listening`, `ready`, `closing`.
 
-`load` and `loaded`: a song was asked for, and it is on the deck or didn't come. Both give the same `{deck, id, error}`.
+`loading` (deck): a song was asked for, or it is there, or it didn't come. `app.loading[deck]` is its id meanwhile, and `app.refused[deck]` says why it didn't come.
 
 ## Agreed, and not in the program yet
 
