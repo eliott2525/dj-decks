@@ -59,8 +59,8 @@ pub enum Identity {
     Unknown,
 }
 
-/// What happens to a song, in this order: `Open` or `Refused` comes first and once, or after `NoRoom`. `Read` always follows, once. After
-/// `Open`, `End` comes too, before or after `Read`.
+/// What happens to a song. `Open` or `Refused` comes once, and only `NoRoom` can come before it. Then `Read` always follows,
+/// once. After `Open`, `End` comes too, before or after `Read`.
 #[derive(Debug, Clone)]
 pub enum Step {
     /// With `true`, it waits, because the songs before it still fill the memory. With `false`, that is over. The stick and the

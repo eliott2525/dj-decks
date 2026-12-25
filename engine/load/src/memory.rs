@@ -33,6 +33,8 @@ struct Inside {
     blocks: Vec<Option<Block>>,
     /// How many are there.
     held: usize,
+    /// Which ones the decoder has had.
+    heard: Vec<bool>,
     /// The decoder waits for this one.
     wanted: Option<usize>,
     /// The decoder is here.
@@ -85,6 +87,7 @@ impl Memory {
         let inside = Inside {
             blocks: Vec::new(),
             held: 0,
+            heard: Vec::new(),
             wanted: None,
             place: 0,
             broken: None,
@@ -172,6 +175,7 @@ impl Memory {
     pub fn open(self: &Arc<Self>, length: u64) -> Source {
         let mut inside = self.inside();
         inside.blocks = vec![None; usize::try_from(length.div_ceil(BLOCK as u64)).unwrap_or(0)];
+        inside.heard = vec![false; inside.blocks.len()];
         inside.decoding = true;
         Source { memory: Arc::clone(self), length, place: 0, now: None }
     }
@@ -240,6 +244,10 @@ impl Memory {
                 return Work::Fetch(at);
             }
             match inside.blocks.get(next) {
+                None if inside.may_come_back() => {
+                    inside = self.wait(inside);
+                    continue;
+                }
                 None => return Work::Over,
                 Some(Some(block)) => return Work::Add(Arc::clone(block)),
                 Some(None) => {}
@@ -262,6 +270,12 @@ impl Inside {
     fn soon(&self) -> Option<usize> {
         let ahead = self.blocks.iter().enumerate().skip(self.place + 1).take(AHEAD);
         ahead.filter(|_| self.decoding).find(|(_, block)| block.is_none()).map(|(at, _)| at)
+    }
+
+    /// The decoder jumped over something that isn't in memory any more. It often looks at the end of a file first, and a long
+    /// file can be read to its end before it is back at the start.
+    fn may_come_back(&self) -> bool {
+        self.decoding && self.blocks.iter().zip(&self.heard).any(|(block, heard)| block.is_none() && !heard)
     }
 
     /// Drops a block that the decoder has passed. If possible, one that the checksum has too. Otherwise the last one of
@@ -336,6 +350,7 @@ impl Source {
             inside = self.memory.wait(inside);
         };
         inside.wanted = None;
+        inside.heard[at] = true;
         drop(inside);
         // The reader may have waited for the decoder to go on.
         self.memory.changed.notify_all();
@@ -440,8 +455,8 @@ mod tests {
     }
 
     /// Reads a long file with little memory, while `decoder` does what it does.
-    fn read(changes_after: usize, decoder: impl FnOnce(Source)) -> (Option<[u8; 16]>, usize) {
-        read_so(Arc::new(AtomicUsize::new(changes_after)), false, decoder)
+    fn read(decoder: impl FnOnce(Source)) -> (Option<[u8; 16]>, usize) {
+        read_so(Arc::new(AtomicUsize::new(usize::MAX)), false, decoder)
     }
 
     fn read_so(
@@ -484,7 +499,7 @@ mod tests {
 
     #[test]
     fn a_file_that_is_longer_than_the_memory_is_read_as_fast_as_it_is_decoded() {
-        let (read, held) = read(usize::MAX, |mut source| hears(&mut source, 0, LENGTH));
+        let (read, held) = read(|mut source| hears(&mut source, 0, LENGTH));
         assert_eq!(read, sum());
         assert!(held <= MOST, "{held} blocks were in memory");
     }
@@ -492,7 +507,7 @@ mod tests {
     #[test]
     fn what_was_dropped_is_read_again_and_must_be_the_same() {
         // Some files have at their end what the decoder needs first.
-        let (read_all, held) = read(usize::MAX, |mut source| {
+        let (read_all, held) = read(|mut source| {
             hears(&mut source, LENGTH - 5000, 5000);
             hears(&mut source, 0, 20 * BLOCK);
             hears(&mut source, 3 * BLOCK + 7, 100);
@@ -502,13 +517,31 @@ mod tests {
         // After it went back, a few more, because those that come later are needed too.
         assert!(held <= MOST + BEHIND + 1, "{held} blocks were in memory");
 
-        let (read_all, _) = read(21, |mut source| {
+        // Now the file is another one. Not all of these blocks are still in memory.
+        let changes_after = Arc::new(AtomicUsize::new(usize::MAX));
+        let (read_all, _) = read_so(Arc::clone(&changes_after), false, |mut source| {
             hears(&mut source, 0, 20 * BLOCK);
-            source.seek(SeekFrom::Start(0)).unwrap();
-            let problem = source.read(&mut [0; 10]).unwrap_err();
+            changes_after.store(0, Ordering::Relaxed);
+            let mut again = (0..20).map(|at| {
+                source.seek(SeekFrom::Start(at * BLOCK as u64)).unwrap();
+                source.read(&mut [0; 10])
+            });
+            let problem = again.find_map(Result::err).expect("another file");
             assert_eq!(problem.kind(), ErrorKind::InvalidData, "{problem}");
         });
         assert_eq!(read_all, None);
+    }
+
+    #[test]
+    fn a_decoder_that_is_late_back_from_the_end_still_gets_the_start() {
+        let (read, held) = read(|mut source| {
+            hears(&mut source, LENGTH - 5000, 5000);
+            // Long enough to read all of the file.
+            thread::sleep(Duration::from_millis(500));
+            hears(&mut source, 0, LENGTH);
+        });
+        assert_eq!(read, sum());
+        assert!(held <= MOST + BEHIND + 1, "{held} blocks were in memory");
     }
 
     #[test]
@@ -534,7 +567,7 @@ mod tests {
 
     #[test]
     fn a_long_file_that_nobody_decodes_any_more_is_still_compared() {
-        let (read, held) = read(usize::MAX, |mut source| hears(&mut source, 0, 100));
+        let (read, held) = read(|mut source| hears(&mut source, 0, 100));
         assert_eq!(read, sum());
         assert!(held <= MOST, "{held} blocks were in memory");
     }
@@ -542,7 +575,7 @@ mod tests {
     #[test]
     fn a_track_that_gets_longer_than_the_computer_can_hold_ends_there() {
         let (mut writer, track) = Track::new(44_100, None);
-        let (read, _) = read(usize::MAX, |mut source| {
+        let (read, _) = read(|mut source| {
             source.memory.stop_at(&track, 100_000);
             writer.push(&[deck_core::SILENCE; 90_000]).unwrap();
             hears(&mut source, 0, 5 * BLOCK);
