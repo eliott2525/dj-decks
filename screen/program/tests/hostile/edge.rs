@@ -114,6 +114,89 @@ fn cue_in_the_middle_of_a_turn_stays() {
     assert!((card.place() - cue - 0.18).abs() < 0.012, "after a rest it counts again: {}", card.place());
 }
 
+/// The drawn wheel tells of itself 60 times a second, and the real one 1000 times (rule B12). After the real one, the engine
+/// must know that. With the numbers of the real one, the record would stop and jump 60 times a second.
+#[test]
+fn the_drawn_edge_after_the_real_one_turns_evenly() {
+    let mut card = paused_at(20.0);
+    card.deck.set_wheel(deck_core::Wheel::JOG);
+    turn(&mut card, 0.1, 200);
+    card.wait(500);
+    let (mut speeds, mut told) = (Vec::new(), card.now);
+    for look in 0..60 {
+        // One second of music in a second, told each 16 ms.
+        let since = (card.now - std::mem::replace(&mut told, card.now)) as f64 / SECOND as f64;
+        card.deck.nudge(Edge { plays: 0.0, stands: since }, card.now);
+        for _ in 0..4 {
+            let (from, now) = (card.place(), card.now);
+            card.wait(3);
+            if look > 20 {
+                speeds.push((card.place() - from) / ((card.now - now) as f64 / SECOND as f64));
+            }
+        }
+    }
+    let ends = speeds.iter().fold((f64::MAX, f64::MIN), |(low, high), one| (low.min(*one), high.max(*one)));
+    println!("the record turns at {ends:?} times its speed");
+    assert!(ends.0 > 0.4 && ends.1 < 1.6, "{ends:?}");
+}
+
+/// A record that is thrown back over the start stands there for 1.5 ms before the deck gets it back. If it were let go
+/// in its turn, it would go on before the start, and the track would begin after a silence.
+#[test]
+fn a_throw_over_the_start_begins_the_track_soon() {
+    for speed in [2.0, 4.0, 8.0] {
+        for late in 0..8 {
+            let mut card = paused_at(1.0);
+            card.tap(Button::Play);
+            card.wait(200 + late * 3);
+            let (from, began) = (card.out.len(), card.now);
+            card.deck.wheel(0.0, Top::Down, card.now);
+            let gone = |now| -speed * TURN * (now - began) as f64 / SECOND as f64;
+            let mut top = Top::Holds;
+            let mut start = None;
+            while start.is_none_or(|start| card.now < start + 300 * MS) {
+                card.wait(1);
+                card.deck.wheel(gone(card.now), top, card.now);
+                if card.now > began + 50 * MS {
+                    top = Top::Throws;
+                }
+                if start.is_none() && card.place() == 0.0 {
+                    start = Some(card.now);
+                }
+            }
+            let silent = card.out[from..].iter().filter(|frame| **frame == [0.0; 2]).count();
+            // 2 ms of it are on purpose: nothing of the first beat is cut.
+            assert!(silent < 8 * 48, "{speed} turns a second, {late}: {:.1} ms of silence", silent as f64 / 48.0);
+        }
+    }
+}
+
+/// The wheel still turns from a throw of the last track, and the sound card breaks. The new card must not take the wheel for
+/// a hand on the new track.
+#[test]
+fn a_load_ends_a_throw_also_for_a_new_card() {
+    let mut card = paused_at(20.0);
+    card.tap(Button::Play);
+    card.wait(200);
+    let began = card.now;
+    let throw = |card: &mut Card, top, ms| {
+        for _ in 0..ms {
+            card.wait(1);
+            card.deck.wheel(-2.0 * TURN * (card.now - began) as f64 / SECOND as f64, top, card.now);
+        }
+    };
+    card.deck.wheel(0.0, Top::Down, card.now);
+    throw(&mut card, Top::Holds, 60);
+    throw(&mut card, Top::Throws, 60);
+    card.load(tone(30));
+    throw(&mut card, Top::Throws, 60);
+    assert_eq!((card.place(), card.state()), (0.0, State::Paused));
+    card.breaks(10);
+    throw(&mut card, Top::Throws, 300);
+    let status = card.deck.deck(card.now).0.status;
+    assert_eq!((status.position, status.state, status.hand), (0.0, State::Paused, false));
+}
+
 /// Play while the edge turns: from there on it is a nudge. No jump, and no click.
 #[test]
 fn play_makes_a_nudge_of_it() {

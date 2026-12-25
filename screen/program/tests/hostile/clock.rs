@@ -43,7 +43,7 @@ impl Card {
     }
 
     /// The card breaks and keeps the engine. This long later, another one is there.
-    fn breaks(&mut self, ms: u64) {
+    pub fn breaks(&mut self, ms: u64) {
         let end = self.now + ms * MS;
         while self.now < end {
             self.now += 10 * MS;
