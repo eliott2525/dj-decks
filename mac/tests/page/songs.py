@@ -735,7 +735,13 @@ def test_every_way_out_of_the_menu_keeps_the_new_playlist(page):
     page.keyboard.press('Tab')
     page.keyboard.press('Space')
     quiet(page)
-    assert playlist(page, 'With Tab') == ['12'] and made() == 4
+    assert playlist(page, 'With Tab') == ['12']
+    # Another Tab leaves the menu, so it closes, and the name is kept.
+    name_a_new_one(page, 'With two Tabs')
+    page.keyboard.press('Tab')
+    page.keyboard.press('Tab')
+    quiet(page)
+    assert playlist(page, 'With two Tabs') == ['12'] and menu.is_hidden()
     # Each one is made once. Escape makes none, and neither does a menu that is closed after it.
     name_a_new_one(page, 'Oops')
     page.keyboard.press('Escape')
@@ -743,7 +749,7 @@ def test_every_way_out_of_the_menu_keeps_the_new_playlist(page):
     page.keyboard.press('Shift+Enter')
     page.locator('#bar h1').click()
     page.wait_for_timeout(50)
-    assert made() == 4 and not asked(page, 'mixPress')
+    assert made() == 5 and not asked(page, 'mixPress')
 
 
 def test_a_name_in_the_menu_is_saved_when_decks_quits(page):

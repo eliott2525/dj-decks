@@ -27,7 +27,7 @@ app.part('list', () => {
       <button id="listSort" class="quiet opens" aria-haspopup="menu" aria-expanded="false"></button>
       <div id="listLook" class="seg" role="group" aria-label="Show as"><button data-look="list">List</button><button data-look="covers">Covers</button></div>
       <input id="search" type="search" placeholder="Search title or artist" aria-label="Search title or artist" autocomplete="off" spellcheck="false"></div>
-    <div id="list" tabindex="0" role="listbox" aria-multiselectable="true" aria-label="Songs"><div id="listNone" class="nothing" role="status" hidden>${icon(NOTE)}<h2></h2><p></p><button id="listAll" hidden>Go to All music</button></div><div id="sheet"><i id="listInsert" hidden></i></div></div>
+    <div id="list" tabindex="0" role="listbox" aria-multiselectable="true" aria-label="Songs"><div id="listNone" class="nothing" role="status" hidden>${icon(NOTE)}<h2></h2><p></p><button id="listAll" tabindex="0" hidden>Go to All music</button></div><div id="sheet"><i id="listInsert" hidden></i></div></div>
     <div id="listMenu" class="menu" role="menu" tabindex="-1" hidden></div>`
   const $ = id => document.getElementById(id)
   const list = $('list'), sheet = $('sheet'), search = $('search'), menu = $('listMenu'), insert = $('listInsert')
@@ -676,7 +676,9 @@ app.part('list', () => {
     // The key that opened the menu can still be down. It must not choose a line as well.
     if (event.key === 'Enter' && event.repeat) return event.preventDefault()
     if (event.key === 'Escape') typing = null
-    if (event.key === 'Escape' || event.key === 'Tab' && !typing) close()
+    // On a Mac, Tab goes past buttons by itself.
+    if (event.key === 'Tab' && !event.shiftKey && event.target.matches('.naming input')) event.target.nextElementSibling.focus()
+    else if (event.key === 'Escape' || event.key === 'Tab') close()
     else if (typing) return
     else if (to !== undefined) all[(to + all.length) % all.length]?.focus()
     else if (event.key.length === 1 && event.key !== ' ' && !event.metaKey) {
