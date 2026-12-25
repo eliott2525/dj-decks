@@ -2211,6 +2211,73 @@ mod tests {
         }
     }
 
+    /// Rule 57a with any two or three devices, any times between them, another card in the middle, and a copy that goes on
+    /// alone. No way is lost, the place never jumps, and at the end all is at rest.
+    #[test]
+    fn any_wheels_one_after_another_lose_no_way() {
+        let wheels = [Wheel::JOG, Wheel::TRACKPAD, Wheel { gap: 5.0, smooth: 0.0 }, Wheel { gap: 0.5, smooth: 50.0 }];
+        for seed in 0..300 {
+            let mut rng = Rng(seed);
+            let mut rate = 48_000;
+            let mut path = Path::new(rate);
+            let mut other = Path::new(rate);
+            let (mut ways, mut was) = (0.0, path.peek());
+            for touch in 1..=12 {
+                let wheel = wheels[(rng.next_u64() % 4) as usize];
+                let speed = (rng.next_u64() % 9) as f64 - 4.0;
+                let every = 1 + rng.next_u64() % 16;
+                let moves = 20 + rng.next_u64() % 100;
+                // It stands still before it goes, so that nothing glides. A hand that only leaves lets go or not.
+                let stays = 60;
+                let lets_go = rng.next_u64() % 2 == 0;
+                path.set_wheel(wheel);
+                let mut gone = 0.0;
+                for ms in 0..moves + stays + rng.next_u64() % 3 * 20 {
+                    if ms % every == 0 && ms <= moves {
+                        gone = speed * ms as f64 / 1000.0;
+                        path.push(Hand { touch, at: path.frame(), gone, on: true }).unwrap();
+                    }
+                    if ms == moves + stays && lets_go {
+                        path.push(Hand { touch, at: path.frame(), gone, on: false }).unwrap();
+                    }
+                    if rng.next_u64() % 400 == 0 {
+                        rate = if rate == 48_000 { 96_000 } else { 48_000 };
+                        path.set_rate(rate);
+                        other = Path::new(rate);
+                        was = path.peek();
+                    }
+                    if rng.next_u64() % 100 == 0 {
+                        other.move_like(&path);
+                        assert_eq!(other.peek(), path.peek(), "seed {seed}");
+                        // Until the next report, both go the same way.
+                        if ms > moves && ms + 1 < moves + stays {
+                            for _ in 0..rate / 1000 {
+                                assert_eq!(other.next_alone(), path.next(), "seed {seed}");
+                            }
+                            was = path.peek();
+                            continue;
+                        }
+                    }
+                    for _ in 0..rate / 1000 {
+                        let now = path.next();
+                        let went = (now.place - was.place) * f64::from(rate);
+                        // Without a `smooth`, a hand that reports every 16 ms goes by jerks.
+                        assert!(now.speed.is_finite() && went.abs() < 200.0, "seed {seed}, touch {touch}: {went}");
+                        was = now;
+                    }
+                }
+                ways += gone;
+            }
+            for _ in 0..rate / 5 {
+                path.next();
+            }
+            let end = path.peek();
+            assert!((end.place - ways).abs() < 1e-9 && end.speed == 0.0, "seed {seed}: {end:?}, not {ways}");
+            assert!(path.is_resting() && !path.old_moves, "seed {seed}");
+            assert!((path.hand_place() - ways).abs() < 1e-9, "seed {seed}");
+        }
+    }
+
     #[test]
     fn set_wheel_waits_for_rest_and_never_jumps_when_widening() {
         let rate = 48_000u32;
