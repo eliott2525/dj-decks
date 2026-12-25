@@ -39,6 +39,12 @@ async function begin() {
   for (const n of [0, 1]) app.press(n, 'play')
 }
 addEventListener('pointerdown', () => { presses++ }, true)
+const events = []
+let moves = 0
+for (const type of ['pointerdown', 'pointermove', 'pointerup', 'pointercancel', 'mouseup', 'click', 'lostpointercapture']) addEventListener(type, e => {
+  if (type === 'pointermove' && e.button < 0) { if (e.buttons) moves++; return }
+  events.push(`${type}:${e.button}/${e.buttons}@${Math.round(e.clientX)},${Math.round(e.clientY)}`)
+}, true)
 setInterval(() => {
   if (!window.pretend || typeof app === 'undefined' || !app.ready) return
   if (!begun) begin()
@@ -48,7 +54,9 @@ setInterval(() => {
   const list = document.getElementById('list').getBoundingClientRect(), seen = Array.from(document.querySelectorAll('.row'), row => [row, row.getBoundingClientRect()])
     .filter(([, box]) => box.top >= list.top && box.bottom <= list.bottom).sort(([, a], [, b]) => a.top - b.top)
   if (seen.length) at.song = middle(seen[0][0])
-  out.postMessage(JSON.stringify({ view: app.view, open: app.open, size: [innerWidth, innerHeight], presses, at, rate,
+  const volume = document.querySelector('#sound [role=slider]')
+  if (volume) at.volume = middle(volume)
+  out.postMessage(JSON.stringify({ events, moves, volume: volume?.getAttribute('aria-valuenow'), view: app.view, open: app.open, size: [innerWidth, innerHeight], presses, at, rate,
     playing: [0, 1].filter(n => app.moving(n)).length,
     lists: app.playlists.map(one => [one.name, one.ids.length]), carrying: document.body.classList.contains('carrying'),
     typing: document.activeElement.matches('input'), shell: pretend.shell }))
@@ -63,7 +71,22 @@ void decks_request(const char *json, const char *folder) {
     [[NSString stringWithUTF8String:json] writeToFile:@"$said" atomically:YES encoding:NSUTF8StringEncoding error:nil];
 }
 void decks_chosen(const char *json, const char *const *places, unsigned long count) {}
+static int dragged;
+static void note(NSString *text) {
+    FILE *file = fopen("$work/native", "a");
+    fprintf(file, "%s ", text.UTF8String);
+    fclose(file);
+}
 int main(void) {
+    [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskLeftMouseDown | NSEventMaskLeftMouseUp | NSEventMaskLeftMouseDragged handler:^NSEvent *(NSEvent *event) {
+        if (event.type == NSEventTypeLeftMouseDragged) { dragged++; return event; }
+        BOOL down = event.type == NSEventTypeLeftMouseDown;
+        NSView *hit = [event.window.contentView.superview hitTest:event.locationInWindow];
+        if (!down) note([NSString stringWithFormat:@"dragged %d", dragged]);
+        dragged = 0;
+        note([NSString stringWithFormat:@"%@@%.0f,%.0f(%@)", down ? @"DOWN" : @"UP", event.locationInWindow.x, event.locationInWindow.y, hit.className]);
+        return event;
+    }];
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 2 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
         NSWindow *window = NSApp.mainWindow ?: NSApp.windows.firstObject;
         NSMutableString *text = [NSMutableString string];
@@ -193,6 +216,30 @@ fi
 echo "Window: $(bounds). Page: $(ask "s['size']"). Middles of the three buttons, from the top left: $(cat "$work/buttons" 2>&1)"
 check "the page has the whole window, also under the title bar" "s['size'][1] == $(bounds | cut -d' ' -f4)"
 check "both decks play" "s['playing'] == 2"
+# One gesture, and whether the next press is a new one for the page.
+gesture() {
+    local name=$1 seen moves volume; shift
+    seen=$(ask "len(s['events'])") moves=$(ask "s['moves']") volume=$(ask "s['volume']"); rm -f "$work/native"
+    "$@"; sleep 0.6
+    echo "$name | page: $(ask "'  '.join(s['events'][$seen:])"), moves $(ask "s['moves'] - $moves"), volume $volume to $(ask "s['volume']") | mac: $(cat "$work/native" 2> /dev/null) | window $(bounds)"
+    seen=$(ask "len(s['events'])")
+    hand click 50 105; sleep 0.3
+    echo "RESULT try ${EDGE_TRY:-0}, the press after: $name: $(ask "'yes' if any(one.startswith('pointerdown') for one in s['events'][$seen:]) else 'NO'")"
+    hand click 50 105; sleep 0.2
+}
+if [[ -n ${EDGE_SHORT:-} ]]; then
+    read x y <<< "$(at volume)"; read lx ly <<< "$(at Library)"
+    gesture "volume down, along the bar" hand drag $x $y $((x - 40)) $y
+    gesture "volume up again, along the bar" hand drag $x $y $((x + 40)) $y
+    gesture "volume, let go in the page" hand drag $x $y $((x - 30)) 200
+    gesture "Library, let go in the page" hand drag $lx $ly $((lx - 60)) $((ly + 60))
+    gesture "Library, let go by the edge" hand drag $lx $ly $((lx + 40)) $((ly + 60))
+    gesture "the sidebar moves the window" hand drag 130 20 170 80
+    gesture "a zoom" hand double 1010 12; sleep 1
+    gesture "a zoom back" hand double 1010 12
+    quit
+    exit 0
+fi
 rate() { sleep 2.2; echo "Pictures a second, $1: $(ask "s['rate']")"; }
 rate "two decks"
 shot two

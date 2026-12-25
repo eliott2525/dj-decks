@@ -23,6 +23,16 @@ extern void decks_request(const char *json, const char *selectedFolder);
 
 static Decks *app;
 
+// WebKit's page. `held` is true from a press until its own end came.
+static BOOL held;
+@interface PageView : MusicView
+@end
+@implementation PageView
+- (void)mouseDown:(NSEvent *)event { held = YES; [super mouseDown:event]; }
+- (void)mouseUp:(NSEvent *)event { held = NO; [super mouseUp:event]; }
+@end
+static long tries(void) { return [NSUserDefaults.standardUserDefaults stringForKey:@"try"].intValue; }
+
 static double least(double a, double b) { return a < b ? a : b; }
 
 @implementation Decks
@@ -58,11 +68,26 @@ static double least(double a, double b) { return a < b ? a : b; }
     }
 }
 
+- (void)after:(NSEvent *)press {
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 30 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
+        if (self.press != press) return;
+        if (NSEvent.pressedMouseButtons & 1) return [self after:press];
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 30 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
+            if (self.press != press) return;
+            if (tries() & 1) self.window.movable = YES;
+            if (tries() & 4 && held) [self.web mouseUp:[NSEvent mouseEventWithType:NSEventTypeLeftMouseUp
+                location:[self.window convertPointFromScreen:NSEvent.mouseLocation] modifierFlags:0
+                timestamp:NSProcessInfo.processInfo.systemUptime windowNumber:self.window.windowNumber context:nil
+                eventNumber:press.eventNumber clickCount:1 pressure:0]];
+        });
+    });
+}
+
 // What the page asks of its window: a hand at its top edge moves or zooms it, or the page shows another screen.
 - (void)hand:(NSString *)words {
     if ([words isEqualToString:@"move"]) {
         // The hand can have let go before the message came.
-        if (self.press && NSEvent.pressedMouseButtons & 1) [self.window performWindowDragWithEvent:self.press];
+        if (self.press && NSEvent.pressedMouseButtons & 1) { self.window.movable = YES; [self.window performWindowDragWithEvent:self.press]; }
     } else if ([words isEqualToString:@"zoom"]) {
         // What a double click on a title bar does is a choice in the settings of the Mac.
         NSString *wish = [NSUserDefaults.standardUserDefaults stringForKey:@"AppleActionOnDoubleClick"];
@@ -77,7 +102,7 @@ static double least(double a, double b) { return a < b ? a : b; }
 // An empty toolbar puts the three buttons a bit lower and further in, so they line up with the sidebar. On a full
 // screen it would lie over the page as a bar.
 - (void)toolbar:(BOOL)on {
-    self.window.toolbar = on ? [NSToolbar new] : nil;
+    self.window.toolbar = on && !(tries() & 2) ? [NSToolbar new] : nil;
     self.window.toolbarStyle = NSWindowToolbarStyleUnified;
 }
 - (void)windowWillEnterFullScreen:(NSNotification *)note { if (self.whole) [self toolbar:NO]; }
@@ -208,6 +233,8 @@ static double least(double a, double b) { return a < b ? a : b; }
         // WebKit tells the page of a press, and the page asks to move the window with it.
         [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskLeftMouseDown handler:^NSEvent *(NSEvent *event) {
             self.press = event;
+            if (tries() & 1 && event.window == self.window) self.window.movable = NO;
+            [self after:event];
             return event;
         }];
     } else {
@@ -215,7 +242,7 @@ static double least(double a, double b) { return a < b ? a : b; }
         [self.window setFrameAutosaveName:@"Library"];
         [self.window center];
     }
-    self.web = [[MusicView alloc] initWithFrame:frame configuration:config];
+    self.web = [[PageView alloc] initWithFrame:frame configuration:config];
     self.web.navigationDelegate = self;
     self.window.contentView = self.web;
     [self.window makeFirstResponder:self.web];
