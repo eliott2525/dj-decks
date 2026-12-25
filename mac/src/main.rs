@@ -63,12 +63,14 @@ struct Request {
     turn: Option<Turn>,
     /// Where the cover may be.
     files: Vec<PathBuf>,
+    /// Tells the decks that a song is on its way. It ends with the answer.
+    coming: Option<Arc<()>>,
 }
 
 impl Request {
     fn new(number: u64, session: u64, op: &str, args: Value, deliver: Deliver) -> Self {
         let asker = Asker { number, session, deliver, waits: true };
-        Self { asker, op: op.into(), args, source: None, folder: None, turn: None, files: Vec::new() }
+        Self { asker, op: op.into(), args, source: None, folder: None, turn: None, files: Vec::new(), coming: None }
     }
 
     fn token(&self) -> u64 {
@@ -323,7 +325,7 @@ impl App {
                 let heard = mix::test(&request.args);
                 request.reply(Ok(heard));
             }
-            "mixLoad" | "mixHear" => self.library(request),
+            "mixLoad" | "mixHear" => self.library(self.mix.coming(request)),
             op if op.starts_with("mix") => self.mix.page(request),
             "audio" | "stop" | "frames" => {
                 if request.op != "frames" {

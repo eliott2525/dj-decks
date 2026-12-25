@@ -992,7 +992,7 @@ fn the_callback_never_asks_for_memory() {
 
 #[test]
 fn a_panic_in_the_callback_ends_with_the_next_card() {
-    let (_decks, rig) = rig(48_000);
+    let (_decks, _lates, rig) = rig(48_000);
     let shared = rig.shared();
     let stage = Stage::new(rig);
     let mut out = [1.0; 512];
@@ -1022,6 +1022,12 @@ mod effects;
 
 #[path = "list_tests.rs"]
 mod list;
+
+#[path = "times_tests.rs"]
+mod times;
+
+#[path = "next_tests.rs"]
+mod next;
 
 /// The outputs of the Mac, with a pretend CoreAudio below them.
 #[cfg(target_os = "linux")]

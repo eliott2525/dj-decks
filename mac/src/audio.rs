@@ -15,12 +15,27 @@ use std::time::{Duration, Instant};
 pub struct Source {
     pub path: PathBuf,
     stamp: (u64, u64, u64, i64, i64),
+    /// When something was last written into it. A new tag in the Finder changes the stamp, and not this.
+    written: (i64, i64),
 }
 
 impl Source {
     pub fn snapshot(path: &Path) -> Option<Self> {
         let m = path.metadata().ok()?;
-        m.is_file().then(|| Self { path: path.into(), stamp: (m.dev(), m.ino(), m.len(), m.ctime(), m.ctime_nsec()) })
+        m.is_file().then(|| Self {
+            path: path.into(),
+            stamp: (m.dev(), m.ino(), m.len(), m.ctime(), m.ctime_nsec()),
+            written: (m.mtime(), m.mtime_nsec()),
+        })
+    }
+
+    /// Whether this same file has other content now. One that was deleted, or replaced by another file, is still read to
+    /// its end.
+    pub fn rewritten(&self) -> bool {
+        let (dev, ino, len, ..) = self.stamp;
+        Self::snapshot(&self.path).is_some_and(|now| {
+            (now.stamp.0, now.stamp.1) == (dev, ino) && (now.stamp.2, now.written) != (len, self.written)
+        })
     }
 
     fn check(&self) -> Result<(), String> {
