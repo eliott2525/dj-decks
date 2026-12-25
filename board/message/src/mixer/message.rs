@@ -46,8 +46,8 @@ impl Knob {
     pub const ALL: [Knob; KNOBS] = {
         use Knob::*;
         [
-            GainA, HighA, MidA, LowA, FilterA, SliderA, GainB, HighB, MidB, LowB, FilterB, SliderB, Main, Blend, Phones,
-            Amount,
+            GainA, HighA, MidA, LowA, FilterA, SliderA, GainB, HighB, MidB, LowB, FilterB, SliderB, Main, Blend,
+            Phones, Amount,
         ]
     };
 
@@ -86,6 +86,19 @@ impl Key {
 
     pub fn from_number(number: u8) -> Option<Key> {
         Key::ALL.into_iter().find(|key| key.number() == number)
+    }
+
+    /// As it is written on the panel.
+    pub fn name(self) -> &'static str {
+        match self {
+            Key::CueA => "Cue A",
+            Key::CueB => "Cue B",
+            Key::Effect => "ON/OFF",
+            Key::Tap => "TAP",
+            Key::Shorter => "BEAT <",
+            Key::Longer => "BEAT >",
+            Key::Time => "TIME",
+        }
     }
 }
 
