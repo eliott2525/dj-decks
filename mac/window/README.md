@@ -39,7 +39,7 @@ A part makes its own elements, in its own place, and never touches those of anot
 - `app.open`: `"all"`, or the key of a playlist. `app.view`: `"one"`, `"two"` or `"music"`. `app.active`: the deck that the keys work on.
 - `app.state`: the last `mixState`. `app.decks`: its two decks, or null. `app.stale`: the decks don't answer any more.
 - `app.place(deck)`: where that deck is heard at this moment, in seconds. `app.moving(deck)`.
-- `app.waves.get(id)` is `{data, rate}` or `{error}`, `app.covers.get(id)` is `{data}`, an address for an image. First say what you show with `.want(who, ids)`. It replaces what you wanted before.
+- `app.waves.get(id)` is `{data, rate}` or `{error}`, `app.covers.get(id)` is `{data}`, an address for an image. First say what you show with `.want(who, ids)`. It replaces what you wanted before. `app.pictures` is the same as `app.covers` with 400 pixels on a side, for the wall of covers.
 
 **What a hand does**
 
@@ -52,7 +52,7 @@ A part makes its own elements, in its own place, and never touches those of anot
 
 **What changed: `app.on(what, fn)`**
 
-`songs`, `song` (id), `playlists`, `open`, `view`, `decks` (another song on a deck), `state` (30 times a second, with the time of the question), `frame` (each picture), `wave` (id), `cover` (id), `hearing`, `progress`, `listening`, `ready`, `closing`.
+`songs`, `song` (id), `playlists`, `open`, `view`, `decks` (another song on a deck), `state` (30 times a second, with the time of the question), `frame` (each picture), `wave` (id), `cover` (id), `picture` (id), `hearing`, `progress`, `listening`, `ready`, `closing`.
 
 ## Agreed, and not in the program yet
 

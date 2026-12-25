@@ -195,6 +195,9 @@ const app = (() => {
   app.covers = cache('cover', async id => ({ data: await app.call('cover', { id, side: 192 }) || '' }),
     ['deck0', 'deck1'], 400)
 
+  // The same, sharp enough for the wall of covers.
+  app.pictures = cache('picture', async id => ({ data: await app.call('cover', { id, side: 400 }) || '' }), [], 120)
+
   /* ---------- the decks ---------- */
 
   const motion = [0, 1].map(() => ({ at: 0, place: 0, speed: 0 }))
