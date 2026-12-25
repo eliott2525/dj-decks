@@ -216,7 +216,13 @@ fn a_cancel_takes_everything_back() {
             let answer = answer.unwrap();
             stages.push(at.clone());
             if answer["stopped"] == true {
-                assert_eq!(party.there(), before, "after a cancel while {at}, step {moment}");
+                let after = party.there();
+                let other = before
+                    .iter()
+                    .filter(|one| !after.contains(one))
+                    .chain(after.iter().filter(|one| !before.contains(one)));
+                let other: Vec<_> = other.map(|(path, bytes, _)| (path, bytes.len())).collect();
+                assert!(other.is_empty(), "after a cancel while {at}, step {moment}: {other:?}");
                 continue;
             }
             // The list with everything new was there already.
