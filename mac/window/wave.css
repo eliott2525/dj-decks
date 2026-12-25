@@ -1,0 +1,5 @@
+.whole { position: relative; cursor: pointer; overflow: hidden; touch-action: none }
+.whole canvas, .big canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block }
+.whole i { position: absolute; inset: 0 auto 0 0; background: var(--veil); pointer-events: none }
+.whole u { position: absolute; inset: 0 auto 0 0; width: 2px; background: var(--head); pointer-events: none; border-radius: 1px }
+.big { position: relative; background: var(--bg); cursor: grab; touch-action: none; min-width: 0; overflow: hidden }

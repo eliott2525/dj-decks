@@ -1,0 +1,5 @@
+.chan { display: flex; flex-direction: column; align-items: center; gap: 7px; min-height: 0 } .chan > b { color: var(--faint); font-weight: 600 }
+.fader { position: relative; flex: 1; min-height: 56px; width: 34px; cursor: ns-resize; touch-action: none }
+.fader::before { content: ""; position: absolute; left: 15px; top: 4px; bottom: 4px; width: 4px; background: var(--up); border-radius: 2px }
+.fader i { position: absolute; left: 4px; right: 4px; height: 16px; border-radius: 6px; background: #29292c } .fader i::after { content: ""; position: absolute; left: 6px; right: 6px; top: 7px; height: 2px; background: #fff; border-radius: 1px }
+#late { color: #c2410c }

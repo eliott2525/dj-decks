@@ -1,0 +1,30 @@
+/* What all parts share. White, charcoal and greys: only the covers bring colour, and one blue line says where you are. */
+:root {
+  color-scheme: light;
+  --side: #f6f6f7; --bg: #1d1d1f; --ink: #161618; --soft: #74747b; --faint: #a1a1a8;
+  --up: #f1f1f3; --over: #e6e6e9; --thumb: #fff; --line: #0000000d; --edge: #0000001c; --float: #fff; --pick: #f3f3f5;
+  --on: #161618; --head: #2f7bff; --bar: #3a3a3f; --veil: #ffffffc4; --seen: #0000000f;
+  --low: #57575d; --mid: #9d9da4; --high: #fff;
+  --wave: clamp(74px, 11.5vh, 130px);
+  font: 13px/1.35 -apple-system, BlinkMacSystemFont, "SF Pro Text", "Helvetica Neue", Arial, sans-serif;
+  font-variant-numeric: tabular-nums;
+}
+* { box-sizing: border-box }
+[hidden] { display: none !important }
+body { margin: 0; height: 100vh; overflow: hidden; background: #fff; color: var(--ink); user-select: none; -webkit-user-select: none }
+h1, h2, p { margin: 0 }
+button { font: inherit; color: inherit; background: var(--up); border: 0; border-radius: 9px; height: 28px; padding: 0 11px; cursor: pointer; white-space: nowrap }
+button:hover { background: var(--over) }
+button:disabled { opacity: .45; cursor: default }
+button:focus-visible, input:focus-visible, [tabindex]:focus-visible { outline: 2px solid var(--head); outline-offset: 1px }
+button[aria-pressed=true] { background: var(--on); color: #fff }
+input { font: inherit; color: var(--ink); background: var(--up); border: 0; border-radius: 10px; height: 32px; padding: 0 12px }
+input::placeholder { color: var(--faint) }
+svg { fill: currentColor }
+.cut { overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+.seg { display: flex; background: var(--up); border-radius: 10px; padding: 3px }
+.seg button { background: none; height: 26px; color: var(--soft); border-radius: 8px }
+.seg button[aria-pressed=true] { background: var(--thumb); color: var(--ink); box-shadow: 0 1px 3px #0000001c }
+.cover { display: block; object-fit: cover; background-color: #ececee; border-radius: 9px; flex: none }
+#say { position: fixed; z-index: 9; left: 50%; top: 16px; transform: translateX(-50%); max-width: 70vw; padding: 10px 16px; background: #29292c; color: #fff; border-radius: 13px; font-weight: 600 }
+#carried { position: fixed; z-index: 9; left: 0; top: 0; padding: 8px 14px; background: #fff; border-radius: 12px; font-weight: 600; box-shadow: 0 16px 40px #0003; pointer-events: none }
