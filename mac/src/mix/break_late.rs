@@ -9,8 +9,10 @@ use super::*;
 fn d1_no_memory_and_no_system_call_in_the_callback() {
     let blocks = Arc::new(AtomicU64::new(0));
     let counted = blocks.clone();
-    let rack =
-        Rack::new(&[socket("four", 4, 48_000)], 0, Arc::new(move |_, _| drop(counted.fetch_add(1, Ordering::Relaxed))));
+    let count = move |_: &Running, _: &[f32]| {
+        counted.fetch_add(1, Ordering::Relaxed);
+    };
+    let rack = Rack::new(&[socket("four", 4, 48_000)], 0, Arc::new(count));
     let mut desk = Desk::new(Box::new(rack.clone()));
     desk.request("mixOpen", &json!({}), rack.now()).unwrap();
     desk.request("mixListen", &json!({"to": "separate"}), rack.now()).unwrap();

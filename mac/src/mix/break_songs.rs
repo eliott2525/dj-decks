@@ -220,23 +220,23 @@ fn b1_the_last_wish_is_on_the_screen_and_in_the_speaker() {
                 }
             }
             // Nothing stays held, and both decks end.
-            for deck in 0..2 {
+            for (deck, &on) in on.iter().enumerate() {
                 let number = evening.press(deck, "cueUp");
                 evening.answer(number).unwrap();
                 evening.rack.pass(0.06);
                 let state = evening.deck(deck);
-                assert_eq!(state["id"].as_str().map(|id| id.parse().unwrap()), on[deck], "seed {seed}, round {round}");
+                assert_eq!(state["id"].as_str().map(|id| id.parse().unwrap()), on, "seed {seed}, round {round}");
                 let playing = state["state"] == "playing";
                 let heard = evening.heard(deck);
-                assert_eq!(heard, on[deck].filter(|_| playing), "seed {seed}, round {round}: {state}");
-                if on[deck].is_some() {
+                assert_eq!(heard, on.filter(|_| playing), "seed {seed}, round {round}: {state}");
+                if on.is_some() {
                     // Once more, so that it is heard also when it stood still.
                     if !playing {
                         let number = evening.press(deck, "play");
                         evening.answer(number).unwrap();
                     }
                     plays += 1;
-                    assert_eq!(evening.heard(deck), on[deck], "seed {seed}, round {round}, after Play");
+                    assert_eq!(evening.heard(deck), on, "seed {seed}, round {round}, after Play");
                     // Cue also goes back, so that no song comes to its end.
                     for press in ["cueDown", "cueUp"] {
                         let number = evening.press(deck, press);
