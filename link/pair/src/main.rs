@@ -29,6 +29,7 @@ fn who(mut args: impl Iterator<Item = OsString>) -> Result<Who, Box<dyn Error>> 
 }
 
 fn main() -> Result<(), Box<dyn Error>> {
+    deck_load::give_songs_back();
     let mut args = std::env::args_os().skip(1);
     match args.next().as_deref().and_then(|word| word.to_str()) {
         Some("player") => run(who(args)?),

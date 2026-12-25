@@ -352,16 +352,17 @@ impl Path {
             self.push_knot(Knot { t: f - (f - knot.t) * scale, ..knot });
         }
 
+        // Before a report that waits can hand this path over to it, because that one has the new rate already. Its frame counts
+        // only while it moves. The room is for the new rate also when it doesn't.
+        if let Some(old) = &mut self.old {
+            old.set_rate(card_rate);
+        }
         // Rules 26 and 68: reports still waiting take effect at once at `self.frame`.
         self.take_waiting(u64::MAX, self.held());
         self.last_push_at = self.frame;
         self.pushed_touch = self.applied_touch;
         self.pushed_on = self.applied_on;
 
-        // Its frame counts only while it moves. The room is for the new rate also when it doesn't.
-        if let Some(old) = &mut self.old {
-            old.set_rate(card_rate);
-        }
         self.settle();
         self.maybe_activate_pending_wheel();
     }
@@ -2251,9 +2252,10 @@ mod tests {
                 let speed = (rng.next_u64() % 9) as f64 - 4.0;
                 let every = 1 + rng.next_u64() % 16;
                 let moves = 20 + rng.next_u64() % 100;
-                // It stands still before it goes, so that nothing glides. A hand that only leaves lets go or not.
-                let stays = 60;
+                // It stands still before it lets go, so that nothing glides. The next hand can come while one that stays on
+                // still moves the track.
                 let lets_go = rng.next_u64().is_multiple_of(2);
+                let stays = if lets_go { 60 } else { 2 + rng.next_u64() % 60 };
                 path.set_wheel(wheel);
                 let mut gone = 0.0;
                 for ms in 0..moves + stays + rng.next_u64() % 3 * 20 {
@@ -2264,11 +2266,19 @@ mod tests {
                     if ms == moves + stays && lets_go {
                         path.push(Hand { touch, at: path.frame(), gone, on: false }).unwrap();
                     }
-                    if rng.next_u64().is_multiple_of(400) {
+                    // Often when the first report of a hand waits.
+                    if rng.next_u64().is_multiple_of(if ms == 0 { 4 } else { 400 }) {
                         rate = if rate == 48_000 { 96_000 } else { 48_000 };
+                        // What waits comes at once, and none of it has moved on yet. A `smooth` of 0 has no time for that.
+                        let (place, waits) = (path.peek().place, path.queued() > 0);
                         path.set_rate(rate);
                         other = Path::new(rate);
                         was = path.peek();
+                        let far = (was.place - place).abs();
+                        assert!(
+                            far < 1e-9 || waits && wheel.smooth == 0.0,
+                            "seed {seed}, touch {touch}: {far} at once"
+                        );
                     }
                     if rng.next_u64().is_multiple_of(100) {
                         other.move_like(&path);
@@ -2299,6 +2309,36 @@ mod tests {
             assert!((end.place - ways).abs() < 1e-9 && end.speed == 0.0, "seed {seed}: {end:?}, not {ways}");
             assert!(path.is_resting() && !path.old_moves, "seed {seed}");
             assert!((path.hand_place() - ways).abs() < 1e-9, "seed {seed}");
+        }
+    }
+
+    /// Rules 26, 57a and 68: the first report of a second device still waits when the card changes. The hand before it goes on
+    /// at the new rate.
+    #[test]
+    fn another_card_while_another_device_waits_makes_no_jump() {
+        for (from, to) in [(48_000, 48_000), (48_000, 96_000), (48_000, 44_100), (96_000, 44_100), (44_100, 192_000)] {
+            let mut path = Path::new(from);
+            path.set_wheel(Wheel::TRACKPAD);
+            let ms = u64::from(from) / 1000;
+            for step in 0..=20 {
+                path.push(Hand { touch: 1, at: step * 8 * ms, gone: step as f64 * 0.016, on: true }).unwrap();
+            }
+            for _ in 0..162 * ms {
+                path.next();
+            }
+            path.set_wheel(Wheel::JOG);
+            path.push(Hand { touch: 2, at: 164 * ms, gone: 0.0, on: true }).unwrap();
+            let mut was = path.peek();
+            path.set_rate(to);
+            let mut most = (path.peek().place - was.place).abs();
+            assert!(path.old_moves && most < 1e-9, "{from} to {to}: {most} at once");
+            for _ in 0..to / 5 {
+                let now = path.next();
+                most = most.max((now.place - was.place).abs());
+                was = now;
+            }
+            // It goes at twice the normal speed.
+            assert!(most < 2.2 / f64::from(from.min(to)), "{from} to {to}: {most} seconds of music in one frame");
         }
     }
 

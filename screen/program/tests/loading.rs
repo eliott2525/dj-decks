@@ -558,6 +558,80 @@ fn a_stick_that_gives_nothing_is_said_beside_the_word_that_a_song_is_coming_and_
     assert!(!test.says(words));
 }
 
+/// D12: the songs before it still fill the memory. The stick isn't to blame.
+#[test]
+fn a_song_that_waits_for_memory_says_so_and_blames_nobody() {
+    let (words, stick) = ("Waits for room in the memory", "Nothing comes from");
+    let mut test = playing();
+    let ticket = test.choose();
+    test.wait(100);
+    test.feed.step(ticket, Step::NoRoom(true));
+    test.wait(1600);
+    // Most of the time it's over by now.
+    assert!(test.says("Loading") && !test.says(words));
+    test.wait(400);
+    assert!(test.says("Loading") && test.says(words));
+    test.wait(50_000);
+    assert!(test.says(words) && !test.says(stick) && test.state() == State::Playing);
+    // From here on it is the stick again, and it has its time.
+    test.feed.step(ticket, Step::NoRoom(false));
+    test.wait(1900);
+    assert!(!test.says(stick));
+    test.wait(600);
+    assert!(!test.says(words) && test.says(stick));
+    test.feed.step(ticket, Step::NoRoom(true));
+    test.wait(2500);
+    assert!(test.says(words) && !test.says(stick));
+    let why = "the songs before it still fill the memory of this computer";
+    test.feed.step(ticket, Step::Refused { why: why.into() });
+    test.wait(50);
+    assert!(test.says("Not loaded: the memory is still full") && !test.says(NO));
+    test.wait(9000);
+    assert!(!test.says(words) && !test.says(stick));
+}
+
+/// D14: names that come late take the place of the file's own, and what is known better stays.
+#[test]
+fn names_that_come_late_take_the_place_of_the_name_of_the_file() {
+    let mut test = Test::new();
+    test.wait(100);
+    let ticket = test.choose();
+    let file = Song { title: "file 01".into(), seconds: 60.0, ..Song::default() };
+    let opened = Opened { track: whole(60), song: file, cover: None, beats: None, first: None, wave: None };
+    test.feed.step(ticket, Step::Open(opened));
+    test.wait(200);
+    assert!(test.says("file 01"));
+    test.feed.step(ticket, Step::Beats { bpm: 120.0, beats: beats(60), first: None });
+    test.feed.step(ticket, Step::Names(Song { title: "Late".into(), bpm: Some(99.0), ..Song::default() }));
+    test.wait(100);
+    let on = test.deck.deck(test.now).0.on.unwrap();
+    assert_eq!((on.song.title.as_str(), on.song.bpm, on.song.seconds), ("Late", Some(120.0), 60.0));
+    assert!(test.says("Late") && !test.says("file 01"));
+}
+
+/// D12: an MP3 can look much longer than it is, until all of it was read.
+#[test]
+fn a_length_that_was_a_guess_becomes_the_real_one() {
+    let mut test = Test::new();
+    test.wait(100);
+    let ticket = test.choose();
+    let (mut writer, track) = Track::new(RATE, Some(6000 * u64::from(RATE)));
+    writer.push(&vec![[0.1, 0.1]; RATE as usize]).unwrap();
+    let song = Song { seconds: 6000.0, ..song("New") };
+    test.feed.step(ticket, Step::Open(Opened { track, song, cover: None, beats: None, first: None, wave: None }));
+    test.wait(500);
+    let length = |test: &Test| {
+        let on = test.deck.deck(test.now).0.on.unwrap();
+        (on.frames / u64::from(on.rate), on.song.seconds)
+    };
+    assert_eq!(length(&test), (6000, 6000.0));
+    writer.push(&vec![[0.1, 0.1]; 19 * RATE as usize]).unwrap();
+    writer.finish();
+    test.feed.step(ticket, Step::End { whole: true });
+    test.wait(500);
+    assert_eq!(length(&test), (20, 20.0));
+}
+
 #[test]
 fn a_source_that_goes_is_said_over_a_track_too() {
     let mut test = playing();

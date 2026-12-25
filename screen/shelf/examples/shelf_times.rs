@@ -141,6 +141,7 @@ fn load(place: Place, title: &str, other: Option<&&str>) -> Result<(), Box<dyn E
                 }
                 Step::Wave(_) => note("wave_ms", begun),
                 Step::Cover(_) => note("cover_ms", begun),
+                Step::NoRoom(_) | Step::Names(_) => {}
                 Step::Beats { .. } => note("beats_ms", begun),
                 Step::End { whole: is } => {
                     whole = is;

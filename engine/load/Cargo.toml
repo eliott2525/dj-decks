@@ -19,5 +19,9 @@ libc = "0.2"
 [dev-dependencies]
 deck-bench = { path = "../bench" }
 
+[[test]]
+name = "alone"
+harness = false
+
 [lints]
 workspace = true

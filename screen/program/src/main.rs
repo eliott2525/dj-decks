@@ -8,6 +8,7 @@ use deck_screen::{
 use std::process::ExitCode;
 
 fn main() -> ExitCode {
+    deck_shelf::give_songs_back();
     let result = Options::read(std::env::args_os().skip(1)).and_then(|options| match options.mode {
         Mode::Help => {
             print!("{}", help());

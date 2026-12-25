@@ -449,7 +449,10 @@ impl Listener for Lent {
             Step::Beats { .. } => notes.push(format!("beats {ticket}")),
             Step::End { whole } => notes.push(format!("end {ticket}: {}", if *whole { "whole" } else { "cut" })),
             Step::Refused { why } => notes.push(format!("refused {ticket}: {why}")),
-            Step::Wave(_) | Step::Cover(_) => {}
+            Step::NoRoom(waits) => {
+                notes.push(format!("{} {ticket}", if *waits { "waits for memory" } else { "has memory" }));
+            }
+            Step::Wave(_) | Step::Cover(_) | Step::Names(_) => {}
         }
         let told = self.shared.step(ticket, step);
         notes.into_iter().filter(|_| told).for_each(|note| self.shared.note(note));

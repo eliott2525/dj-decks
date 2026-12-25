@@ -15,6 +15,9 @@ pub const BROKE_OFF: Nanos = 3 * SECOND;
 /// While the button board is gone.
 const NO_BUTTONS: &str = "The buttons don’t answer";
 
+/// Beside `Loading`, for as long as a song waits for memory.
+const NO_ROOM: &str = "Waits for room in the memory";
+
 /// The dark part of the waveform says how much of it is there (rule W18).
 const ONLY_A_PART: &str = "Only a part of this file can be read";
 
@@ -31,6 +34,15 @@ enum About {
     Track,
     /// A song that should come, and doesn't.
     Waits,
+}
+
+/// What a song that should come waits for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Waits {
+    /// The source is there, and gives nothing.
+    Source,
+    /// The songs before it still fill the memory (rule D12).
+    Memory,
 }
 
 /// How long words were on the screen.
@@ -84,7 +96,7 @@ pub struct Says {
     refused: Option<Refused>,
     notes: Vec<Note>,
     went: Option<Went>,
-    waits: bool,
+    waits: Option<Waits>,
     source_elsewhere: bool,
 }
 
@@ -135,15 +147,21 @@ impl Says {
         }
     }
 
-    /// The source is there, and gives nothing of a song that should come.
-    pub fn waits(&mut self, waits: bool, source: &Source) {
+    /// Why a song that should come doesn't.
+    pub fn waits(&mut self, waits: Option<Waits>, source: &Source) {
         if waits == self.waits {
             return;
         }
         self.waits = waits;
-        match source.named().filter(|_| waits) {
-            Some((_, kind)) => self.say(About::Waits, &format!("Nothing comes from {}", what_it_is(kind)), None),
-            None => self.over(About::Waits),
+        self.over(About::Waits);
+        let from = source.named().map(|(_, kind)| format!("Nothing comes from {}", what_it_is(kind)));
+        let words = match waits {
+            Some(Waits::Source) => from,
+            Some(Waits::Memory) => Some(NO_ROOM.into()),
+            None => None,
+        };
+        if let Some(words) = words {
+            self.say(About::Waits, &words, None);
         }
     }
 
@@ -234,6 +252,9 @@ fn reason(why: &str, source: &Source) -> Arc<str> {
     }
     if has("isn't there any more") || has("No such file") || has("doesn't have it") {
         return "This file isn’t there any more".into();
+    }
+    if has("still fill the memory") {
+        return "Not loaded: the memory is still full".into();
     }
     if has("no room for more work") {
         return "Not loaded: the player is too busy".into();
@@ -350,6 +371,8 @@ mod tests {
                 "cannot read file: the other player can't be reached: no cable is in",
                 "Not loaded: Player 1 doesn’t answer",
             ),
+            // The words of `deck-load`, after a minute.
+            ("the songs before it still fill the memory of this computer", "Not loaded: the memory is still full"),
             ("something that nobody has thought of", "This file can’t be played"),
         ] {
             assert_eq!(&*reason(why, &source), words);
