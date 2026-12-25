@@ -1,1 +1,38 @@
-#progress { padding: 4px 10px; color: var(--soft); font-size: 12px }
+/* Music in, at the bottom of the sidebar. A row and its work have the same height. */
+#in .icon { margin: 0 3px; color: var(--soft) } #in .pair { position: relative; display: flex; align-items: center }
+#side #add { flex: 1; min-width: 0; height: 44px; padding-right: 0 }
+#side #folders { position: relative; flex: none; width: auto; height: 22px; padding: 0 10px 0 6px; border-radius: 6px; color: var(--soft); font-size: 12px; font-weight: 400 }
+#side #folders:hover { background: none; color: var(--ink) } #folders::after { content: ""; position: absolute; inset: -11px 0 }
+/* What only the owner can do. It stands under the word, so nothing beside it moves. */
+#folders small { position: absolute; z-index: 1; right: 10px; top: 100%; font-size: 11px; line-height: 11px; white-space: nowrap }
+#in .job { height: 44px; padding: 0 2px 2px 13px; align-content: center } #in .job .line { margin-right: 10px }
+#side .job button { width: auto; height: 24px; padding: 0 8px; border-radius: 8px; color: var(--soft) } #side .job button:hover { color: var(--ink) }
+.unseen { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap }
+
+/* The place of the list, as long as there are no songs */
+#first { grid-area: 3 / 2; z-index: 1; display: flex; min-height: 0; overflow: auto; background: #fff } #first .nothing { margin: 0 auto; align-content: start; overflow-wrap: anywhere }
+
+/* Finder holds something over the window */
+#drop { position: fixed; inset: 0; z-index: 9; display: grid; place-items: center; background: var(--veil); pointer-events: none } #drop::before { content: ""; position: absolute; inset: 12px; border: 2px dashed var(--faint); border-radius: 18px }
+#drop p { padding: 12px 20px; background: #29292c; color: #fff; border-radius: 13px; font-size: 15px; font-weight: 600 }
+
+/* The folders, and the songs that need the owner. It lies over the songs only, and what opens on a deck lies over it. */
+#have { grid-area: 3 / 2; align-self: end; z-index: 1; width: min(500px, 100% - 16px); min-height: 0; max-height: calc(100% - 20px); margin: 0 8px 10px; display: flex; flex-direction: column; background: var(--float); border: 1px solid var(--line); border-radius: var(--round); box-shadow: var(--shade); outline: none }
+#have header { display: flex; align-items: center; gap: 4px; padding: 12px 12px 6px 18px } #have h2 { flex: 1; min-width: 0; font-size: 15px; font-weight: 650; letter-spacing: -.01em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+#have .back { margin-left: -10px }
+#have .body { overflow: auto; overscroll-behavior: contain; min-height: 0; padding: 0 12px 14px }
+#have section + section { margin-top: 18px; padding-top: 14px; border-top: 1px solid var(--line) }
+#have h3 { margin: 0 6px 4px; font-size: 13px; font-weight: 650 } #have .about { margin: 0 6px 6px; color: var(--soft) } #have h3:empty { display: none }
+#have .have { display: flex; align-items: center; gap: 12px; min-height: 40px; padding: 5px 6px } #have .have > div { flex: 1; min-width: 0 }
+#have .have b { display: block; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap } #have .have small { display: block; font-size: 12px; color: var(--soft); white-space: pre-line; overflow-wrap: anywhere } #have small:empty { display: none }
+#have .have p { display: flex; flex: none; gap: 6px }
+/* Two questions about one song need a line of their own. */
+#have .have:has(p > :nth-child(3)) { display: grid; gap: 6px }
+#have .group { margin-top: 6px } #have .group b { font-weight: 500; color: var(--soft); direction: rtl; text-align: left }
+#have .alarm { margin: 4px 0 } #have .alarm b { font-weight: 600; overflow-wrap: anywhere }
+#have .do { display: flex; gap: 6px; margin: 8px 6px 0 } #have .alarm .do { margin: 0 } #have .rest { margin: 6px }
+#have details { padding: 5px 6px; color: var(--soft) } #have summary { color: var(--ink); cursor: pointer; border-radius: 6px } #have summary:focus-visible { outline: 2px solid var(--head); outline-offset: 1px } #have details .about { margin: 4px 0 0 16px }
+#have ul { margin: 4px 0 0; padding: 0 0 0 16px; list-style: none; max-height: 160px; overflow: auto; font-size: 12px } #have li { padding: 1px 0; overflow-wrap: anywhere }
+
+/* A question about a song, at the words in the list that say it */
+#question { position: fixed; z-index: 8; right: auto; outline: none } #question .entry { justify-content: flex-start }

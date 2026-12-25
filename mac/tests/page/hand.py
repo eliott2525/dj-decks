@@ -80,6 +80,11 @@ def work(page, seconds=2):
     return len(times) / seconds, sum(times) / len(times), times[int(len(times) * .99)]
 
 
+def aside(page, name):
+    """The playlist with this name in the sidebar."""
+    return page.locator('#lists .item').filter(has=page.get_by_text(name, exact=True))
+
+
 def drag(page, start, end, steps=8):
     """From the middle of one element to the middle of another, or to a point."""
     def middle(what):

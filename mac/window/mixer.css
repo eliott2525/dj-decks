@@ -1,5 +1,50 @@
-.chan { display: flex; flex-direction: column; align-items: center; gap: 7px; min-height: 0 } .chan > b { color: var(--faint); font-weight: 600 }
-.fader { position: relative; flex: 1; min-height: 56px; width: 34px; cursor: ns-resize; touch-action: none }
-.fader::before { content: ""; position: absolute; left: 15px; top: 4px; bottom: 4px; width: 4px; background: var(--up); border-radius: 2px }
-.fader i { position: absolute; left: 4px; right: 4px; height: 16px; border-radius: 6px; background: #29292c } .fader i::after { content: ""; position: absolute; left: 6px; right: 6px; top: 7px; height: 2px; background: #fff; border-radius: 1px }
-#late { color: #c2410c }
+/* The strip of each deck, 72 pixels wide. Its height comes from the decks beside it. */
+.chan { container-type: size; min-height: 0 }
+.chan .rack { height: 100%; display: flex; flex-direction: column; align-items: center; gap: 7px }
+.chan .turns { display: grid; justify-items: center; gap: 7px }
+.chan .knob text.told { font-size: 9px; fill: var(--ink) } .chan .knob.on text { fill: #fff } .chan .turn small.told { color: var(--ink) } .chan .turn { white-space: nowrap }
+.chan .ride { position: relative; flex: 1; min-height: 56px; width: 72px; display: flex; justify-content: center } .chan .fader { flex: none; min-height: 0 }
+/* Both levels stand on the inner side, so that the eye compares them. The line is the loudest of the last second. */
+.chan .level { position: absolute; top: 4px; bottom: 4px } .chan.a .level { right: 5px } .chan.b .level { left: 5px }
+.chan .level u { position: absolute; left: 0; right: 0; bottom: var(--at, 0); height: 2px; margin-bottom: -2px; background: var(--ink) }
+.chan .ear { width: 44px; flex: none }
+
+/* A lower window: smaller knobs, and then two beside each other, so that the volume keeps its way. */
+@container (max-height: 365px) { .chan .rack, .chan .turns { gap: 5px } .chan .turn { gap: 3px } .chan .turns .knob { width: 27px; height: 27px } }
+@container (max-height: 330px) { .chan .turns { grid-template-columns: 30px 30px; gap: 5px 6px } .chan .turns .knob { width: 29px; height: 29px } }
+
+/* The top bar */
+#sound { min-width: 0; color: var(--ink) }
+#sound .way { position: relative; display: flex; align-items: center; gap: 8px; flex: none; color: var(--soft) } #sound .way small { font-size: 12px }
+/* Only while the limiter works, and where it moves nothing */
+#sound .way .limits { position: absolute; right: 0; bottom: -7px; padding: 1px 4px; border-radius: 4px; background: var(--on); color: #fff; font-size: 10px; font-weight: 600; line-height: 12px }
+/* Which effects are on is worth more than the whole name of the output. */
+#sound > .opens { display: inline-flex; align-items: center; justify-content: center; flex: none; min-width: 62px; max-width: 184px } #sound > .opens > span { min-width: 0 }
+#sound .spot { position: relative; display: flex; min-width: 0 }
+#output { position: relative; min-width: 0; max-width: 270px } #output > .cut { min-width: 24px } #output em { flex: none; font-style: normal; color: var(--soft) }
+#output.loud { background: var(--on); color: #fff } #output:is(.loud, [aria-expanded=true]) em { color: #c4c4c9 }
+#output.unread::after { content: ""; position: absolute; right: 4px; top: 4px; width: 6px; height: 6px; border-radius: 3px; background: currentColor }
+#late { flex: none; padding: 0 8px; font-weight: 600 } #late.fresh { background: var(--up); color: var(--ink) }
+
+#sound .pop { left: 0; right: auto; width: 330px; max-height: calc(100vh - 60px); overflow: auto; overscroll-behavior: contain; color: var(--ink) }
+#sound .hears { display: grid; gap: 10px } #sound .hears .entry + p { margin-top: -10px }
+#sound .alarm b { overflow-wrap: anywhere }
+#sound .cues > span { font-weight: 400 } .two #sound .cues { display: none }
+
+/* The line of the effects. Closed, it leaves everything as it is. */
+#effects .fx { display: flex; align-items: center; gap: 10px } #effects .fx > span { min-width: 47px }
+#effects .set > span { display: grid; place-items: center; min-width: 62px; height: 26px; background: #fff; box-shadow: 0 0 0 1px var(--edge) inset; color: var(--ink) } #effects .set > [aria-disabled=true] { color: #b4b4ba; cursor: default }
+#effects .close { margin-left: auto; background: none; box-shadow: none } #effects .close:hover { background: var(--up) }
+
+/* Up to here, everything that can be on at once needs the shorter sliders. */
+@media (max-width: 1360px) { #sound { gap: 9px } #sound .way { gap: 6px } #sound .way .slide { width: 58px } #sound > .opens, #output { padding: 0 8px } #output { gap: 6px } }
+@media (max-width: 1280px) {
+  #effects { gap: 8px } #effects .fx { gap: 8px } #effects .slide { width: 62px } #effects .split { margin: 0 }
+}
+/* The Mac window ends at 1180. Only a small screen makes it narrower. */
+@media (max-width: 1179px) {
+  #sound .way .slide { width: 44px } #late { display: none } #sound > .opens { max-width: 110px }
+  #effects, #effects .fx { gap: 6px } #effects .slide { width: 40px } #effects .set > span { min-width: 56px }
+}
+/* No Mac has a screen this narrow. */
+@media (max-width: 1023px) { #sound .way > small:not(.limits) { display: none } }

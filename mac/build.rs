@@ -22,6 +22,7 @@ fn main() {
         compiler.compile(name);
     };
     compile("native/window.m", &["-fobjc-arc", "-fblocks", "-Wno-undeclared-selector"], "window");
+    compile("native/drop.m", &["-fobjc-arc", "-fblocks"], "drop");
     compile("native/sound.c", &["-std=c11"], "sound");
     if cross {
         let out = env::var_os("OUT_DIR").unwrap();
@@ -46,9 +47,9 @@ fn cross_links(out: &Path) {
         fs::write(path, text).unwrap();
     };
     for (name, version, classes, functions) in [
-        ("AppKit", "C", "NSApplication NSMenu NSMenuItem NSOpenPanel NSWindow", ""),
-        ("WebKit", "A", "WKWebView WKWebViewConfiguration WKWebsiteDataStore WKContentWorld", ""),
-        ("Foundation", "C", "NSString NSBundle NSFileManager NSURL", ""),
+        ("AppKit", "C", "NSApplication NSEvent NSMenu NSMenuItem NSOpenPanel NSScreen NSToolbar NSWindow", ""),
+        ("WebKit", "A", "WKWebView WKWebViewConfiguration WKWebsiteDataStore WKContentWorld WKUserScript", ""),
+        ("Foundation", "C", "NSString NSBundle NSFileManager NSURL NSUserDefaults", ""),
         ("CoreFoundation", "A", "", "__CFConstantStringClassReference CFRelease CFStringGetCString"),
         (
             "CoreAudio",
@@ -67,6 +68,14 @@ fn cross_links(out: &Path) {
     ] {
         let mut symbols: Vec<_> = classes.split_whitespace().map(|class| format!("_OBJC_CLASS_$_{class}")).collect();
         symbols.extend(functions.split_whitespace().map(|function| format!("_{function}")));
+        // The view of drop.m is a WKWebView itself, and it handles lists of files.
+        let more = match name {
+            "AppKit" => "NSPasteboardTypeFileURL",
+            "WebKit" => "OBJC_METACLASS_$_WKWebView",
+            "CoreFoundation" => "OBJC_CLASS_$_NSArray OBJC_CLASS_$_NSMutableArray",
+            _ => "",
+        };
+        symbols.extend(more.split_whitespace().map(|symbol| format!("_{symbol}")));
         let folder = out.join(format!("{name}.framework"));
         fs::create_dir_all(&folder).unwrap();
         stub(

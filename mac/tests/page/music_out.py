@@ -1,6 +1,6 @@
 """Music out: playlists onto a stick, for the player."""
 import re
-from hand import asked, expect, load, opens, picture, run, until, work
+from hand import aside, asked, expect, load, opens, picture, run, until, work
 
 HAS = "{had: {ids: pretend.tracks.slice(0, 40).map(song => song.id), lists: ['Friday at the Cellar', 'Old party']}}"
 COPY = re.compile(r'^Copy \d+ songs?$')
@@ -424,7 +424,7 @@ def test_playing_and_sorting_go_on(page):
     page.get_by_role('dialog').get_by_role('button', name='Close').click()
     says(page, FAR)
     # With the hands, because a dialog that is still open would catch them.
-    page.get_by_role('button', name='Closing').click()
+    aside(page, 'Closing').click()
     page.evaluate('app.press(0, "play")')
     page.evaluate('app.change("playlistName", {id: "own2", name: "Last ones"})')
     until(page, 'app.moving(0) && app.open === "own2" && app.playlist("own2").name === "Last ones"')

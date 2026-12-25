@@ -111,10 +111,10 @@ moves() {
 }
 
 swiftc -o "$TMPDIR/hand" "$here/tests/hand.swift" || exit 1
-# Four minutes of kicks at 120 BPM, and two short songs.
+# Four minutes of kicks at 120 BPM, a second long song for the mix, and a short one.
 python3 -B - "$desk/music/Set" <<'PYTHON' || exit 1
 import array, math, sys, wave
-for name, seconds, bpm in [('Long Night', 240, 120), ('Paper Moon', 20, 125), ('Quiet Hour', 20, 100)]:
+for name, seconds, bpm in [('Long Night', 240, 120), ('Paper Moon', 120, 125), ('Quiet Hour', 20, 100)]:
     beat = array.array('h', (round(26000 * math.exp(-n / 3000) * math.sin(360 * (1 - math.exp(-n / 900)) * .16))
                              for n in range(44100 * 60 // bpm))).tobytes()
     with wave.open(f'{sys.argv[1]}/{name}.wav', 'wb') as out:
@@ -149,9 +149,18 @@ shot songs
 
 echo "== A deck"
 press "Long Night" double || stop "a song can be clicked"
-sleep 3
-[[ $(words | grep -o Long Night | wc -l) -ge 2 ]] || stop "a song comes onto a deck"
+# Its name stands on the deck and in the list. The app still listens to the songs meanwhile.
+for _ in $(seq 20); do
+    [[ $(words | grep -o "Long Night" | wc -l) -ge 2 ]] && loaded=yes && break
+    sleep 1
+done
+[[ ${loaded:-} ]] || stop "a song comes onto a deck"
 result "a song comes onto a deck" yes
+# What it finds appears in the window, and only the deck may move there now.
+for _ in $(seq 60); do
+    [[ $(words) =~ (Listening|Preparing|songs?\ left) ]] || break
+    sleep 1
+done
 moves && stop "nothing moves before Play"
 script 'tell application "System Events" to key code 49'
 sleep 1

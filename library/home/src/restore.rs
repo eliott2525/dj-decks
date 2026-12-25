@@ -4,6 +4,7 @@ use crate::backup::{copy_database, date, flush, journal, knows_lists, open_whole
 use crate::busy;
 use crate::corrections::{Torn, add, all_corrections, check, readable_corrections, saw};
 use crate::home::{NAME, before, new_device, number, remember_stick, same_rows, sticks, today, was};
+use crate::missing::{add_single, single_files};
 use crate::playlists::{List, merge_lists, readable_lists};
 use crate::scan::folders;
 use crate::{Home, Problem, Restored};
@@ -23,6 +24,8 @@ struct Rest {
     /// The rows that can't be read. `None` when nobody can say how many rows there were.
     damaged: Option<Vec<Torn>>,
     folders: Vec<PathBuf>,
+    /// Files that were added alone.
+    alone: Vec<PathBuf>,
     /// The playlists of the owner, and how many of them can't be read. `None` when nobody can say it.
     lists: Vec<List>,
     lost_lists: Option<usize>,
@@ -111,6 +114,7 @@ fn read_rest(db: &Connection, file: &Path) -> Rest {
         corrections,
         damaged,
         folders: folders(db).unwrap_or_default(),
+        alone: single_files(db).unwrap_or_default().into_iter().collect(),
         lists,
         lost_lists,
         device: device(db),
@@ -186,6 +190,7 @@ fn merge(new: &Path, mut rest: Rest) -> Result<Option<usize>, Problem> {
     for folder in rest.folders {
         change.execute("INSERT OR IGNORE INTO folders (path) VALUES (?)", [folder.as_os_str().as_bytes()])?;
     }
+    add_single(&change, rest.alone.iter().map(PathBuf::as_path))?;
     merge_lists(&change, rest.lists)?;
     saw(&change, rest.count.min(i64::MAX as u64 / 2))?;
     for (stick, number) in rest.sticks {

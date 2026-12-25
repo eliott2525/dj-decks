@@ -20,6 +20,7 @@ declarations() {
     xcrun clang -fsyntax-only -Wall -Werror -std=c11 -target arm64-apple-macos13.0 "$here/native/sound.c" || return 1
     xcrun clang -fsyntax-only -Wall -Werror -Wno-undeclared-selector -fobjc-arc -target arm64-apple-macos13.0 \
         "$here/native/window.m" || return 1
+    xcrun clang -fsyntax-only -Wall -Werror -fobjc-arc -target arm64-apple-macos13.0 "$here/native/drop.m" || return 1
     # The check itself must notice a mistake.
     sed "s/'dOut'/'dout'/" "$here/native/coreaudio.h" > "$TMPDIR/coreaudio.h"
     cp "$here/native/sound.c" "$TMPDIR/"

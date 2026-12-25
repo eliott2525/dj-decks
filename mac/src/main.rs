@@ -63,12 +63,14 @@ struct Request {
     turn: Option<Turn>,
     /// Where the cover may be.
     files: Vec<PathBuf>,
+    /// Tells the decks that a song is on its way. It ends with the answer.
+    coming: Option<Arc<()>>,
 }
 
 impl Request {
     fn new(number: u64, session: u64, op: &str, args: Value, deliver: Deliver) -> Self {
         let asker = Asker { number, session, deliver, waits: true };
-        Self { asker, op: op.into(), args, source: None, folder: None, turn: None, files: Vec::new() }
+        Self { asker, op: op.into(), args, source: None, folder: None, turn: None, files: Vec::new(), coming: None }
     }
 
     fn token(&self) -> u64 {
@@ -101,6 +103,7 @@ enum Work {
 }
 
 struct App {
+    dir: PathBuf,
     deliver: Deliver,
     catalog: mpsc::Sender<Work>,
     disks: mpsc::Sender<Request>,
@@ -116,6 +119,8 @@ struct App {
     focus: Arc<Mutex<Option<AudioId>>>,
     /// The page that is there now. The passes go on when WebKit starts it again.
     session: Arc<AtomicU64>,
+    /// What the hand has dropped on the window, until the page asks for it.
+    dropped: Mutex<Vec<PathBuf>>,
 }
 
 impl App {
@@ -197,7 +202,8 @@ impl App {
                         }
                         Err(why) => Err(why),
                     },
-                    Ok(catalog) if request.op == "mixLoad" => {
+                    Ok(_) if decks.replaced(&request) => Ok(Value::Bool(false)),
+                    Ok(catalog) if matches!(request.op.as_str(), "mixLoad" | "mixHear") => {
                         let found = catalog.song(request.id());
                         decks.song(request, found);
                         continue;
@@ -214,9 +220,10 @@ impl App {
                 request.reply(result);
             }
         });
+        let mut pictures = covers::Covers::new(&dir);
         thread::spawn(move || {
             for request in wanted {
-                let cover = covers::read(&request.files, &request.args["side"]);
+                let cover = pictures.read(&request.files, &request.args["side"]);
                 request.reply(cover);
             }
         });
@@ -280,7 +287,8 @@ impl App {
                 request.reply(result);
             }
         });
-        Self { deliver, catalog, disks, sticks, cancelled, preview, mix, playing, passes, focus, session }
+        let dropped = Mutex::default();
+        Self { dir, deliver, catalog, disks, sticks, cancelled, preview, mix, playing, passes, focus, session, dropped }
     }
 
     fn library(&self, request: Request) {
@@ -289,7 +297,48 @@ impl App {
         }
     }
 
+    /// New music. The page hears how much it is, and asks for it, so that it also hears how it goes.
+    fn drop_here(&self, places: Vec<PathBuf>) {
+        let count = places.len();
+        *self.dropped.lock().unwrap() = places;
+        let page = self.session.load(Ordering::Acquire);
+        (self.deliver)(json!({"dropped": {"count": count}, "session": page}));
+    }
+
+    /// Reads and writes on disks that can be slow, so the window doesn't wait for it.
+    fn add(&self, request: Request, places: Vec<PathBuf>) {
+        let (dir, passes) = (self.dir.clone(), self.passes.clone());
+        thread::spawn(move || match library::music::chosen(&dir, &places, &request.args["find"]) {
+            Ok(places) => {
+                passes.begin(Look::These { places, all: false }, Box::new(|result| request.reply(result)));
+            }
+            Err(why) => request.reply(Err(why)),
+        });
+    }
+
+    fn leave(&self, request: Request) {
+        // The same right as for an export: a look that runs now would bring the folder back.
+        let turn = match self.passes.export() {
+            Ok(turn) => turn,
+            Err(why) => return request.reply(Err(why)),
+        };
+        let dir = self.dir.clone();
+        thread::spawn(move || {
+            turn.ready();
+            let place = request.args["place"].as_str().map(PathBuf::from);
+            let answer = place.ok_or("Choose a folder of the library.".into());
+            let answer = answer.and_then(|place| library::music::leave(&dir, &place));
+            drop(turn);
+            request.reply(answer);
+        });
+    }
+
     fn request(&self, message: &str, folder: Option<PathBuf>) {
+        self.request_with(message, folder.into_iter().collect());
+    }
+
+    /// `picked`: only from the Mac's own panel, never from the page.
+    fn request_with(&self, message: &str, picked: Vec<PathBuf>) {
         let Ok(value) = serde_json::from_str::<Value>(message) else { return };
         let Some(number) = value["number"].as_u64() else { return };
         let session = value["session"].as_u64().unwrap_or_default();
@@ -299,12 +348,18 @@ impl App {
             self.session.store(session, Ordering::Release);
         }
         match request.op.as_str() {
-            "choose" if folder.is_none() => request.reply(Ok(Value::Null)),
-            "choose" | "resume" | "continue" => {
-                let look = match folder {
-                    Some(folder) => Look::Folder(folder),
-                    None if request.op == "resume" => Look::All,
-                    None => Look::Nowhere,
+            "choose" if picked.is_empty() => request.reply(Ok(Value::Null)),
+            "choose" => self.add(request, picked),
+            "dropped" => match std::mem::take(&mut *self.dropped.lock().unwrap()) {
+                places if places.is_empty() => request.reply(Ok(Value::Null)),
+                places => self.add(request, places),
+            },
+            "leave" => self.leave(request),
+            "resume" | "continue" => {
+                let look = match request.op.as_str() {
+                    "resume" => Look::All,
+                    _ if request.args["look"] == true => Look::Quietly,
+                    _ => Look::Nowhere,
                 };
                 self.passes.begin(look, Box::new(|result| request.reply(result)));
             }
@@ -345,7 +400,7 @@ impl App {
                 let heard = mix::test(&request.args);
                 request.reply(Ok(heard));
             }
-            "mixLoad" => self.library(request),
+            "mixLoad" | "mixHear" => self.library(self.mix.coming(request)),
             op if op.starts_with("mix") => self.mix.page(request),
             "audio" | "stop" | "frames" => {
                 if request.op != "frames" {
@@ -361,7 +416,7 @@ impl App {
             "drives" | "preview" | "exportTracks" | "exportStick" | "exportChanges" | "stickEject" => {
                 send(&self.disks, request);
             }
-            "exportTo" => send(&self.disks, Request { folder, ..request }),
+            "exportTo" => send(&self.disks, Request { folder: picked.into_iter().next(), ..request }),
             "exportStart" => match self.passes.export() {
                 Ok(turn) => {
                     self.cancelled.store(false, Ordering::Release);
@@ -414,6 +469,16 @@ mod native {
         APP.get().unwrap().request(&message, folder);
     }
 
+    /// Folders and files that the owner chose in the panel for this message, or dropped on the window without one.
+    #[unsafe(no_mangle)]
+    unsafe extern "C" fn decks_chosen(message: *const c_char, places: *const *const c_char, count: usize) {
+        // All strings are borrowed for the duration of this call only.
+        let text = |text: *const c_char| unsafe { CStr::from_ptr(text) }.to_string_lossy().into_owned();
+        let places = (0..count).map(|n| PathBuf::from(text(unsafe { *places.add(n) }))).collect();
+        let app = APP.get().unwrap();
+        if message.is_null() { app.drop_here(places) } else { app.request_with(&text(message), places) }
+    }
+
     #[unsafe(no_mangle)]
     extern "C" fn decks_interrupt() {
         let app = APP.get().unwrap();
@@ -461,12 +526,21 @@ fn main() {
     for line in std::io::stdin().lines().map_while(Result::ok) {
         let message: Value = serde_json::from_str(&line).unwrap();
         // What a test picks in the panel. Without the file, the panel was dismissed.
-        let folder = match message["op"].as_str() {
-            Some("choose") => Some(root.join("source")),
-            Some("exportTo") => std::fs::read_to_string(root.join("picked")).ok().map(PathBuf::from),
-            _ => None,
+        let places = |file: &str| -> Option<Vec<PathBuf>> {
+            let lines = std::fs::read_to_string(root.join(file)).ok()?;
+            Some(lines.lines().map(PathBuf::from).collect())
         };
-        app.request(&line, folder);
+        match message["op"].as_str() {
+            Some("choose") => {
+                app.request_with(&line, places("chosen").unwrap_or_else(|| vec![root.join("source")]));
+            }
+            Some("exportTo") => {
+                app.request(&line, std::fs::read_to_string(root.join("picked")).ok().map(PathBuf::from));
+            }
+            // The hand of a test, which has no Finder.
+            Some("testDrop") => app.drop_here(places("dropped").unwrap_or_default()),
+            _ => app.request(&line, None),
+        }
     }
 }
 

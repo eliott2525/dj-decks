@@ -130,7 +130,6 @@ One line per choice. If we change our mind, the old line moves to "Replaced" wit
 | 2026-12-24 | In a loop, a beat jump moves the loop along. It stays as it is | It surprised the owner, who expected the jump to stay inside the loop, and who wants what a CDJ does. The [manual of the CDJ-3000](https://downloads.support.alphatheta.com/manuals/dj-players/CDJ-3000/CDJ-3000_DRI1586A_manual.pdf) says on pages 62 and 63: "If you do this during loop playback, the loop moves." |
 | 2026-12-24 | Exit, pressed again, does not go back into the loop | The owner tried ours and keeps it. A CDJ does go back |
 | 2026-12-24 | Steps 3 to 6, the beat finder and the library research go into `main` before the test of 30 minutes. Chapter 2 stays open until that test | The owner chose it. The full tests on GitHub pass for each one first |
-| 2026-12-24 | The [Mac app](mac/README.md) uses Line, with a way to focus on one track | The owner chose the list with the first beats lined up and asked to inspect one track more closely |
 | 2026-12-24 | Click a waveform to open its track. Drag it to adjust the first beat in the list | The owner wants to go straight from a waveform to its editor without a separate button |
 | 2026-12-24 | The screen starts from the CDJ-3000: the same things in the same places. Only the colours, the letters and the finish are ours | The owner tried three rounds of our own ideas and found them wrong. DJs know where to look on a CDJ, and its screens are detailed and well thought out |
 | 2026-12-24 | The player never says on its screen that a red mark may be wrong | People who mix with it would not understand it. The marks can still be moved as on a CDJ: hold the knob, then turn |
@@ -146,6 +145,12 @@ One line per choice. If we change our mind, the old line moves to "Replaced" wit
 | 2026-12-24 | The program shows its window with winit and softbuffer, and the panel without any desktop. Presses, sound, drawing and reading each have a thread of their own | The sound and the buttons must go on when the picture doesn't. Measured on GitHub's ARM machine: 24 times 2 seconds without a picture, no late block, and Play was heard after 11.7 to 11.9 ms |
 | 2026-12-24 | The Mac app first finds the BPM, beat lines, key and waveform of all new songs. The AI model, which finds the first beat of the bar, works [afterwards in the background](mac/README.md#two-passes) | The owner calls this "the most important, by far": a new song must be usable almost at once. Before, each song waited for the model before the next one appeared, about 10 seconds a song on their Mac |
 | 2026-12-24 | A test export goes before the AI model and before work that nobody asked for just now. They stop for it and go on afterwards by themselves. While a folder is prepared that somebody has just chosen, the export waits for a next press | Both need the music library for themselves, and the model can listen for hours. An export with only the first pass is complete enough to play, and the next export brings what the model found |
+| 2026-12-25 | The Mac app has two decks on top and the music below, with a sidebar over the full height of the window. The old screens go | The owner tried four drawings and chose the one in the order of rekordbox. Both decks and all songs stay in view together. The price: the list gets half of the screen |
+| 2026-12-25 | All finished programs go into `main` when their tests pass, also before the owner has tried them. A part that isn't good enough comes out again with one `git revert` | Fifteen pieces of work waited side by side, and new work started from versions without them. Nothing here runs anywhere but at home, so a mistake in `main` costs little |
+| 2026-12-25 | Builds and tests run on rented machines and on GitHub. The owner's server does checks under a minute and time measurements. The rule is in [AGENTS.md](AGENTS.md#where-builds-and-tests-run) | On 23 and 24 December a build was waiting for about 10 of 37 hours, and twelve agents together would have waited even more |
+| 2026-12-25 | The screen of the player shows the beats of every track that nobody prepared, also when the finder isn't sure ([rule D8](screen/SPEC.md)). Only a track without a steady beat gets none. The first beat of the bar stays with the Mac app | The owner opened a raw track and got no beats and no BPM. On 50 one-minute pieces of electronic music, showing only the sure answers gave beats to 20, and showing all gives them to 43, with 1 wrong tempo. Songs from the Mac app already showed theirs with a doubt |
+| 2026-12-25 | Keep our Rust sound engine and move to chapter 3, the music library | The owner passed the [last test of chapter 2](chapters/02-the-sound-engine/README.md#the-30-minute-test) on the Mac |
+| 2026-12-25 | Try the playlist export with real tracks once the redesigned Mac app supports it | The old screens are being replaced. The test should cover the controls the owner will use |
 
 ## Still open
 
@@ -164,4 +169,6 @@ One line per choice. If we change our mind, the old line moves to "Replaced" wit
 
 ## Replaced
 
-Nothing yet.
+| Date | We had chosen | Replaced on, and why |
+|---|---|---|
+| 2026-12-24 | The [Mac app](mac/README.md) uses Line, a list with the first beats lined up, with a way to focus on one track | 2026-12-25: the owner chose two decks on top and the music below. The app still has the old screens until the new ones are built |

@@ -114,6 +114,23 @@ def test_changes_go_one_after_the_other(page):
     assert 'Two' in names and 'One' not in names
 
 
+def test_a_change_waits_for_the_list_on_its_way(page):
+    """A player corrected a song, and the page hasn't heard of it. A press on the old beats must not take that back."""
+    page.evaluate('''() => {
+      const old = pretend.answers.list
+      pretend.answers.list = async () => {
+        await new Promise(done => setTimeout(done, 300))
+        const all = structuredClone(await old())
+        all.tracks.find(song => song.id === '5').grid = { first: 1, bpm: 99, bar: false }
+        return all
+      }
+      app.refresh()
+      app.change('edit', () => ({ id: '5', field: 'grid', value: { ...app.songs.get('5').grid, bar: true } }))
+    }''')
+    until(page, 'pretend.asks.some(([op]) => op === "edit")')
+    assert asked(page, 'edit') == [{'id': '5', 'field': 'grid', 'value': {'first': 1, 'bpm': 99, 'bar': True}}]
+
+
 def test_an_open_playlist_that_goes_away(page):
     told = page.evaluate("""async () => {
         app.browse('own1')
@@ -133,14 +150,15 @@ def test_what_is_shown_is_asked_once(page):
     page.evaluate("""() => {
         // Each one is so large that only a few fit.
         pretend.answers.wave = () => ({ rate: 150, data: btoa('x'.repeat(6e6)) })
-        app.waves.want('list', Array.from({ length: 12 }, (_, n) => String(100 + n)))
+        app.waves.want('test', Array.from({ length: 12 }, (_, n) => String(100 + n)))
     }""")
     until(page, 'app.waves.get("111")?.data')
     page.wait_for_timeout(500)
-    songs = [one['id'] for one in asked(page, 'wave')]
+    # The list asks for its own rows too.
+    songs = [one['id'] for one in asked(page, 'wave') if int(one['id']) >= 100]
     assert sorted(songs) == [str(100 + n) for n in range(12)], songs
     # The next ones push out what nobody shows any more.
-    page.evaluate('app.waves.want("list", ["200"])')
+    page.evaluate('app.waves.want("test", ["200"])')
     until(page, 'app.waves.get("200")?.data')
     assert page.evaluate('Array.from({ length: 12 }, (_, n) => app.waves.get(String(100 + n))).filter(Boolean).length') < 6
 
@@ -158,6 +176,26 @@ def test_decks_that_stop_answering(page):
     page.evaluate('() => { pretend.answers.mixState = good; late(good()) }')
     until(page, '!app.stale')
     expect(page.locator('#say')).to_be_hidden()
+
+
+def test_an_answer_that_gets_lost_is_asked_again(page):
+    load(page, 0, 1)
+    page.evaluate('() => { window.good = pretend.answers.mixState; pretend.answers.mixState = () => new Promise(done => { window.lost ??= done }) }')
+    until(page, 'app.stale', 6)
+    page.evaluate('() => { pretend.answers.mixState = good }')
+    until(page, '!app.stale', 6)
+    # The lost one comes after all. It is older than what the window knows, so it changes nothing.
+    page.evaluate('() => { const old = structuredClone(good()); old.decks[0] = null; lost(old) }')
+    page.wait_for_timeout(20)
+    assert page.evaluate('app.decks[0]?.id') == '1'
+
+
+def test_a_message_leaves_the_buttons_under_it_free(page):
+    page.evaluate("app.say('A message that is long enough to lie over some of the buttons in the top bar, and it stays there for a while.')")
+    assert page.evaluate('''() => {
+        const { left, top, width, height } = document.getElementById('say').getBoundingClientRect()
+        return document.elementFromPoint(left + width / 2, top + height / 2).id
+    }''') != 'say'
 
 
 def test_quitting_waits_for_what_is_not_saved_yet(page):
@@ -189,6 +227,34 @@ def test_a_change_that_fails_keeps_the_window_open_once(page):
     load(page, 0, 1)
     until(page, 'app.decks[0]?.id === "1"')
     assert page.evaluate('decksBeforeQuit()') is True
+
+
+def test_a_save_that_never_ends_can_not_lock_the_window(page):
+    page.evaluate('''() => {
+        pretend.answers.playlistAdd = () => new Promise(() => {})
+        app.change('playlistAdd', { id: 'own4', ids: ['1'] })
+    }''')
+    assert page.evaluate('decksBeforeQuit()') is False
+    expect(page.locator('#say')).to_contain_text('still saving')
+    assert page.evaluate('[app.closing, document.body.inert]') == [False, False]
+    # Nobody asked the decks for five seconds, and that doesn't mean that they are silent.
+    page.wait_for_timeout(500)
+    expect(page.locator('#say')).to_contain_text('still saving')
+    assert not page.evaluate('app.stale')
+    # The decks work on. Whoever quits again leaves.
+    load(page, 0, 1)
+    until(page, 'app.decks[0]?.id === "1"')
+    assert page.evaluate('decksBeforeQuit()') is True
+    assert [name for name, _ in asked(page)].count('mixClose') == 1
+
+
+def test_the_words_about_quitting_are_read_before_all_others(page):
+    page.evaluate('''() => {
+        app.say('Quit again', true)
+        app.say('The decks are silent')
+    }''')
+    expect(page.locator('#say')).to_have_text('Quit again')
+    expect(page.locator('#say')).to_have_text('The decks are silent', timeout=6000)
 
 
 def test_decks_that_hang_do_not_keep_the_window_open(page):

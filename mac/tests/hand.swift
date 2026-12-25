@@ -2,6 +2,9 @@
 //   hand words PICTURE          every text in a picture of the whole screen
 //   hand click PICTURE TEXT     clicks where that text is on the screen
 //   hand double PICTURE TEXT    clicks there twice
+//   hand where PICTURE TEXT     only says where it is, as "X Y"
+//   hand press X Y              clicks at a place in the window of Decks, from its top left
+//   hand drag X Y X2 Y2         pulls from there to another place in it
 // It ends with 0 when it did so, 1 when the text isn't there, 2 when it can't read, and 3 with "at X Y" when macOS
 // didn't let the click through.
 import CoreGraphics
@@ -10,6 +13,29 @@ import ImageIO
 import Vision
 
 let given = CommandLine.arguments
+if ["press", "drag"].contains(given.dropFirst().first) {
+    let all = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] ?? []
+    let mine = all.first { $0[kCGWindowOwnerName as String] as? String == "Decks" && $0[kCGWindowLayer as String] as? Int == 0 }
+    let n = given.dropFirst(2).compactMap { Double($0) }
+    guard let box = mine?[kCGWindowBounds as String] as? [String: Double], n.count == (given[1] == "drag" ? 4 : 2) else {
+        print("no window, or no place in: \(given.dropFirst().joined(separator: " "))")
+        exit(1)
+    }
+    func send(_ kind: CGEventType, _ x: Double, _ y: Double) {
+        CGEvent(mouseEventSource: nil, mouseType: kind, mouseCursorPosition: CGPoint(x: box["X"]! + x, y: box["Y"]! + y),
+                mouseButton: .left)?.post(tap: .cghidEventTap)
+        usleep(kind == .leftMouseDragged ? 16_000 : 100_000)
+    }
+    send(.mouseMoved, n[0], n[1])
+    send(.leftMouseDown, n[0], n[1])
+    if n.count == 4 {
+        for step in 1...20 {
+            send(.leftMouseDragged, n[0] + (n[2] - n[0]) * Double(step) / 20, n[1] + (n[3] - n[1]) * Double(step) / 20)
+        }
+    }
+    send(.leftMouseUp, n[n.count - 2], n[n.count - 1])
+    exit(0)
+}
 guard given.count >= 3,
       let source = CGImageSourceCreateWithURL(URL(fileURLWithPath: given[2]) as CFURL, nil),
       let small = CGImageSourceCreateImageAtIndex(source, 0, nil),
@@ -58,6 +84,10 @@ for line in lines.sorted(by: { $0.string.count < $1.string.count }) {
     else { continue }
     let box = found.boundingBox, screen = CGDisplayBounds(CGMainDisplayID())
     let at = CGPoint(x: box.midX * screen.width, y: (1 - box.midY) * screen.height)
+    if given[1] == "where" {
+        print("\(Int(at.x)) \(Int(at.y))")
+        exit(0)
+    }
     let click = [CGEventType.leftMouseDown, .leftMouseUp]
     for (n, kind) in ([.mouseMoved] + click + (given[1] == "double" ? click : [])).enumerated() {
         let event = CGEvent(mouseEventSource: nil, mouseType: kind, mouseCursorPosition: at, mouseButton: .left)

@@ -3,6 +3,7 @@
 //! Nothing here reserves or frees memory, prints, opens a file, takes a lock or waits.
 
 use crate::os;
+use crate::plug::Plug;
 use crate::script::Script;
 use crate::times::Times;
 use deck_bench::guard;
@@ -148,6 +149,8 @@ pub struct Live {
     /// Takes the sound to the thread that saves it.
     tape: Option<Producer<Frame>>,
     pub not_saved: u64,
+    /// Takes the sound to the mixer, when that is a program of its own.
+    pub plug: Option<Plug>,
     /// How many frames of time the card had nothing to play, without the blocks that were late themselves.
     pub holes: u64,
     /// The last block was late, so `live` counts it for the hole that it makes.
@@ -178,6 +181,7 @@ impl Live {
             wake: Times::new(),
             tape,
             not_saved: 0,
+            plug: None,
             holes: 0,
             was_late: false,
             priority: (priority, 0),
@@ -201,7 +205,7 @@ impl Live {
     pub fn block(&mut self, out: &mut [Frame], at: Nanos, leaves: Option<Nanos>, late: Option<Nanos>) {
         let length = out.len() as f64 * 1e9 / f64::from(self.rate);
         let counted = usize::try_from(self.total - self.frames).unwrap_or(usize::MAX).min(out.len());
-        let Live { sound, script, all, sections, wake, tape, not_saved, was_late, .. } = self;
+        let Live { sound, script, all, sections, wake, tape, not_saved, plug, was_late, .. } = self;
         sound.make(out, leaves, os::now, |out, took| {
             *was_late = took as f64 >= length || leaves.is_some_and(|leaves| os::now() > leaves);
             all.add(took, length, at);
@@ -214,6 +218,9 @@ impl Live {
             if let Some(tape) = tape {
                 let (_, rest) = tape.push_partial_slice(&out[..counted]);
                 *not_saved += rest.len() as u64;
+            }
+            if let Some(plug) = plug {
+                plug.give(out);
             }
         });
         self.frames += counted as u64;
