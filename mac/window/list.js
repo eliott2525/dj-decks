@@ -7,8 +7,9 @@ app.part('list', () => {
   const TILE = 168, BESIDE = 36, BELOW = 30, WORDS = 86, TOP = 6, LEFT = 8
   // So many rows above and below the screen are ready before the hand gets there.
   const MORE = { list: 8, covers: 1 }
-  // How long the bars may be drawn in one picture, in milliseconds. The rest comes with the next one.
-  const DRAW = 4
+  // How long the bars may be drawn in one picture, in milliseconds, and in how many rows, because they can be drawn a
+  // moment after they are asked for. The rest comes with the next one.
+  const DRAW = 4, DRAWS = 8
   const SORTS = { title: 'Title', artist: 'Artist', bpm: 'BPM', key: 'Key', added: 'Date added' }
   // Only a fault in the file, which the owner can't repair here.
   const FAULTS = ['Cut short', 'Damaged audio', 'Analysis failed']
@@ -21,7 +22,7 @@ app.part('list', () => {
   const music = document.getElementById('music')
   music.innerHTML = `<div id="bar"><h1 class="cut"></h1><span id="count"></span>
       <button id="listCheck" aria-pressed="false" title="Songs that Decks isn’t sure about" hidden></button>
-      <button id="listAdd" class="opens" aria-haspopup="menu" aria-expanded="false" title="Add to a playlist (+)" hidden>Add to a playlist</button>
+      <button id="listAdd" class="opens" aria-haspopup="menu" aria-expanded="false" title="Add to a playlist (⇧⏎)" hidden>Add to a playlist</button>
       <button id="listStop" class="main cut" hidden></button>
       <button id="listSort" class="quiet opens" aria-haspopup="menu" aria-expanded="false"></button>
       <div id="listLook" class="seg" role="group" aria-label="Show as"><button data-look="list">List</button><button data-look="covers">Covers</button></div>
@@ -239,7 +240,7 @@ app.part('list', () => {
       <div class="pic"><img class="cover" alt="" draggable="false" decoding="async"><button class="listen" tabindex="-1">${PLAY}</button>${covers ? '<em></em>' : ''}</div>
       <div class="who"><b class="cut"></b><div class="under"><span class="cut"></span><button class="note" tabindex="-1"></button></div></div>
       ${covers ? '' : '<div class="strip"><canvas></canvas><small hidden></small><u hidden></u></div><span class="speed"></span><span class="tone"></span><span class="long"></span>'}
-      <div class="to"><button tabindex="-1" data-deck="0">A</button><button tabindex="-1" data-deck="1">B</button><button tabindex="-1" data-add aria-haspopup="menu" title="Add to a playlist (Shift Return)">+</button></div></div>`)
+      <div class="to"><button tabindex="-1" data-deck="0">A</button><button tabindex="-1" data-deck="1">B</button><button tabindex="-1" data-add aria-haspopup="menu" title="Add to a playlist (⇧⏎)">+</button></div></div>`)
     const part = name => element.querySelector(name)
     const cell = {
       element, look, image: part('img'), listen: part('.listen'), hint: part('em'), title: part('b'), who: part('.who span'),
@@ -392,13 +393,15 @@ app.part('list', () => {
   const marks = () => { for (const cell of cells.values()) mark(cell) }
   const each = (id, fn) => { for (const cell of cells.values()) if (cell.id === id) fn(cell) }
 
+  // Returns how many rows it has drawn, one or none.
   function bars(cell) {
     const wave = app.waves.get(cell.id)
     const there = !!wave?.data && cell.waits.hidden, now = [cell.id, there, cell.playing, wide, numbered].join()
-    if (cell.drawn === now) return
+    if (cell.drawn === now) return 0
     cell.drawn = now
     cell.canvas.style.visibility = there ? '' : 'hidden'
     if (there) waves.bars(cell.canvas, wave)
+    return +there
   }
 
   app.on('frame', at => {
@@ -407,10 +410,11 @@ app.part('list', () => {
     // The rows on the screen before those that wait above and below it.
     const seen = cell => cell.n >= first && cell.n < end
     const all = [...strips].sort((a, b) => seen(b) - seen(a))
+    let drawn = 0
     for (const cell of all) {
       strips.delete(cell)
-      if (!cell.element.hidden) bars(cell)
-      if (app.now() - at > DRAW) break
+      if (!cell.element.hidden) drawn += bars(cell)
+      if (drawn >= DRAWS || app.now() - at > DRAW) break
     }
   })
 
@@ -915,9 +919,8 @@ app.part('list', () => {
       return true
     }
     if (!here) return false
-    // + and some letters belong to the decks, and the other letters to the search.
     if (key === 'Enter' && shift) {
-      if (!event.repeat && ids.length && !reveal()) choice(cells.get(lead)?.add ?? list, hand())
+      if (!event.repeat) afterAnswer(() => choice(cells.get(lead)?.add ?? list, hand()))
     } else if (key === 'Enter') { if (!event.repeat) afterAnswer(id => load(free(), id)) }
     else if (key === ' ' && shift) { if (!event.repeat) afterAnswer(id => listen(id)) }
     else if (['Backspace', 'Delete'].includes(key) && own() && items && ids.length) {
