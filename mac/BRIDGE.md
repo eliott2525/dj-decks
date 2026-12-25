@@ -141,28 +141,42 @@ first version of the page's side.
 
 ## Where the music is
 
-- `"music"` returns {folders,files,missing}. folders has {place,songs,there,waits}:
-  there says whether it can be read now, waits that no look has gone through all of it
-  yet. files has {place,id} of songs that were added alone. missing has {id,places,
-  folder,away} of songs without a file: where they were, the folder of the library
-  around that or null, and whether that folder isn't there either.
-- `"choose", {find}` with the id of a missing song asks for its file or the folder that
-  it is in now. It rejects a file with another sound, which would be another song.
-- `decks.on({dropped})` gets {count} when the hand drops folders or songs from Finder on
-  the window. `"dropped"` then adds them, with the answer of `"choose"`, and null when
-  there is nothing. The window event "decks-over" has detail true while Finder holds
-  them over the window, and false afterwards.
-- New music never waits. A pass that runs stops for it and goes on together with it. So
-  `"choose"` and `"dropped"` can be asked at any time, except during an export.
-- An answer of these passes can also have look: {places,troubles,new,changed}. places
-  were gone through to their end, so what was said about files in there is old. A
-  trouble is {kind,place,why}: a "file" that can't be used, a "line" of a playlist that
-  leads nowhere, or a folder that is "away". new is how many songs came, changed 0 or 1.
-- `"leave", {place}` takes a folder or a single file out of the library, with the songs
-  that have no other file, and returns {songs}, their number. Nothing on the disk
-  changes. It rejects while somebody waits for a pass.
-- `"takeOut", {ids}` takes songs without a file out of the library. It returns the answer
-  of `"playlists"` and songs, their number. `"undo"` takes it back, with the same shape.
+The page never names a new place: the program keeps the paths of what came.
+
+- New music, for the new window ([rules M6 to M8](../library/SPEC.md)). The panel
+  of `"choose"` takes several folders and files at once. With `{find: id}` it is for
+  one song without a file: a folder is added like any other, and a file is refused
+  when it has another sound. `dropped({count})` is told when the hand lets go of
+  folders or files from Finder over the window. The program keeps their paths, and
+  `"dropped"` takes them in. It answers like `"choose"`, or null when there are none.
+  Meanwhile the window gets the event "decks-over", with detail true or false.
+- New music never waits for other music, and it is written down before it is looked
+  at. When it comes during a pass, both become one, and both requests get the
+  answer of that one. `"resume"` still rejects during a pass that somebody asked for.
+- `"continue", {look:true}` also looks through all folders again, for the start of
+  Decks. Nobody asked for it, so it has no warnings, and no progress of the first pass
+  when nothing is new. It gives way like `"continue"`.
+- The answer of a pass also has look: {places,troubles,new,changed}, when it looked
+  anywhere. places are those that it went through to their end, so what an earlier
+  look said about files in there is old. new is the number of new songs, and changed
+  is 0 when the list is still the same. A trouble is {kind,place,why}. kind is "file"
+  for one that can't be used, "line" for a line (why) of a playlist file (place) that
+  leads nowhere, and "away" for a folder that isn't there now. warnings has the same
+  as text.
+- `"music"` returns {folders,files,missing}. A folder is {place,songs,there,waits}:
+  its path, how many songs it has, whether it can be read now, and whether it waits
+  for its first look. A folder inside another one isn't told. files are {place,id}, the
+  songs that were added alone. missing are the songs without a file now, as
+  {id,places,folder,away}: where they were, the last place first, the folder of the
+  library around it or null, and whether that whole folder isn't there. The program
+  looks at every file for this, so ask when it is shown.
+- `"takeOut", {ids}` takes songs without a file out of the library, and `"undo"`
+  brings them back. Both return the answer of `"playlists"` and songs, their number.
+  `"leave", {place}` forgets a folder or a file that `"music"` has named, with its
+  songs that have no other file, and returns {songs}. It needs the library for itself,
+  like an export, and rejects during a pass that somebody asked for. Neither touches a
+  file, and the library keeps the corrections and places in playlists for when the
+  same sound comes back. After an answer with songs, ask for `"list"`.
 
 ## Copy to a stick
 

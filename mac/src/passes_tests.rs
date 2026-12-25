@@ -706,7 +706,7 @@ fn new_music_is_never_forgotten() {
     room.passes.cancel_all();
     assert_eq!(room.until_reply("more").1["stopped"], true);
     drop(turn);
-    assert_eq!(room.home().folders().unwrap(), [room.f.music.clone()]);
+    assert_eq!(room.home().folders().unwrap(), std::slice::from_ref(&room.f.music));
     room.begin("go on", Look::Nowhere);
     assert_eq!(room.until_reply("go on").1["stopped"], false);
     assert_eq!((room.ready().0, room.home().folders().unwrap().len()), (13, 2));

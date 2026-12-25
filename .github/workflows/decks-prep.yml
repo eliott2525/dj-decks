@@ -157,6 +157,11 @@ jobs:
         env:
           DECKS_MODEL: ${{ runner.temp }}/beat_this.onnx
         run: python -u tests/passes.py
+      - name: Music in, with files that change meanwhile and a program that is killed
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        env:
+          DECKS_PICTURES: ${{ runner.temp }}/shots
+        run: python -u tests/music_in.py
       - name: Export from the window to a new folder and play it
         if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
         env:
@@ -341,6 +346,10 @@ jobs:
       - name: The shell and the sound output compile with the real SDK
         timeout-minutes: 3
         run: tests/on_a_mac.sh declarations
+      - name: Folders and songs from Finder, in the panel and dropped on the window
+        if: ${{ !cancelled() }}
+        timeout-minutes: 4
+        run: tests/drop_on_a_mac.sh "$RUNNER_TEMP/pictures"
       - name: The tests of the export
         if: ${{ !cancelled() }}
         timeout-minutes: 2

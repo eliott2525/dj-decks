@@ -1,5 +1,5 @@
 /* The hands, the cover, the name, the tools and the facts of each deck. Where they stand is in window.css. */
-.back { pointer-events: none; border-radius: 14px } .back.over { box-shadow: inset 0 0 0 2px var(--head); z-index: 3 }
+#decks .back { pointer-events: none; border-radius: 14px } #decks .back.over { box-shadow: inset 0 0 0 2px var(--head); z-index: 3 }
 :is(.hands, .tools, .facts) [aria-disabled=true] { opacity: .4; cursor: default }
 :is(.hands, .usual, .facts).waits { opacity: .5; transition: opacity .15s .15s }
 

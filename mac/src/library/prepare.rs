@@ -1,4 +1,5 @@
-use super::music::{change_pending, folders, pending, remember};
+pub(crate) use super::music::folders;
+use super::music::{change_pending, pending, remember};
 use super::{check, message};
 use decks_analyse::{Analyser, Pace, beats, beats_version, key, wave};
 use decks_home::{Home, Report, Scan, Step};
@@ -13,7 +14,8 @@ use std::time::{Duration, Instant};
 /// Where the first pass looks before it analyses. What the owner added and no look has finished comes with all of them.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub enum Look {
-    /// In this folder, which the owner has just chosen.
+    /// In this folder, which the owner has just chosen. Only the tests and the example have a folder alone.
+    #[allow(dead_code)]
     Folder(PathBuf),
     /// First in these folders and files, which the owner has just chosen. With `all`, then in all others again.
     These { places: Vec<PathBuf>, all: bool },
