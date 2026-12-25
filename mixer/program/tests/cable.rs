@@ -97,10 +97,22 @@ fn ms(ns: Nanos) -> f64 {
     ns as f64 / MS as f64
 }
 
+/// Whether slider A is where its knob stands. A real knob trembles by a place or two.
+fn is_at(mixer: &Mixer, place: u16) -> bool {
+    (mixer.slider() - open(place)).abs() < 0.001
+}
+
 #[test]
 fn a_hand_reaches_the_mixer_and_the_lights_come_back() {
+    for (rules, made) in [("without", Board::new(0, 1)), ("with", Board::real(0, 1))] {
+        println!("A board {rules} the real rules:");
+        reaches(made);
+    }
+}
+
+fn reaches(made: Board) {
     let (wire, port) = sockets(true);
-    let board = Plugged::new(wire);
+    let board = Plugged::with(wire, made);
     let mixer = Mixer::new(Some(port));
     mixer.opens();
     until("the slider is known", || mixer.slider() == 1.0);
@@ -108,29 +120,34 @@ fn a_hand_reaches_the_mixer_and_the_lights_come_back() {
     let mut late: Vec<Nanos> = (0..200)
         .map(|i| {
             wait(7 + i % 5);
-            let place = 4_095 - 41 * (1 + i as u16 % 2);
+            let place = 4_000 - 41 * (1 + i as u16 % 2);
             board.board().turn(Knob::SliderA, place);
-            until("the slider is there", || mixer.slider() == open(place))
+            until("the slider is there", || is_at(&mixer, place))
         })
         .collect();
     late.sort_unstable();
-    // The board looks every 0.5 ms here, and the card asks for a block every 2.7 ms. On a shared machine it can be much
+    // The board says something every 0.5 ms here, and the card asks for a block every 2.7 ms. On a shared machine it can be much
     // later, so this is only a limit for something that went wrong.
     println!(
-        "From the hand to the block that uses it: {:.1} ms in the middle, {:.1} ms at most",
+        "  From the hand to the block that uses it: {:.1} ms in the middle, {:.1} ms in 9 of 10, {:.1} ms at most",
         ms(late[100]),
+        ms(late[180]),
         ms(late[199])
     );
     assert!(late[100] < 50 * MS);
     // From one end to the other at once: the control goes as fast as the fastest hand, and no faster.
     board.board().turn(Knob::SliderA, 0);
     let whole = until("the slider is closed", || mixer.slider() == 0.0);
-    println!("From one end to the other in one message: {:.1} ms", ms(whole));
+    println!("  From one end to the other in one message: {:.1} ms", ms(whole));
     assert!(whole >= 5 * MS, "rule 123: {whole}");
 
-    let at = board.now();
-    board.board().tap(Key::CueA, at);
+    let press = |down| {
+        let at = board.now();
+        board.board().key(Key::CueA, down, at);
+    };
+    press(true);
     until("Cue is on", || mixer.cue());
+    press(false);
     let light = 1 << Key::CueA.number();
     until("its light is on", || board.shows().is_some_and(|orders| orders.on & light != 0));
     let request = board.shows().unwrap().request;
@@ -150,7 +167,7 @@ fn lights_that_never_arrive_hold_up_no_hand() {
     for i in 0..20 {
         let place = 4_000 - 40 * (i % 2);
         board.board().turn(Knob::SliderA, place);
-        most = most.max(until("the slider is there", || mixer.slider() == open(place)));
+        most = most.max(until("the slider is there", || is_at(&mixer, place)));
         wait(10);
     }
     assert!(most < 200 * MS, "{:.1} ms", ms(most));
@@ -181,7 +198,7 @@ fn many_cables_leave_nothing_behind() {
         wait(270);
     }
     board.board().turn(Knob::SliderA, 1_000);
-    until("the last board is heard", || mixer.slider() == open(1_000));
+    until("the last board is heard", || is_at(&mixer, 1_000));
     // The other tests of this file come and go meanwhile, with a few files and one writer each.
     let (after, writers) = (files(), writers());
     assert!(after <= before + 12 && writers <= 4, "{before} files before, {after} after, {writers} writers");

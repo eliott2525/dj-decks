@@ -2,14 +2,14 @@
 //! the text that [`mixer_panel::Marks`] reads.
 //!
 //! No data sheet says how far a click is from the electrical middle, or where exactly a track ends. So each knob is measured.
+//! A click is asked for from both sides, because a knob can rest in it a little to the left or to the right. What a mark is
+//! made of is rule 121 of `mixer/SPEC.md`, and [`Mark::seen`] does it.
 
 use board_message::mixer::{KNOBS, Knob, PLACES};
 use mixer_live::Nanos;
-use mixer_panel::{Marks, name};
+use mixer_panel::{Mark, Marks, name};
 use std::fmt::Write as _;
 
-/// So much is taken off at each end, so that the end is always reached: 0.2% of the way.
-pub const LITTLE: u16 = 8;
 /// An end that is further away than this from the end of the numbers is worth a sentence: 5%.
 const FAR: u16 = 205;
 /// The same for a click beside the middle.
@@ -20,6 +20,9 @@ const MOVED: u16 = 400;
 const TREMBLES: u16 = 12;
 /// What counts as at rest: this long before the person says that it is done.
 const REST: Nanos = 300_000_000;
+/// Whoever said "done" while the knob went further than this in that time was too early, or the knob has a loose wire. An end
+/// that a knob springs back from by more than this isn't one: 1.5%.
+const STILL: u16 = 60;
 
 /// One movement that is asked for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -28,6 +31,8 @@ pub enum Step {
     /// Only a knob with a click has it.
     Click,
     Right,
+    /// The click once more, from the other side.
+    Back,
 }
 
 /// What happened when a person said that a movement is done.
@@ -35,6 +40,8 @@ pub enum Step {
 pub enum Done {
     /// The next movement of the same knob.
     Next,
+    /// It hasn't come to rest, for this reason. The same movement is asked for once more.
+    Moves(String),
     /// This knob is measured. What a person should know about it.
     Knob(Vec<String>),
     /// Its numbers can't be used, for this reason. It is asked for once more.
@@ -58,9 +65,9 @@ impl Seen {
         (self.lowest, self.highest, self.last) = (self.lowest.min(place), self.highest.max(place), place);
     }
 
-    /// The outermost place that was seen, on the side where the knob is now.
-    fn end(self) -> u16 {
-        if self.last <= PLACES / 2 { self.lowest } else { self.highest }
+    /// The outermost place that was seen, on the side where the knob is now, and of the places at rest the innermost one.
+    fn end(self, rest: Seen) -> (u16, u16) {
+        if self.last <= PLACES / 2 { (self.lowest, rest.highest) } else { (self.highest, rest.lowest) }
     }
 
     fn way(self) -> u16 {
@@ -79,8 +86,10 @@ pub struct Measure {
     /// The last places of this knob, and when they were told.
     rest: Vec<(Nanos, u16)>,
     trembles: u16,
+    /// Where it stood at rest at each of the steps so far.
     left: u16,
-    click: Option<u16>,
+    right: u16,
+    clicks: Vec<u16>,
     lines: Vec<String>,
 }
 
@@ -108,7 +117,8 @@ impl Measure {
             rest: Vec::new(),
             trembles: 0,
             left: 0,
-            click: None,
+            right: 0,
+            clicks: Vec::new(),
             lines: Vec::new(),
         }
     }
@@ -126,6 +136,7 @@ impl Measure {
             (Step::Left, false) => "all the way to the left",
             (Step::Left, true) => "all the way down",
             (Step::Click, _) => "to its click in the middle",
+            (Step::Back, _) => "back to its click in the middle",
             (Step::Right, false) => "all the way to the right",
             (Step::Right, true) => "all the way up",
         };
@@ -162,7 +173,8 @@ impl Measure {
         }
         if step == Step::Left {
             self.whole = self.seen;
-            (self.trembles, self.click) = (0, None);
+            self.trembles = 0;
+            self.clicks.clear();
         }
     }
 
@@ -173,29 +185,50 @@ impl Measure {
             return Done::Again("The board hasn't said yet where the knobs stand.".into());
         };
         let old = self.rest.partition_point(|(when, _)| *when + REST < now).saturating_sub(1);
-        let rest = self.rest.iter().skip(old).map(|(_, place)| *place);
-        let trembles = rest.clone().max().unwrap_or(0) - rest.min().unwrap_or(0);
-        self.trembles = self.trembles.max(trembles);
-        match step {
-            Step::Left => {
-                self.left = seen.end();
-                self.begin(if has_click(knob) { Step::Click } else { Step::Right });
-                Done::Next
-            }
-            Step::Click => {
-                self.click = Some(seen.last);
-                self.begin(Step::Right);
-                Done::Next
-            }
-            Step::Right => {
-                let result = self.knob(knob, whole, seen.end());
-                match &result {
-                    Done::Knob(_) => self.next(),
-                    _ => self.begin(Step::Left),
-                }
-                result
-            }
+        let mut rest = Seen::from(seen.last);
+        self.rest.iter().skip(old).for_each(|(_, place)| rest.sees(*place));
+        if rest.way() > STILL {
+            return Done::Moves(format!(
+                "{} still went to and fro by {} places. Let go, wait a second, and press Enter again. If no hand is on it, look \
+                 for a loose wire.",
+                name(knob),
+                rest.way()
+            ));
         }
+        self.trembles = self.trembles.max(rest.way());
+        let next = match step {
+            Step::Click | Step::Back => {
+                self.clicks.extend([rest.lowest, rest.highest]);
+                (step == Step::Click).then_some(Step::Right)
+            }
+            Step::Left | Step::Right => {
+                let (outermost, inside) = seen.end(rest);
+                if outermost.abs_diff(inside) > STILL {
+                    let back = percent(outermost.abs_diff(inside));
+                    return Done::Moves(format!(
+                        "{} came back from that end by {back:.1}%. Go there once more, and let go of it there.",
+                        name(knob)
+                    ));
+                }
+                if step == Step::Left {
+                    self.left = inside;
+                    Some(if has_click(knob) { Step::Click } else { Step::Right })
+                } else {
+                    self.right = inside;
+                    has_click(knob).then_some(Step::Back)
+                }
+            }
+        };
+        if let Some(next) = next {
+            self.begin(next);
+            return Done::Next;
+        }
+        let result = self.knob(knob, whole);
+        match &result {
+            Done::Knob(_) => self.next(),
+            _ => self.begin(Step::Left),
+        }
+        result
     }
 
     /// This knob once more, from its first movement.
@@ -236,8 +269,8 @@ impl Measure {
     }
 
     /// All movements of one knob are done.
-    fn knob(&mut self, knob: Knob, whole: Seen, right: u16) -> Done {
-        let (left, called) = (self.left, name(knob));
+    fn knob(&mut self, knob: Knob, whole: Seen) -> Done {
+        let (left, right, called) = (self.left, self.right, name(knob));
         if whole.way() < MOVED {
             // Perhaps the wire of another one is in its place.
             let others = Knob::ALL.into_iter().zip(self.whole).filter(|(other, _)| *other != knob);
@@ -252,18 +285,19 @@ impl Measure {
         if left.abs_diff(right) < MOVED {
             return Done::Again(format!("{called} had nearly the same place at both ends: {left} and {right}."));
         }
-        let round = left > right;
-        // A little inside of each end, whichever way it turns.
-        let inside = |place: u16| if place <= PLACES / 2 { place + LITTLE } else { place - LITTLE };
-        let (from, to) = (inside(left), inside(right));
-        let click = self.click.map_or(String::new(), |click| format!(" {click}"));
-        let line = format!("{knob:?} {from}{click} {to}");
-        if Marks::read(&line).is_err() {
-            let click = self.click.unwrap_or_default();
-            return Done::Again(format!("The click of {called} isn't between its ends: {left}, {click}, {right}."));
-        }
+        let clicks = self.clicks.iter().min().zip(self.clicks.iter().max());
+        let Some(mark) = Mark::seen(&[left], &self.clicks, &[right]) else {
+            let (one, other) = clicks.map_or((0, 0), |(one, other)| (*one, *other));
+            return Done::Again(if other - one > STILL {
+                format!("The click of {called} was at {one} and then at {other}. Did it really rest in the click?")
+            } else {
+                format!("The click of {called} isn't between its ends: {left}, {one}, {right}.")
+            });
+        };
+        let click = mark.middle.map_or(String::new(), |click| format!(" {click}"));
+        let line = format!("{knob:?} {}{click} {}", mark.left, mark.right);
         let mut remarks = Vec::new();
-        if round {
+        if left > right {
             remarks.push(format!(
                 "{called} counts the wrong way round: its two outer wires are changed over. The file makes up for it."
             ));
@@ -277,13 +311,12 @@ impl Measure {
                 ));
             }
         }
-        if let Some(click) = self.click {
-            let away = click.abs_diff(PLACES / 2);
-            if away > BESIDE {
-                remarks.push(format!(
-                    "The click of {called} is {:.1}% beside the middle. The file makes up for it.",
-                    percent(away)
-                ));
+        if let Some(click) = mark.middle {
+            let away = (click - f64::from(PLACES) / 2.0).abs();
+            if away > f64::from(BESIDE) {
+                let away = away * 100.0 / f64::from(PLACES);
+                remarks
+                    .push(format!("The click of {called} is {away:.1}% beside the middle. The file makes up for it."));
             }
         }
         if self.trembles > TREMBLES {
@@ -327,8 +360,12 @@ mod tests {
         /// Does what is asked, as a hand does: on many places on the way there.
         fn does(&mut self) -> Done {
             let (knob, step) = self.measure.asks().unwrap();
-            let to = [0.0, 0.5, 1.0][step as usize];
-            let from = if step == Step::Left { 0.3 } else { 0.0 };
+            let (from, to) = match step {
+                Step::Left => (0.3, 0.0),
+                Step::Click => (0.0, 0.5),
+                Step::Right => (0.0, 1.0),
+                Step::Back => (1.0, 0.5),
+            };
             for i in 0..=20 {
                 self.turn(knob, from + (to - from) * f64::from(i) / 20.0);
             }
@@ -365,7 +402,7 @@ mod tests {
         let marks = Marks::read(&person.measure.text()).unwrap();
         for knob in Knob::ALL {
             let mark = marks.of(knob).unwrap();
-            assert_eq!((mark.left, mark.right), (48.0, 4_032.0), "{knob:?}");
+            assert_eq!((mark.left, mark.right), (60.0, 4_020.0), "{knob:?}");
             assert_eq!(mark.middle, has_click(knob).then_some(2_100.0));
             assert_eq!(marks.value(knob, 41), if has_click(knob) { -1.0 } else { 0.0 }, "it reaches its end");
             assert_eq!(marks.value(knob, 4_039), 1.0);
@@ -385,7 +422,7 @@ mod tests {
             assert!(remarks.len() == 1 && remarks[0].contains(part), "{remarks:?}");
         }
         // This one never rests.
-        for step in [0.0, 0.5, 1.0] {
+        for step in [0.0, 0.5, 1.0, 0.5] {
             person.turn(Knob::LowA, step);
             for i in 0..40 {
                 person.turn(Knob::LowA, (step + if i % 2 == 0 { 0.0 } else { 0.005 }).min(0.999));
@@ -423,8 +460,33 @@ mod tests {
         person.measure.skip();
         assert_eq!(person.knob(), Done::Knob(vec![]));
         let text = person.measure.text();
-        assert!(text.contains("# GainA wasn't measured\n") && text.contains("\nFilterA 8 "), "{text}");
+        assert!(text.contains("# GainA wasn't measured\n") && text.contains("\nFilterA 20 "), "{text}");
         assert!(Marks::read(&text).is_ok());
+    }
+
+    #[test]
+    fn whoever_presses_enter_too_early_is_asked_again() {
+        let mut person = Person::new(straight);
+        for i in 0..=20 {
+            person.turn(Knob::GainA, 0.3 - 0.015 * f64::from(i));
+        }
+        let Done::Moves(why) = person.measure.done(person.now) else { panic!() };
+        assert!(why.contains("still went to and fro by"), "{why}");
+        assert_eq!(person.measure.asks(), Some((Knob::GainA, Step::Left)), "the same movement again");
+        // It was at the end, and the hand took it back a bit.
+        person.turn(Knob::GainA, 0.03);
+        person.now += 1000 * MS;
+        let Done::Moves(why) = person.measure.done(person.now) else { panic!() };
+        assert!(why.contains("came back from that end by 3.0%"), "{why}");
+        assert_eq!(person.does(), Done::Next);
+        // The click was missed the second time: 2% beside the first.
+        assert_eq!((person.does(), person.does()), (Done::Next, Done::Next));
+        person.turn(Knob::GainA, 0.52);
+        person.now += 1000 * MS;
+        let Done::Again(why) = person.measure.done(person.now) else { panic!() };
+        assert!(why.contains("was at 2048 and then at 2129"), "{why}");
+        assert_eq!(person.knob(), Done::Knob(vec![]));
+        assert!(person.measure.text().ends_with("\nGainA 20 2048 4075\n"), "{}", person.measure.text());
     }
 
     #[test]

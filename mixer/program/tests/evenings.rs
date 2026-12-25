@@ -177,7 +177,9 @@ impl World {
             }
             self.link.quiet(self.now);
         }
-        let _ = self.link.orders(self.now);
+        if let Some(orders) = self.link.orders(self.now).filter(|_| self.plugged && !self.board.hangs) {
+            self.board.ordered(&orders, self.now);
+        }
         while let Some(line) = self.link.says() {
             self.said.push(line);
         }
@@ -222,7 +224,7 @@ impl World {
         self.outside();
         let order = self.dice.from(0, 9);
         if order < 9 {
-            if order % 2 == 0 {
+            if order.is_multiple_of(2) {
                 self.knobs();
                 self.card();
             } else {
@@ -532,10 +534,11 @@ fn the_first_board_of_an_evening_takes_over_without_a_jump() {
         for blind in [false, true] {
             let mut world = World::new(seed);
             let shared = world.desk.mixer.shared();
-            for (control, value) in [(SLIDER, 0.3), (Control::Main, 1.0), (Control::Gain(Channel::A), 0.5), (CUE, 1.0)]
+            for (control, value) in [(SLIDER, 0.3), (Control::Main, 0.5), (Control::Gain(Channel::A), -0.2), (CUE, 1.0)]
             {
                 shared.turn(control, value);
             }
+            world.run(10);
             world.known.set(world.now);
             world.until_heard(200);
             world.run(300);
@@ -568,6 +571,39 @@ fn the_first_board_of_an_evening_takes_over_without_a_jump() {
     }
 }
 
+/// The real rules of the board, with contacts that need their time and knobs that tremble.
+#[test]
+fn the_real_rules_of_the_board_move_the_mixer_too() {
+    for seed in SEEDS {
+        let mut world = World::new(seed);
+        world.board = Board::real(world.now, 7);
+        world.plug();
+        let after = world.until_heard(1000);
+        assert!(after <= 450, "{after} ms");
+        world.run(100);
+        world.step = 0.0;
+        world.is_heard(2000, world.peak * 0.98, "nobody touches anything");
+        assert!(world.step < 0.02, "the knobs tremble by almost nothing: {}", world.step);
+        for presses in 1..=3 {
+            for down in [true, false] {
+                let now = world.now;
+                world.board.key(Key::CueA, down, now);
+                world.run(60);
+            }
+            assert_eq!(world.at(CUE), (presses % 2) as f32);
+        }
+        for place in [3_000, 2_000, 1_000] {
+            world.board.turn(Knob::SliderA, place);
+            world.run(200);
+            assert!((world.at(SLIDER) - value(Knob::SliderA, place)).abs() < 0.001, "{}", world.at(SLIDER));
+        }
+        world.board.turn(Knob::SliderA, 0);
+        world.run(100);
+        world.is_silent(500, "it is closed, however much it trembles");
+        assert!(world.step < 1.001, "{}", world.step);
+    }
+}
+
 /// The board hangs, or loses its converter, in the same moment as the program. So there is no news after it woke up.
 #[test]
 fn a_board_that_hangs_while_the_program_is_frozen_is_waited_for_and_not_for_ever() {
@@ -593,6 +629,11 @@ fn random_evenings() {
     let (mut blocks, mut silent, mut freezes, mut pulls, mut most) = (0u64, 0u64, 0, 0, 0.0f32);
     for seed in 0..evenings {
         let mut world = World::new(1_000_000 + seed);
+        // Every second evening has the real rules of the board. They need some milliseconds until they tell a new place.
+        if seed % 2 == 1 {
+            world.board = Board::real(world.now, 7);
+        }
+        let needs = if world.board.is_real() { 10 } else { 0 };
         world.plug();
         // The slider has been closed since then. The board has been in reach, with its converter, since then.
         let (mut closed, mut sees) = (None::<Nanos>, Some(world.now));
@@ -626,7 +667,7 @@ fn random_evenings() {
                 70..=74 if !world.board.has_converter() => world.board.converter(true),
                 75 | 76 => {
                     let long = [30, 90, 110, 500, 3000][world.dice.from(0, 4) as usize];
-                    let when = world.dice.from(0, long);
+                    let when = world.dice.from(0, long - needs);
                     let what = world.dice.from(0, 4);
                     world.freeze(when);
                     match what {

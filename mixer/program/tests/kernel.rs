@@ -182,9 +182,15 @@ fn the_mixer_follows_a_board_that_only_the_kernel_has() {
 
     board.board().turn(Knob::SliderA, PLACES);
     until("the slider opens", || last() > 0.1);
-    let now = board.now();
-    board.board().tap(Key::CueA, now);
+    let press = |board: &Plugged, down| {
+        let now = board.now();
+        board.board().key(Key::CueA, down, now);
+    };
+    press(&board, true);
     until("the light of Cue", || board.shows().is_some_and(|orders| orders.on & 1 != 0));
+
+    press(&board, false);
+    wait(100);
 
     // The cable comes out, the slider is closed, and the cable is in again.
     drop(board);
@@ -196,8 +202,7 @@ fn the_mixer_follows_a_board_that_only_the_kernel_has() {
     until("the slider is closed", || last() == 0.0);
 
     // It ends at once, with a hand on a button.
-    let now = board.now();
-    board.board().key(Key::CueA, true, now);
+    press(&board, true);
     wait(50);
     drop(mixer.stdin.take());
     let ends = until("the mixer ends", || mixer.child.try_wait().unwrap().is_some());
@@ -218,7 +223,7 @@ fn the_first_evening_with_a_board_that_only_the_kernel_has() {
     program.says("1 of 16. Turn Gain A all the way to the left");
     for knob in Knob::ALL {
         let has_click = knob.number() < 12 && !matches!(knob, Knob::SliderA | Knob::SliderB);
-        for place in [30, 2_100, 4_000] {
+        for place in [30, 2_100, 4_000, 2_100] {
             if place == 2_100 && !has_click {
                 continue;
             }
@@ -229,7 +234,11 @@ fn the_first_evening_with_a_board_that_only_the_kernel_has() {
     }
     program.says("is written");
     let text = std::fs::read_to_string(&file).unwrap();
-    assert!(text.contains("\nGainA 38 2100 3992\n") && text.contains("\nSliderB 38 3992\n"), "{text}");
+    for (name, places) in [("GainA", vec![50.0, 2_100.0, 3_980.0]), ("SliderB", vec![50.0, 3_980.0])] {
+        let line = text.lines().find_map(|line| line.strip_prefix(name)).expect("each knob has a line");
+        let read: Vec<f64> = line.split_whitespace().map(|word| word.parse().unwrap()).collect();
+        assert!(read.len() == places.len() && read.iter().zip(places).all(|(a, b)| (a - b).abs() <= 5.0), "{text}");
+    }
     drop(program);
 
     // It asks before it writes over the file.
@@ -241,6 +250,6 @@ fn the_first_evening_with_a_board_that_only_the_kernel_has() {
 
     let program = Program::start(knobs, &["--marks", &file]);
     program.says("The board is there");
-    program.says("Gain A        4000");
+    program.says("Gain A        ");
     program.says("+100.0%");
 }

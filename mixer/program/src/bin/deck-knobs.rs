@@ -341,6 +341,7 @@ mod program {
                     Done::Next => {}
                     Done::Knob(remarks) if remarks.is_empty() => println!("  {knob} is good.\n"),
                     Done::Knob(remarks) => println!("  {}\n", remarks.join("\n  ")),
+                    Done::Moves(why) => println!("  {why}\n"),
                     Done::Again(why) => println!("  {why}\n  Once more, or type skip.\n"),
                 },
                 "again" => measure.again(),
