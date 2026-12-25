@@ -1,5 +1,5 @@
 """The strip of each deck, the headphones and the outputs."""
-from hand import run
+from hand import run, until
 
 
 def test_the_volume_follows_the_hand(page):
@@ -9,7 +9,7 @@ def test_the_volume_follows_the_hand(page):
     page.mouse.down()
     page.mouse.move(box['x'] + box['width'] / 2, box['y'] + box['height'] / 2, steps=6)
     page.mouse.up()
-    page.wait_for_function('Math.abs(pretend.desk.controls.fader[0] - .5) < .05')
+    until(page, 'Math.abs(pretend.desk.controls.fader[0] - .5) < .05')
 
 
 if __name__ == '__main__':

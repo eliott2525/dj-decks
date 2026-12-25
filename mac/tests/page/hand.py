@@ -38,13 +38,21 @@ Object.defineProperty(window, 'pretend', { get: () => program, set(value) { prog
 STANDARD = 5000, (1440, 900), '() => {}', 'app.ready && app.state'
 
 
-def opens(songs=STANDARD[0], size=STANDARD[1], before=STANDARD[2], until=STANDARD[3]):
+def opens(songs=STANDARD[0], size=STANDARD[1], before=STANDARD[2], begins=STANDARD[3]):
     """How the page of a test opens. `before` is a function in JavaScript that gets `pretend` before the page begins, and
-    the test begins when `until` is true."""
+    the test begins when `begins` is true."""
     def mark(test):
-        test.opens = songs, size, before, until
+        test.opens = songs, size, before, begins
         return test
     return mark
+
+
+def until(page, expression, seconds=5):
+    """Waits until this is true in the page. Playwright's own way to wait needs `eval`, which the page forbids."""
+    end = time.monotonic() + seconds
+    while not page.evaluate(expression):
+        assert time.monotonic() < end, f'After {seconds} seconds this still isn\'t true: {expression}'
+        page.wait_for_timeout(10)
 
 
 def asked(page, op=None):
@@ -118,14 +126,14 @@ def run(tests, names=sys.argv[1:]):
                 print(f'NOT TRIED in {kind}: it isn\'t installed here. GitHub has it.')
                 continue
             for test in chosen:
-                songs, (width, height), before, until = getattr(test, 'opens', STANDARD)
+                songs, (width, height), before, begins = getattr(test, 'opens', STANDARD)
                 page = browser.new_page(viewport={'width': width, 'height': height})
                 page.set_default_timeout(5000)
                 errors, start = listen(page), time.monotonic()
                 try:
                     page.add_init_script(BEGIN % before)
                     page.goto((Path(folder) / 'index.html').as_uri() + f'?songs={songs}')
-                    page.wait_for_function(until)
+                    until(page, begins)
                     test(page)
                     assert not errors, errors
                     print(f'ok      {kind:9}{test.__name__[5:]}, {time.monotonic() - start:.1f} s', flush=True)

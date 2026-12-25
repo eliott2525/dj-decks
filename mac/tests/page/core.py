@@ -1,6 +1,6 @@
 """What all parts of the window share: the messages in their order, answers that are older than the hand, a page that
 begins again, and quitting with unsaved work."""
-from hand import asked, deck, expect, load, opens, run
+from hand import asked, deck, expect, load, opens, run, until
 
 PLAYING = """pretend => {
   const { desk, tracks } = pretend, song = tracks[11]
@@ -26,9 +26,9 @@ def test_one_part_that_fails_leaves_the_others(page):
 def test_a_page_that_begins_again_finds_the_decks_first(page):
     page.reload()
     # The list needs longer, and the deck doesn't wait for it.
-    page.wait_for_function('app.state')
+    until(page, 'app.state')
     assert page.evaluate('!app.ready && app.moving(1) && app.place(1) > 39')
-    page.wait_for_function('app.ready')
+    until(page, 'app.ready')
     # What the program had said before was read by the owner already.
     expect(page.locator('#say')).to_be_hidden()
     page.evaluate('() => { pretend.desk.note = { number: 5, text: "A new note" } }')
@@ -40,12 +40,12 @@ def test_what_the_first_output_has_to_say_is_shown(page):
     expect(page.locator('#say')).to_have_text('Your headphones are gone')
 
 
-@opens(before='pretend => { let n = 0; const list = pretend.answers.list; pretend.answers.list = () => { if (!n++) throw Error("The library is broken."); return list() } }', until='app.failed')
+@opens(before='pretend => { let n = 0; const list = pretend.answers.list; pretend.answers.list = () => { if (!n++) throw Error("The library is broken."); return list() } }', begins='app.failed')
 def test_a_library_that_opens_later(page):
     assert page.evaluate('[app.failed, app.ready]') == ['The library is broken.', False]
     page.evaluate('app.refresh()')
-    page.wait_for_function('app.ready && !app.failed && app.songs.size === 5000')
-    page.wait_for_function('pretend.asks.some(([op]) => op === "continue")')
+    until(page, 'app.ready && !app.failed && app.songs.size === 5000')
+    until(page, 'pretend.asks.some(([op]) => op === "continue")')
 
 
 def test_an_answer_older_than_the_hand_moves_nothing(page):
@@ -135,13 +135,13 @@ def test_what_is_shown_is_asked_once(page):
         pretend.answers.wave = () => ({ rate: 150, data: btoa('x'.repeat(6e6)) })
         app.waves.want('list', Array.from({ length: 12 }, (_, n) => String(100 + n)))
     }""")
-    page.wait_for_function('app.waves.get("111")?.data')
+    until(page, 'app.waves.get("111")?.data')
     page.wait_for_timeout(500)
     songs = [one['id'] for one in asked(page, 'wave')]
     assert sorted(songs) == [str(100 + n) for n in range(12)], songs
     # The next ones push out what nobody shows any more.
     page.evaluate('app.waves.want("list", ["200"])')
-    page.wait_for_function('app.waves.get("200")?.data')
+    until(page, 'app.waves.get("200")?.data')
     assert page.evaluate('Array.from({ length: 12 }, (_, n) => app.waves.get(String(100 + n))).filter(Boolean).length') < 6
 
 
@@ -149,14 +149,14 @@ def test_decks_that_stop_answering(page):
     load(page, 0, 1)
     page.evaluate('app.press(0, "play")')
     page.evaluate('() => { window.good = pretend.answers.mixState; pretend.answers.mixState = () => new Promise(done => { window.late = done }) }')
-    page.wait_for_function('app.stale', timeout=6000)
+    until(page, 'app.stale', 6)
     expect(page.locator('#say')).to_contain_text('don’t answer')
     # The picture doesn't show music that may have ended.
     first = page.evaluate('app.place(0)')
     page.wait_for_timeout(200)
     assert page.evaluate('app.place(0)') == first
     page.evaluate('() => { pretend.answers.mixState = good; late(good()) }')
-    page.wait_for_function('!app.stale')
+    until(page, '!app.stale')
     expect(page.locator('#say')).to_be_hidden()
 
 
@@ -187,7 +187,7 @@ def test_a_change_that_fails_keeps_the_window_open_once(page):
     assert page.evaluate('[app.closing, document.body.inert]') == [False, False]
     # The window works on, and the owner can quit without it.
     load(page, 0, 1)
-    page.wait_for_function('app.decks[0]?.id === "1"')
+    until(page, 'app.decks[0]?.id === "1"')
     assert page.evaluate('decksBeforeQuit()') is True
 
 
@@ -211,10 +211,10 @@ def test_nothing_changes_while_it_closes(page):
 def test_a_listen_ends_when_a_deck_starts(page):
     load(page, 0, 1)
     page.evaluate('app.hear("5")')
-    page.wait_for_function('app.hearing?.id === "5"')
+    until(page, 'app.hearing?.id === "5"')
     page.evaluate('app.press(0, "play")')
-    page.wait_for_function('!app.hearing')
-    page.wait_for_function('app.decks[0].busy')
+    until(page, '!app.hearing')
+    until(page, 'app.decks[0].busy')
     page.evaluate('app.hear("5")')
     expect(page.locator('#say')).to_contain_text('Pause it')
     page.evaluate('dispatchEvent(new CustomEvent("decks-audio-error", { detail: "The file is damaged." }))')
