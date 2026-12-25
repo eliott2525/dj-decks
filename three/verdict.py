@@ -36,6 +36,10 @@ SAMPLED = 0.8
 # So much of one processor can a program need, over half a minute. Measured: 0.09 for the mixer, and 0.04 for a player.
 SHARE = 0.5
 
+# When the mixer had no block to make for so long, it closes its outputs and asks where the controls are: `STOOD_STILL` in
+# mixer/program/src/desk.rs. The card can have been away for a little less than the hands know, so this is a bit shorter.
+ASKS_AGAIN = 0.095
+
 # What is missing when no player is: the card itself, and the outputs that the mixer keeps closed.
 CARD = "card"
 
@@ -163,10 +167,12 @@ class Evening:
         self.ran = {(one["who"], one["life"]): (one["at"], over.get((one["who"], one["life"]), self.end)) for one in of("starts")}
         self.failures = [Failure(number, one, events) for number, one in enumerate(plan["failures"])]
         for one in self.failures:
-            # A mixer that starts or wakes up plays nothing and takes nothing until the hands have said where they are.
+            # A mixer that starts, wakes up or gets its card back plays nothing and takes nothing until the hands have said where
+            # they are.
             one.closes = one.kind == "hands" and one.begins is not None and any(
-                other.who == "mixer" and other.begins is not None and other.begins <= self._until(one) and self._until(other) >= one.begins
+                other.begins is not None and other.begins <= self._until(one) and self._until(other) >= one.begins
                 for other in self.failures
+                if other.who == "mixer" or other.kind in ("card", "card_stalls") and self._until(other) - (other.begins or 0) > ASKS_AGAIN
             )
         for one in self.failures:
             if one.begins is not None:
@@ -194,6 +200,16 @@ class Evening:
     def _until(self, one):
         return self.end if one.over is None else one.over
 
+    def _unasked(self, since, until):
+        """For how long nobody could ask the mixer in this time, because the hands were away. What was missing then, nobody knows."""
+        away = [one for one in self.failures if one.kind == "hands" and one.begins is not None]
+        return sum(max(0.0, min(until, self._until(one)) - max(since, one.begins)) for one in away)
+
+    def _asks(self, at):
+        """The first moment from this one on at which somebody can ask."""
+        away = [one for one in self.failures if one.kind == "hands" and one.begins is not None]
+        return next((self._until(one) for one in away if one.begins <= at < self._until(one)), at)
+
     def _beside(self, one, since, until):
         """Other failures in this time that can hide what this one does, or do the same."""
         return [
@@ -205,7 +221,7 @@ class Evening:
 
     def _proof(self, one):
         """Whether a failure happened that only the mixer can see."""
-        first, after = self.before(one.begins), self.between(one.begins, self._until(one) + BACK)
+        first, after = self.before(one.begins), self.between(one.begins, self._asks(self._until(one)) + BACK)
         changed = lambda count: any(at["life"] != first["life"] or count(at["look"]) != count(first["look"]) for at in after)
         if one.kind == "cable" and first:
             player = "AB".index(one.who)
@@ -231,7 +247,7 @@ class Evening:
         for at in self.between(one.begins, self._until(one)) if sentence else ():
             for line in at["look"]["says"]:
                 if sentence in line or ("Neither player" in line and one.who):
-                    one.says, one.said_after = line, at["at"] - one.begins
+                    one.says, one.said_after = line, at["at"] - one.begins - self._unasked(one.begins, at["at"])
                     return
 
     def _back(self, one):
@@ -246,7 +262,7 @@ class Evening:
                 break
             since = max(later)
         one.is_back = back is not None
-        one.back_after = (back or self.end) - since
+        one.back_after = (back or self.end) - since - self._unasked(since, back or self.end)
 
     def stood(self, since, until):
         """The longest time for which a processor stood still in this time, in seconds."""
@@ -285,10 +301,10 @@ class Evening:
         since = min([at - JUST_BEFORE, *away])
         return self.planned(at, CARD, since) or ("busy" if self.stood(since, at + JUST_AFTER) >= STOOD_BLOCK else None)
 
-    def reason(self, at, what):
-        """Why this can be missing at this moment: `planned`, `busy` when the computer had no time, or None. `what` is `A`, `B`,
-        or CARD for what the players have nothing to do with."""
-        return self.planned(at, what) or ("busy" if self.late_pieces(at, at) else None)
+    def reason(self, at, what, since=None):
+        """Why this can be missing at this moment, or since that one: `planned`, `busy` when the computer had no time, or None.
+        `what` is `A`, `B`, or CARD for what the players have nothing to do with."""
+        return self.planned(at, what, since) or ("busy" if self.late_pieces(at if since is None else since, at) else None)
 
     def planned(self, at, what, since=None):
         """Why this can be missing at this moment, or since that one, when somebody planned it: `planned`, or None."""
@@ -419,7 +435,8 @@ def _surprises(evening):
             continue
         for who, one, two in zip("AB", before["look"]["players"], after["look"]["players"]):
             for count, text in [("stops", "had a gap"), ("jumps", "lost pieces on the way"), ("connections", "connected again")]:
-                if two[count] > one[count] and (reason := evening.reason(after["at"], who)) != "planned":
+                # It was at some moment between the two looks, and they are far apart when nobody could ask.
+                if two[count] > one[count] and (reason := evening.reason(after["at"], who, before["at"])) != "planned":
                     found.append((after["at"], f"player {who} {text}", reason))
         for count, text in [("losses", "the card was gone"), ("left_out", "the card got no block"), ("late", "a block came too late")]:
             if after["look"][count] > before["look"][count]:
@@ -511,11 +528,13 @@ def judge(plan, events, samples=None, reports=None):
     check("Every planned failure really happened", not never, text or done + (f". {unseen} couldn't be seen from outside" if unseen else "")
           + (f". {short} were shorter than planned" if short else ""))
 
-    # Only failures that were alone and long enough: the mixer needs some time to be sure, and it says one thing at a time.
+    # Only failures that were alone and long enough: the mixer needs some time to be sure, and it says one thing at a time. Time in
+    # which nobody could ask it doesn't count, and hands that are away are nothing that it has to say.
     mute, slowest, heard = [], 0.0, 0
     for one in evening.failures:
-        lasted = evening._until(one) - (one.sure or 0) if one.proof else 0
-        if one.sentence() and lasted > SAYS and not evening._beside(one, one.begins - BACK, one.begins + SAYS):
+        lasted = evening._until(one) - one.sure - evening._unasked(one.sure, evening._until(one)) if one.proof and one.sure is not None else 0
+        beside = evening._beside(one, one.begins - BACK, one.begins + SAYS) if one.sentence() and lasted > SAYS else ()
+        if one.sentence() and lasted > SAYS and all(other.kind == "hands" for other in beside):
             if one.said_after is None or one.said_after > SAYS:
                 needed = lasted if one.said_after is None else one.said_after
                 busy = needed <= SAYS + evening.still(one.begins, one.begins + needed)
@@ -525,7 +544,7 @@ def judge(plan, events, samples=None, reports=None):
     could = sum(one.sentence() is not None for one in evening.failures)
     # Yes only when it was asked, or when there was nothing to say.
     check("The mixer says what is missing", _worst(mute) if mute or heard or not could else None,
-          _some(mute) if mute else f"after {slowest:.2f} s at most, {heard} of {could} failures. The others were too short, or not alone" if could else "nothing failed that it has to say")
+          _some(mute) if mute else f"after {slowest:.2f} s at most, {heard} of {could} failures. The others were too short, not alone, or nobody could ask" if could else "nothing failed that it has to say")
 
     untrue = [(at["at"], line, None) for at in evening.seen for line in _untrue(at["look"])]
     check("What the mixer says is true", not untrue, _some(untrue) if untrue else f"looked at {len(evening.seen):,} answers")

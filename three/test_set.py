@@ -30,7 +30,7 @@ WHOLE = "The set came to its end, and no program ended or stood still by itself"
 
 
 def evening(plan, mixer_says=True):
-    """The events of a set that went as it should, for failures that are apart from each other."""
+    """The events of a set that went as it should. Two failures may only be at the same time when one of them is `hands`."""
     end = plan["seconds"]
     events = [{"at": 0, "what": "set"}, {"at": -2.0, "what": "starts", "who": "mixer", "life": 1}]
     for who, lives in plan["lives"].items():
@@ -65,8 +65,11 @@ def evening(plan, mixer_says=True):
         players = [{"state": states[who], "stops": connections[who] - 1, "connections": connections[who], "jumps": 0} for who in "AB"]
         look = {"open": True, "card": card, "losses": losses, "late": 0, "left_out": 0, "closed": 0, "not_saved": 0,
                 "players": players, "says": says if mixer_says else []}
-        events.append({"at": round(at, 3), "what": "seen", "life": 1, "look": look})
+        # Nobody asks the mixer while the hands are away.
+        if not any(one["what"] == "hands" and one["at"] <= at < one["at"] + one["lasts"] + 0.02 for one in failures):
+            events.append({"at": round(at, 3), "what": "seen", "life": 1, "look": look})
         at += 0.05
+    events += [{"at": one["at"] + one["lasts"] + 0.01, "what": "told", "number": 2} for one in failures if one["what"] == "hands"]
     events.append({"at": end + 0.1, "what": "ends", "who": "mixer", "life": 1, "how": "end", "code": 0})
     events.append({"at": end + 0.1, "what": "end", "whole": True})
     return sorted(events, key=lambda event: event["at"])
@@ -212,6 +215,48 @@ class Verdicts(unittest.TestCase):
             for event in self.seen(events, 13, until):
                 event["look"]["open"] = False
             self.assertEqual(wrong(plan, sorted(events, key=lambda event: event["at"])) == {}, right, failures)
+
+    def test_what_fails_and_comes_back_while_nobody_could_ask(self):
+        apart = small.failure(30, "cable", "B")
+        for kind, who in [("crash", "A"), ("freeze", "A"), ("cable", "A"), ("card", None), ("card_stalls", None)]:
+            # It begins and ends while the hands are away, before them, or after them.
+            for at, lasts in [(12, 1), (9.7, 1), (9.7, 9), (17.8, 2), (5, 20)]:
+                plan = small.plan(SONGS, 40, small.failure(10, "hands", None, 8), small.failure(at, kind, who, lasts), apart)
+                self.assertEqual(wrong(plan, evening(plan)), {}, (kind, at, lasts))
+            # When it goes on, the mixer has to say it once somebody can ask again.
+            plan = small.plan(SONGS, 40, small.failure(10, "hands", None, 8), small.failure(12, kind, who, 10))
+            self.assertWrong("The mixer says what is missing", evening(plan, mixer_says=False), plan=plan)
+
+    def test_a_card_that_comes_back_while_nobody_hears_the_hands(self):
+        # The mixer closes its outputs until the hands are back, when its card was away for 0.1 s. A shorter time closes nothing.
+        for kind, lasts, closed, right in [("card", 1, 18.2, True), ("card_stalls", 0.12, 18.2, True), ("card_stalls", 0.05, 0, True),
+                                           ("card_stalls", 0.05, 18.2, False), ("card", 1, 20, False)]:
+            plan = small.plan(SONGS, 40, small.failure(10, "hands", None, 8), small.failure(12, kind, None, lasts), small.failure(30, "card", None))
+            events = evening(plan)
+            for event in self.seen(events, 18, closed):
+                event["look"]["open"] = False
+            self.assertEqual(wrong(plan, events) == {}, right, (kind, lasts, closed))
+
+    def test_hands_that_are_away_hide_no_player(self):
+        A, B = 0, 1
+        # Player, from when to when it is silent, and which check says it.
+        for player, since, until, what in [
+            (A, 13, 22, "After each repair, everything is there again"),  # it doesn't come back when somebody asks again
+            (A, 6, 10, "After each repair, everything is there again"),  # nor before the hands went away, 4 s later
+            (B, 18, 22, self.GAP),  # the other one is away, and nothing of it had failed
+        ]:
+            cable = small.failure(12 if since == 13 else 5, "cable", "A")
+            plan = small.plan(SONGS, 40, small.failure(10, "hands", None, 8), cable, small.failure(30, "cable", "B"))
+            events = evening(plan)
+            for event in self.seen(events, since, until):
+                event["look"]["players"][player]["state"] = "stopped"
+            self.assertIn(what, wrong(plan, events), (player, since))
+        # The mixer has counted a gap of B, which nothing of the plan explains.
+        plan = small.plan(SONGS, 40, small.failure(10, "hands", None, 8), small.failure(12, "cable", "A"), small.failure(30, "cable", "A"))
+        events = evening(plan)
+        for event in self.seen(events, 18, 41):
+            event["look"]["players"][B]["stops"] += 1
+        self.assertWrong(self.GAP, events, plan=plan)
 
     def test_a_computer_that_was_busy(self):
         plan = small.plan(SONGS, 20, small.failure(10, "busy", None, 2))
