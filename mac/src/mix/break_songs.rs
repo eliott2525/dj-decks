@@ -8,6 +8,9 @@ use std::io::{Seek, SeekFrom, Write};
 use std::sync::atomic::AtomicIsize;
 use std::sync::mpsc;
 
+/// What the library says about a song.
+type Found = Result<(Source, Song), String>;
+
 /// The songs of a small library, each on the disk. Number n is `(n + 1) * 1000`.
 struct Shelf(Vec<(Song, PathBuf)>);
 
@@ -47,7 +50,7 @@ impl Shelf {
         Self(seconds.iter().enumerate().map(song).collect())
     }
 
-    fn found(&self, at: usize) -> Result<(Source, Song), String> {
+    fn found(&self, at: usize) -> Found {
         let (song, path) = &self.0[at];
         Ok((Source::snapshot(path).ok_or("This file is gone.")?, song.clone()))
     }
@@ -70,7 +73,7 @@ struct Evening {
     plays: Arc<[AtomicU64; 2]>,
     asked: u64,
     /// What the library still looks up, in the order in which it was asked.
-    library: VecDeque<(crate::Request, Result<(Source, Song), String>)>,
+    library: VecDeque<(crate::Request, Found)>,
 }
 
 /// What the desk has answered, by number. Each test has numbers of its own.
@@ -138,7 +141,7 @@ impl Evening {
     }
 
     /// As in `Mix::coming`: the deck hears of it at once, and the library looks for the song.
-    fn wish(&mut self, deck: usize, found: Result<(Source, Song), String>) -> u64 {
+    fn wish(&mut self, deck: usize, found: Found) -> u64 {
         let (number, mut request) = self.request("mixLoad", json!({"deck": deck}));
         let load = Arc::new(());
         let _ = self.asks.send(Ask::Coming(deck, Arc::downgrade(&load)));
@@ -154,13 +157,13 @@ impl Evening {
         }
     }
 
-    fn load(&mut self, deck: usize, found: Result<(Source, Song), String>) -> u64 {
+    fn load(&mut self, deck: usize, found: Found) -> u64 {
         let number = self.wish(deck, found);
         self.find(usize::MAX);
         number
     }
 
-    fn listen(&mut self, found: Result<(Source, Song), String>, start: Option<f64>) -> u64 {
+    fn listen(&mut self, found: Found, start: Option<f64>) -> u64 {
         let (number, request) = self.request("mixHear", json!({"start": start}));
         let _ = self.asks.send(Ask::Song(request, found));
         number
