@@ -3,11 +3,12 @@
 //! threads are pretended. They do what `follow` and `main` do.
 
 use crate::bench::Bench;
+use crate::judge::control;
 use crate::plan::{Failure, MS, Move, Plan, QUIET, SHUT, Touch, What};
-use board_message::mixer::{KNOBS, Knob, Orders};
+use board_message::mixer::{KNOBS, Knob, Orders, PLACES};
 use board_message::{Flags, SIZE};
 use board_mixer_watch::pins::{CHANNEL, CHANNELS, EFFECT, EFFECTS};
-use board_mixer_watch::{Board, GROUND_WAY, LOOK, MIDDLE_WAY, nominal};
+use board_mixer_watch::{Board, CUT, GROUND_WAY, LOOK, MIDDLE_WAY, nominal};
 use mixer_bench::signals::Random;
 use mixer_core::{Channel, Control, Frame, SILENCE};
 use mixer_live::{Blocks, LiveMixer, Nanos, Shared, Source, input};
@@ -62,6 +63,10 @@ pub enum Wrong {
     Hole,
     /// The light of Cue A says the opposite.
     Light,
+    /// The mixer hears of a knob only every 60 ms, and then takes the whole way at once.
+    Leaps,
+    /// When the board is back, every knob goes to its hand as fast as a hand can turn it, and doesn't walk.
+    NoWalk,
 }
 
 /// What a channel gets while its slider is closed, in the second run of a twin test.
@@ -122,6 +127,9 @@ struct Fault {
     slow: [f32; 2],
     turned: [bool; 2],
     unseen: [u32; 2],
+    knobs: [f32; KNOBS],
+    /// When the numbers of the knobs were last handed on.
+    at: u64,
     done: bool,
 }
 
@@ -176,6 +184,8 @@ pub struct World {
     /// When each slider last stood open, and when a converter was last wrong. A slider that was open for a moment while the
     /// program stood still may be news that hasn't come yet, and then the 0 in the mixer is an old one.
     pub stood_open: [u64; 2],
+    /// The knobs that a hand turned round or let go in this step, and where that was. It can lie between two blocks.
+    pub corners: Vec<(usize, f64)>,
     unseen: u64,
     fault: Option<Fault>,
     pub messages: u64,
@@ -201,6 +211,8 @@ impl World {
             slow: [0.0; 2],
             turned: [false; 2],
             unseen: [0; 2],
+            knobs: [f32::NAN; KNOBS],
+            at: 0,
             done: false,
         });
         let turned = fault.as_ref().map_or_else(|| shared.clone(), |fault| fault.aside.shared());
@@ -261,6 +273,7 @@ impl World {
             shut: [None; 2],
             frames: 0,
             stood_open: [0; 2],
+            corners: Vec::new(),
             unseen: 0,
             fault,
             messages: 0,
@@ -277,6 +290,14 @@ impl World {
     /// The part of its way at which the hand has this knob now.
     pub fn hand(&self, knob: Knob) -> f64 {
         self.hands[usize::from(knob.number())].at(self.t)
+    }
+
+    /// The place, from 0 to [`PLACES`], that a perfect board says for this part of the way of a knob.
+    pub fn place(&self, knob: Knob, part: f64) -> f64 {
+        let [low, high] = self.plan.ends[usize::from(knob.number())];
+        let (end, cut) = (f64::from(PLACES), f64::from(CUT));
+        let code = low + part * (end - low - high);
+        ((code - cut) * end / (end - 2.0 * cut)).clamp(0.0, end)
     }
 
     pub fn is_shut(&self, channel: usize) -> bool {
@@ -346,10 +367,16 @@ impl World {
 
     fn hands_move(&mut self) {
         let t = self.t;
-        for (hand, moves) in self.hands.iter_mut().zip(&self.plan.moves) {
+        self.corners.clear();
+        for (i, (hand, moves)) in self.hands.iter_mut().zip(&self.plan.moves).enumerate() {
             while let Some(next) = moves.get(hand.next).filter(|m| m.at <= t) {
                 hand.from = hand.at(next.at);
+                self.corners.push((i, hand.from));
                 (hand.now, hand.next) = (*next, hand.next + 1);
+            }
+            let ends = hand.now.at + hand.now.long;
+            if ends <= t && ends + STEP > t {
+                self.corners.push((i, hand.now.to));
             }
         }
         while let Some((_, touch)) = self.plan.touches.get(self.touch).filter(|(at, _)| *at <= t) {
@@ -600,6 +627,8 @@ impl World {
     /// Hands the numbers of the panel on, with the fault in them.
     fn spoil(&mut self) {
         let (now, reached) = (self.t, self.open && self.wired && self.sees && self.alive);
+        let hands =
+            Knob::ALL.map(|knob| Marks::default().value(knob, self.place(knob, self.hand(knob)).round() as u16) as f32);
         let Some(fault) = &mut self.fault else { return };
         fault.aside.fill(&[], 0, &mut [0.0; 2], 2, now * 1_000);
         let mut new: Vec<(Control, f32)> = fault.aside.told().collect();
@@ -633,6 +662,26 @@ impl World {
             if fault.turned[i] {
                 new[cue].1 = 1.0 - new[cue].1;
             }
+        }
+        let since = now - fault.at;
+        if fault.wrong == Wrong::NoWalk || fault.wrong == Wrong::Leaps && since >= 60 * MS {
+            fault.at = now;
+        }
+        for (i, knob) in Knob::ALL.into_iter().enumerate() {
+            let (is, at) = (control(knob), of(&new, control(knob)));
+            let (low, _, high) = is.range();
+            let had = &mut fault.knobs[i];
+            match fault.wrong {
+                Wrong::Leaps if since >= 60 * MS || had.is_nan() => *had = new[at].1,
+                Wrong::NoWalk if had.is_nan() => *had = new[at].1,
+                Wrong::NoWalk if reached => {
+                    let most = (high - low) * since.min(5 * MS) as f32 / (50 * MS) as f32;
+                    *had += (hands[i] - *had).clamp(-most, most);
+                }
+                Wrong::Leaps | Wrong::NoWalk => {}
+                _ => continue,
+            }
+            new[at].1 = *had;
         }
         if fault.wrong == Wrong::BlendIsMain {
             let (blend, main) = (of(&new, Control::Blend), of(&new, Control::Main));

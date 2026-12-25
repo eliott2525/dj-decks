@@ -349,12 +349,35 @@ impl Plan {
             let mut now = plan.start[knob];
             for m in &plan.moves[knob] {
                 if kind == Kind::Everything && now <= SHUT && m.to > SHUT {
-                    plan.quiet[channel].push(m.at.saturating_sub(QUIET)..m.at);
+                    let from = plan.quiet_from(m.at);
+                    plan.quiet[channel].push(from..m.at);
                 }
                 now = m.to;
             }
         }
         plan
+    }
+
+    /// When the silence before this moment has to begin. While the program stands still or waits for its board, the mixer
+    /// forgets nothing, so that time comes on top.
+    fn quiet_from(&self, opens: u64) -> u64 {
+        let ends = |f: &Failure| f.at + f.long;
+        let stops = self.failures.iter().filter(|f| f.what.stops()).map(|stop| {
+            let end = ends(stop);
+            // It waits for 3 s at most (rule 140).
+            let gone = self.failures.iter().any(|f| !f.what.stops() && f.at < end + 3 * S && ends(f) > stop.at);
+            stop.at..if gone { end + 3 * S } else { end }
+        });
+        let stops: Vec<Range<u64>> = stops.collect();
+        let mut from = opens.saturating_sub(QUIET);
+        loop {
+            let lost = stops.iter().map(|s| s.end.min(opens).saturating_sub(s.start.max(from))).sum::<u64>();
+            let earlier = opens.saturating_sub(QUIET + lost);
+            if earlier >= from {
+                return from;
+            }
+            from = earlier;
+        }
     }
 
     fn everything(&mut self, mut random: Random, others: bool) {
