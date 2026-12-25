@@ -379,7 +379,7 @@ fn a_hand_from_before_the_board_leaves_no_nudge() {
     }
 }
 
-/// So much happened in one hole that the board doesn't remember all of it (rule R3 of the board). Then nobody knows when the
+/// So much happened in one hole that the board doesn't remember all of it (rule R4 of the board). Then nobody knows when the
 /// hand came down, and it does nothing. But a throw that went on until then ends, and doesn't hold the record for ever.
 #[test]
 fn a_hand_that_nobody_saw_coming_ends_a_throw() {
