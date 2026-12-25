@@ -2,7 +2,7 @@
 //! Then the AI model listens to them one after the other, and gives way as soon as there is new music.
 //!
 //! An export needs the library for itself too. What nobody asked for gives way to it, and goes on afterwards.
-use crate::library::{Look, News, listen, quick};
+use crate::library::{Look, News, add, listen, quick};
 use decks_analyse::{Analyser, Pace};
 use decks_types::AudioId;
 use serde_json::{Value, json};
@@ -64,9 +64,14 @@ struct Now {
     doing: Doing,
     /// Ends what is done now.
     stop: Arc<AtomicBool>,
-    /// Nobody asked for it, so it gives way to a folder that somebody chooses. True for the AI model, and for a first
-    /// pass that only finishes what was begun.
+    /// Nobody asked for it, so it gives way to whatever somebody asks for. True for the AI model, and for a first pass
+    /// that the window began by itself.
     yields: bool,
+    /// Where the first pass looks that is done now.
+    look: Look,
+    /// It was only stopped for new music, and the next one does the rest of it too. So whoever waits for it hears the end
+    /// of that one.
+    hands_over: bool,
     /// The next first pass, and who waits for it.
     next: Option<(Look, Reply)>,
     /// Others who wait for the end of the first pass that runs.
@@ -77,8 +82,8 @@ struct Now {
     export: Option<Arc<AtomicBool>>,
     /// The pass that is done now was only stopped for the export, so it goes on after it.
     makes_way: bool,
-    /// What went wrong in a first pass that made way or gave way. The next one tells it at its end.
-    warnings: Vec<Value>,
+    /// What a first pass had to tell that made way or gave way. The next one tells it at its end.
+    told: Value,
 }
 
 struct Shared {
@@ -124,30 +129,32 @@ impl Passes {
         self.0.now.lock().unwrap()
     }
 
-    /// Asks for a first pass, and then for the AI model. What nobody asked for gives way. `reply` hears the end of the
-    /// first pass.
-    pub fn begin(&self, look: Look, reply: Reply) {
+    /// Asks for a first pass, and then for the AI model. What nobody asked for gives way. New music never has to wait:
+    /// what runs stops for it, and goes on together with it. `reply` hears the end of the first pass.
+    pub fn begin(&self, mut look: Look, reply: Reply) {
         let mut now = self.lock();
-        let only_goes_on = matches!(look, Look::Nowhere);
-        if !only_goes_on && now.export.is_some() {
-            drop(now);
-            return reply(Err(BUSY.into()));
-        }
         let going = now.doing != Doing::Nothing && !now.stop.load(Ordering::Acquire);
-        if !only_goes_on && matches!(now.next, Some((Look::Nowhere, _))) {
-            // The new one finishes that too, so whoever waits for it hears the end of this one.
-            let (_, reply) = now.next.take().expect("it is there");
+        let quick = going && now.doing == Doing::Quick;
+        let is_new = matches!(look, Look::Folder(_) | Look::These { .. });
+        if look.yields() && (now.next.is_some() || quick) {
             now.also.push(reply);
+            return;
         }
-        if now.next.is_some() || going && now.doing == Doing::Quick && (only_goes_on || !now.yields) {
-            if only_goes_on {
-                now.also.push(reply);
-                return;
-            }
+        let asked = now.next.as_ref().is_some_and(|(look, _)| !look.yields()) || quick && !now.yields;
+        if !look.yields() && !is_new && (asked || now.export.is_some()) {
             drop(now);
             return reply(Err(BUSY.into()));
         }
-        if only_goes_on && going {
+        if let Some((other, its)) = now.next.take() {
+            // The new one does that too, so whoever waits for it hears the end of this one.
+            now.also.push(its);
+            look = look.and(other);
+        }
+        if quick {
+            now.hands_over = !now.yields;
+            look = look.and(now.look.clone());
+        }
+        if look == Look::Nowhere && going {
             // A page that has just started doesn't know it yet.
             (self.0.around.tell)(Event::Listening { on: true, warnings: Vec::new(), error: None });
             drop(now);
@@ -161,7 +168,7 @@ impl Passes {
     /// Asks for the library for an export. What somebody asked for is finished first, so this refuses at once then.
     pub fn export(&self) -> Result<Turn, String> {
         let mut now = self.lock();
-        let asked = matches!(&now.next, Some((look, _)) if !matches!(look, Look::Nowhere));
+        let asked = matches!(&now.next, Some((look, _)) if !look.yields());
         if asked || now.export.is_some() || now.doing == Doing::Quick && !now.yields {
             return Err(BUSY.into());
         }
@@ -193,12 +200,13 @@ impl Passes {
         }
         now.stop.store(true, Ordering::Release);
         now.makes_way = false;
+        now.hands_over = false;
         now.listen = false;
         let waiting = now.next.take().map(|(_, reply)| reply).into_iter().chain(std::mem::take(&mut now.also));
         let waiting: Vec<Reply> = waiting.collect();
         // When nobody waits, the pass that is done now tells them at its end.
-        let told = if waiting.is_empty() { Vec::new() } else { std::mem::take(&mut now.warnings) };
-        let stopped = json!({"stopped": true, "warnings": told});
+        let mut stopped = if waiting.is_empty() { Value::Null } else { now.told.take() };
+        add(&mut stopped, json!({"stopped": true, "warnings": []}));
         drop(now);
         for reply in waiting {
             reply(Ok(stopped.clone()));
@@ -220,7 +228,9 @@ impl Passes {
             now.stop = stop.clone();
             let next = now.next.take();
             now.doing = if next.is_some() { Doing::Quick } else { Doing::Listening };
-            now.yields = next.as_ref().is_none_or(|(look, _)| matches!(look, Look::Nowhere));
+            now.yields = next.as_ref().is_none_or(|(look, _)| look.yields());
+            now.look = next.as_ref().map(|(look, _)| look.clone()).unwrap_or_default();
+            now.hands_over = false;
             drop(now);
             match next {
                 Some((look, reply)) => self.quick(look, reply, &stop),
@@ -254,18 +264,30 @@ impl Passes {
         let made_way = std::mem::take(&mut now.makes_way);
         let goes_on = made_way && result.as_ref().is_ok_and(|result| result["stopped"] == true);
         let gave_way = now.next.is_some();
-        if let Some(told) = result.as_mut().ok().and_then(|result| result["warnings"].as_array_mut()) {
-            now.warnings.append(told);
-            if !goes_on && !gave_way {
-                *told = std::mem::take(&mut now.warnings);
+        if let Ok(result) = &mut result {
+            let stopped = json!({"stopped": result["stopped"], "warnings": []});
+            let mut told = now.told.take();
+            add(&mut told, result.take());
+            *result = told;
+            if goes_on || gave_way {
+                now.told = std::mem::replace(result, stopped);
             }
         }
         if goes_on {
             // Nobody hears of an end that isn't there. It does the rest after the export.
-            match now.next {
-                Some(_) => now.also.push(reply),
-                None => now.next = Some((Look::Nowhere, reply)),
-            }
+            let rest = std::mem::take(&mut now.look);
+            now.next = match now.next.take() {
+                Some((look, its)) => {
+                    now.also.push(reply);
+                    Some((look.and(rest), its))
+                }
+                None => Some((rest, reply)),
+            };
+            self.0.change.notify_all();
+            return;
+        }
+        if std::mem::take(&mut now.hands_over) && gave_way && result.is_ok() {
+            now.also.push(reply);
             self.0.change.notify_all();
             return;
         }
