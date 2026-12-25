@@ -1,7 +1,7 @@
 /* What all parts share. White, charcoal and greys: only the covers bring colour, and one blue line says where you are. */
 :root {
   color-scheme: light;
-  --side: #f6f6f7; --bg: #1d1d1f; --ink: #161618; --soft: #74747b; --faint: #a1a1a8;
+  --side: #f6f6f7; --bg: #1d1d1f; --ink: #161618; --soft: #55555b; --faint: #66666d;
   --up: #f1f1f3; --over: #e6e6e9; --thumb: #fff; --line: #0000000d; --edge: #0000001c; --float: #fff; --pick: #f3f3f5;
   --on: #161618; --head: #2f7bff; --bar: #3a3a3f; --veil: #ffffffc4; --seen: #0000000f;
   --low: #57575d; --mid: #9d9da4; --high: #fff;
@@ -28,3 +28,91 @@ svg { fill: currentColor }
 .cover { display: block; object-fit: cover; background-color: #ececee; border-radius: 9px; flex: none }
 #say { position: fixed; z-index: 9; left: 50%; top: 16px; transform: translateX(-50%); max-width: 70vw; padding: 10px 16px; background: #29292c; color: #fff; border-radius: 13px; font-weight: 600 }
 #carried { position: fixed; z-index: 9; left: 0; top: 0; padding: 8px 14px; background: #fff; border-radius: 12px; font-weight: 600; box-shadow: 0 16px 40px #0003; pointer-events: none }
+
+/* ---------- the pieces that all parts share. What each one is for: drawing/README.md ---------- */
+:root { --dark: #29292c; --shade: 0 16px 40px #0003; --round: 14px }
+/* What opens from the top bar and the decks lies over the songs. */
+#top { z-index: 3 } #decks { z-index: 2 }
+.icon { width: 18px; height: 18px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round }
+.icon.small { width: 12px; height: 12px; stroke-width: 2 }
+
+/* Buttons */
+.main { background: var(--dark); color: #fff } .main:hover { background: #000 }
+.quiet { background: none; color: var(--soft) } .quiet:hover { background: var(--up); color: var(--ink) }
+button:is(.held, .held:hover, .opens[aria-expanded=true]) { background: var(--on); color: #fff }
+button:where(:has(> .icon)) { display: inline-flex; align-items: center; gap: 7px } button.bare { width: 28px; padding: 0; justify-content: center }
+.set { display: flex; flex: none } .set > button { border-radius: 0; padding: 0 8px } .set > button:first-child { border-radius: 9px 0 0 9px; padding-left: 11px } .set > button:last-child { border-radius: 0 9px 9px 0; padding-right: 11px }
+.switch { flex: none; width: 36px; height: 22px; padding: 0; border-radius: 11px; background: #85858c; position: relative } .switch:hover { background: #75757c }
+.switch::before { content: ""; position: absolute; left: 2px; top: 2px; width: 18px; height: 18px; border-radius: 9px; background: #fff; transition: transform .12s }
+.switch[aria-checked=true] { background: var(--on) } .switch[aria-checked=true]::before { transform: translateX(14px) }
+
+/* A knob. --turn goes from -1 to 1. It is black while it takes sound away: a filter that is on, a band that is off. */
+.turn { display: grid; justify-items: center; gap: 4px } .turn small { color: var(--faint); font-size: 11px; line-height: 1 }
+.knob { width: 32px; height: 32px; cursor: ns-resize; touch-action: none; border-radius: 50% } .knob circle { fill: var(--up) } .knob:hover circle { fill: var(--over) }
+.knob path { stroke: var(--ink); stroke-width: 2.4; stroke-linecap: round; transform: rotate(calc(var(--turn, 0) * 140deg)); transform-origin: 16px 16px }
+/* The letter of the deck sits in its gain, a little smaller. */
+.knob.letter { width: 30px; height: 30px } .knob text { font: 650 13px/1 -apple-system, BlinkMacSystemFont, "SF Pro Text", "Helvetica Neue", Arial, sans-serif; fill: var(--soft); text-anchor: middle }
+.knob.on circle { fill: var(--on) } .knob.on path { stroke: #fff }
+
+select { appearance: none; -webkit-appearance: none; font: inherit; color: inherit; height: 28px; padding: 0 26px 0 11px; border: 0; border-radius: 9px; cursor: pointer; background: var(--up) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 22 22' fill='none' stroke='%23161618' stroke-width='2'%3E%3Cpath d='M6 9l5 5 5-5'/%3E%3C/svg%3E") no-repeat right 8px center / 12px } select:hover { background-color: var(--over) } select:focus-visible { outline: 2px solid var(--head); outline-offset: 1px }
+
+/* Sliders. --is goes from 0 to 1. The upright one is .fader, the flat one .slide. */
+.fader { position: relative; flex: 1; min-height: 56px; width: 34px; cursor: ns-resize; touch-action: none; border-radius: 9px }
+.fader::before { content: ""; position: absolute; left: 15px; top: 4px; bottom: 4px; width: 4px; background: var(--up); border-radius: 2px }
+.fader i { position: absolute; left: 4px; right: 4px; top: calc((100% - 16px) * (1 - var(--is, 0))); height: 16px; border-radius: 6px; background: var(--dark) }
+.fader i::after { content: ""; position: absolute; left: 6px; right: 6px; top: 7px; height: 2px; background: #fff; border-radius: 1px }
+.slide { position: relative; flex: none; width: 84px; height: 28px; cursor: ew-resize; touch-action: none; border-radius: 9px }
+.slide::before { content: ""; position: absolute; left: 0; right: 0; top: 12px; height: 4px; background: var(--over); border-radius: 2px }
+.slide.middle::after { content: ""; position: absolute; left: calc(50% - 1px); top: 6px; width: 2px; height: 16px; background: var(--over); border-radius: 1px }
+.slide i { position: absolute; z-index: 1; top: 5px; left: calc((100% - 13px) * var(--is, 0)); width: 13px; height: 18px; border-radius: 5px; background: var(--dark) }
+.slide i::after { content: ""; position: absolute; left: 5.5px; top: 5px; bottom: 5px; width: 2px; background: #fff; border-radius: 1px }
+.pop .slide { width: 100% }
+:is(.slide, .fader, .knob)[aria-disabled=true] { opacity: .4; cursor: default }
+/* How loud a deck is before its slider. --is from 0 to 1. .hot is too loud. */
+.level { position: relative; display: block; width: 4px; border-radius: 2px; background: var(--up); overflow: hidden }
+.level::before { content: ""; position: absolute; inset: 0; background: #82828a; transform: scaleY(var(--is, 0)); transform-origin: bottom }
+.level.hot::after { content: ""; position: absolute; inset: 0 0 auto; height: 14px; background: var(--ink) }
+
+/* What opens at a button. It stands in an element with position: relative. */
+.pop { position: absolute; z-index: 6; right: 0; top: calc(100% + 8px); width: 300px; padding: 14px; display: grid; gap: 10px; text-align: left; white-space: normal; cursor: default; color: var(--ink); background: var(--float); border: 1px solid var(--line); border-radius: var(--round); box-shadow: var(--shade) }
+.pop.up { top: auto; bottom: calc(100% + 8px) } .pop h2 { font-size: 13px; font-weight: 650 } .pop p { color: var(--soft) } .pop h2 + p { margin-top: -7px }
+.pop hr { border: 0; height: 1px; background: var(--line); margin: 2px -14px; width: auto }
+.entry { display: flex; align-items: center; gap: 8px; min-width: 0 } .entry > .far { margin-left: auto } .entry > :is(b, .grow) { flex: 1; min-width: 0; font-weight: 600 } .entry small { color: var(--faint); font-size: 11.5px }
+/* One of several, with a line that says what it means. */
+button.choice { display: grid; grid-template-columns: minmax(0, 1fr) 16px; align-content: center; align-items: center; gap: 0 8px; width: calc(100% + 16px); height: auto; min-height: 32px; margin: 0 -8px; padding: 5px 8px; background: none; text-align: left; white-space: normal } .choice:hover { background: var(--up) }
+.choice b { font-weight: 500 } .choice small { grid-column: 1; color: var(--soft); font-size: 12px; line-height: 1.25 } .choice:has(small) { min-height: 42px } .choice .icon { grid-area: 1 / 2 / 3 / 3; visibility: hidden } .choice[aria-checked=true] b { font-weight: 650 } .choice[aria-checked=true] .icon { visibility: visible }
+.choice:disabled { opacity: 1; background: none } .choice:disabled b { color: var(--faint); font-weight: 400 }
+/* Something went wrong, or needs an answer. There is no red: it is black, and it stands where the answer is. */
+.alarm { display: grid; gap: 10px; padding: 12px; margin: -4px; border-radius: 11px; background: var(--dark); color: #fff } .alarm p, .dialog .alarm p { color: #d6d6da } .alarm button { background: #4a4a4f; color: #fff } .alarm button:hover { background: #5c5c62 } .alarm .main { background: #fff; color: var(--ink) } .alarm .main:hover { background: var(--over) }
+
+/* The second line of the top bar, for the effects. body.more makes the place for it. */
+body.more { grid-template-rows: 90px auto minmax(0, 1fr) } body.more #top { position: relative; padding-bottom: 44px }
+.drawer { position: absolute; left: 14px; right: 14px; top: 46px; height: 36px; padding: 0 12px; display: flex; align-items: center; gap: 10px; background: var(--side); border-radius: 11px; color: var(--soft) } .drawer b { color: var(--ink); font-weight: 600 } .drawer button:not([aria-pressed=true]) { background: #fff; box-shadow: 0 0 0 1px var(--edge) inset } .drawer button { height: 26px } .drawer .split { width: 1px; height: 18px; background: var(--edge); margin: 0 6px }
+
+/* Work that takes a while. --is goes from 0 to 1. */
+.line { position: relative; height: 4px; border-radius: 2px; background: #00000014; overflow: hidden } .line::before { content: ""; position: absolute; inset: 0; background: var(--dark); border-radius: 2px; transform: translateX(calc((var(--is, 0) - 1) * 100%)) }
+.job { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 0 8px; font-weight: 600; line-height: 16px } .job .line { grid-column: 1 / 3; margin-top: 4px } .job small { grid-column: 1; font-weight: 400; color: var(--faint); font-size: 12px; line-height: 15px } .job button { grid-area: 1 / 2 / 3 / 3 }
+.job button { height: 24px; padding: 0 8px }
+
+/* A number on a deck that is a button too */
+.fact { height: auto; padding: 5px 7px; margin: 0 -7px; background: none; text-align: right; font: inherit } .fact:hover, .fact[aria-expanded=true] { background: var(--up) } .fact[aria-pressed=true] { background: none; color: inherit } .fact[aria-pressed=true]:hover { background: var(--up) }
+.fact small { display: flex; justify-content: flex-end; align-items: center; gap: 3px } .fact[aria-pressed=true] small { color: var(--ink); font-weight: 600 }
+
+/* What a click with the right button or on + opens */
+.menu { position: fixed; z-index: 8; min-width: 210px; max-width: 320px; padding: 6px; background: var(--float); border: 1px solid var(--line); border-radius: var(--round); box-shadow: var(--shade) }
+.menu button { display: flex; gap: 8px; align-items: center; width: 100%; height: 30px; background: none; text-align: left } .menu button:is(:hover, :focus-visible) { background: var(--up) } .menu .icon { width: 12px } .menu hr { border: 0; height: 1px; background: var(--line); margin: 6px -6px }
+
+/* A dialog, always <dialog class="dialog"> with showModal(). Its foot has what to do next on the right. */
+.dialog { width: 620px; max-width: calc(100vw - 80px); max-height: calc(100vh - 80px); padding: 0; border: 0; border-radius: 18px; color: var(--ink); background: var(--float); box-shadow: 0 30px 80px #0004 } .dialog::backdrop { background: #0000003d }
+.dialog[open] { display: flex; flex-direction: column } .dialog h1 { font-size: 17px; font-weight: 650; letter-spacing: -.02em } .dialog h2 { font-size: 13px; font-weight: 650 } .dialog p { color: var(--soft) }
+.dialog .alarm { margin: 0 } .dialog > header { padding: 20px 22px 12px } .dialog > div { flex: 1; min-height: 0; overflow: auto; padding: 4px 22px 18px; display: grid; gap: 14px; align-content: start } .dialog > footer { display: flex; align-items: center; gap: 8px; padding: 12px 22px; border-top: 1px solid var(--line) } .dialog > footer > :first-child { margin-right: auto } .dialog > footer button { height: 32px; padding: 0 14px }
+/* Several of many, inside a dialog */
+.tick { display: flex; align-items: center; gap: 10px; min-height: 32px; padding: 0 8px; margin: 0 -8px; border-radius: 9px; font-weight: 500 } .tick:hover { background: var(--up) } .tick em { margin-left: auto; font-style: normal; font-weight: 400; color: var(--faint) }
+.tick input { appearance: none; -webkit-appearance: none; flex: none; width: 18px; height: 18px; padding: 0; border-radius: 6px; background: #fff; box-shadow: 0 0 0 1.5px #85858c inset; display: grid; place-items: center } .tick input:checked { background: var(--on); box-shadow: none } .tick input:checked::after { content: ""; width: 9px; height: 5px; margin-top: -2px; border: solid #fff; border-width: 0 0 2px 2px; transform: rotate(-45deg) }
+
+/* A place without songs says what to do next. */
+.nothing { margin: auto; padding: 24px; max-width: 420px; display: grid; justify-items: center; gap: 8px; text-align: center; color: var(--soft) } .nothing h2 { font-size: 17px; font-weight: 650; letter-spacing: -.015em; color: var(--ink) } .nothing > .icon { width: 34px; height: 34px; stroke-width: 1.2; color: var(--faint) } .nothing button { margin-top: 8px; height: 32px; padding: 0 14px }
+/* What a song still needs: a small label behind the artist */
+.note { flex: none; height: 20px; padding: 0 7px; border-radius: 6px; font-size: 11.5px; font-weight: 600; line-height: 20px; color: var(--ink); background: var(--over) } button.note:hover, button.note[aria-expanded=true] { background: var(--dark); color: #fff } .note.quiet { background: none; font-weight: 400; color: var(--faint); padding: 0 }
+
+@media (prefers-reduced-motion: reduce) { * { transition: none !important } }
