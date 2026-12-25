@@ -249,17 +249,19 @@
   let serial = 0, tracked = null, place = null, seen = null, running = null
   const fail = words => { throw Error(words) }
   const shown = () => sticks.map(({ id, name, format, size, free, why }) => ({ id, name, format, size, free, why }))
+  // After an answer that is on its way, as in the real program.
+  const news = () => setTimeout(() => tell({ sticks: shown() }))
   const lists = () => answers.playlistsNow().playlists
   // The lists are made again for each question, so the pretend program asks itself.
   answers.playlistsNow = answers.list
 
   pretend.plug = (name, more = {}) => {
     sticks.push({ id: String(++serial), name, format: 'FAT32', size: 32e9, free: 28e9, why: null, had: null, ...more })
-    tell({ sticks: shown() })
+    news()
   }
   pretend.pull = name => {
     sticks.splice(sticks.findIndex(one => one.name === name), 1)
-    tell({ sticks: shown() })
+    news()
   }
   const title = id => tracks[id].artist + ' · ' + tracks[id].title
 
@@ -302,17 +304,17 @@
       if (args.tracks !== tracked?.number || args.place !== place?.number || args.changes !== seen?.number) fail('Look at the tracks and choose a folder again. Nothing was created.')
       if (pretend.preparing) fail('Decks is still preparing or exporting. Wait or cancel it first.')
       const { stick } = place, { ids, lists: named } = tracked, more = seen.copy, name = stick?.name ?? 'Decks test'
-      const news = (stage, done, total) => tell({ [args.quiet ? 'copying' : 'progress']: { stage, done, total, name: 'A song', bytes: done * SONG, of: total * SONG } })
+      const progress = (stage, done, total) => tell({ [args.quiet ? 'copying' : 'progress']: { stage, done, total, name: 'A song', bytes: done * SONG, of: total * SONG } })
       const gone = () => stick && !sticks.includes(stick)
       const run = running = { stop: false }
-      news('Getting ready', 0, 0)
+      progress('Getting ready', 0, 0)
       await wait(150)
       for (const stage of ['Copying', 'Comparing']) {
         for (let part = 0; part < 20; part++) {
           if (gone()) fail(`“${name}” was pulled out. ${stick.had ? 'A player still finds on it what was there before.' : 'There is nothing on it for a player yet.'} Put it in again and copy again: it goes on where it stopped.`)
           if (run.stop && stage === 'Copying') return { stopped: true, name }
           if (run.stop) break
-          news(stage, Math.floor(more * part / 20), more)
+          progress(stage, Math.floor(more * part / 20), more)
           await wait(pretend.pace ?? 50)
         }
       }
