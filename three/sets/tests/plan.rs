@@ -172,8 +172,12 @@ fn room(plan: &Plan, found: &mut Vec<String>) {
         let from = if from == 0.0 { plan.failures.first().map_or(0.0, |f| f.at.min(6.0)) } else { from };
         let reason = plan.failures.iter().any(|f| {
             let whole = Channel::ALL.iter().any(|on| silences(f.what, *on)) || matches!(f.what, What::Stick(_));
-            let over = plan.failures.iter().filter(|o| o.at <= end(f) + 6.0 && end(o) > end(f) && o.lasts < 130.0);
-            let over = over.map(end).fold(end(f), f64::max);
+            // The next one comes while the DJ still waits, or has only just begun again.
+            let mut over = end(f);
+            while let Some(next) = plan.failures.iter().find(|o| o.at <= over + 6.0 && end(o) > over && o.lasts < 130.0)
+            {
+                over = end(next);
+            }
             // Both players or the mixer were gone, or only one player was left and needed a moment for the next song.
             // Whoever has only one player is silent for up to 2.7 s from song to song, and it can fail within them.
             whole
