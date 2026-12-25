@@ -25,7 +25,8 @@ const out = window.webkit.messageHandlers.library, middle = one => {
   const box = one.getBoundingClientRect()
   return [Math.round(box.x + box.width / 2), Math.round(box.y + box.height / 2)]
 }
-let presses = 0, frames = 0, since = performance.now(), rate = 0, begun = false
+// `held`: presses while Command was down.
+let presses = 0, held = 0, frames = 0, since = performance.now(), rate = 0, begun = false
 requestAnimationFrame(function count() { frames++; requestAnimationFrame(count) })
 setInterval(() => {
   rate = Math.round(frames * 1000 / (performance.now() - since))
@@ -38,7 +39,7 @@ async function begin() {
   for (const n of [0, 1]) await app.load(n, String(20 + n))
   for (const n of [0, 1]) app.press(n, 'play')
 }
-addEventListener('pointerdown', () => { presses++ }, true)
+addEventListener('pointerdown', event => { presses++; if (event.metaKey) held++ }, true)
 setInterval(() => {
   if (!window.pretend || typeof app === 'undefined' || !app.ready) return
   if (!begun) begin()
@@ -61,7 +62,7 @@ setInterval(() => {
   // A place in the top edge with nothing to press near it.
   const free = x => !document.elementFromPoint(x, 12)?.closest('button, input, select, label, canvas, a, [role], [tabindex], #say, #side')
   for (let x = innerWidth - 40; x > 40 && !at.empty; x -= 20) if ([-40, -20, 0, 20, 40].every(n => free(x + n))) at.empty = [x, 12]
-  out.postMessage(JSON.stringify({ view: app.view, open: app.open, size: [innerWidth, innerHeight], presses, at, rate, volume: +volume.ariaValueNow, effects: document.body.classList.contains('more'),
+  out.postMessage(JSON.stringify({ view: app.view, open: app.open, size: [innerWidth, innerHeight], presses, held, at, rate, volume: +volume.ariaValueNow, effects: document.body.classList.contains('more'),
     side: Math.round(document.getElementById('side').getBoundingClientRect().width),
     playing: [0, 1].filter(n => app.moving(n)).length,
     lists: app.playlists.map(one => [one.name, one.ids.length]), carrying: document.body.classList.contains('carrying'),
@@ -120,6 +121,8 @@ if n.count < (["click": 2, "double": 2, "drag": 4, "carry": 4, "key": 1][words.f
 func send(_ kind: CGEventType, _ x: Double, _ y: Double, _ clicks: Int64 = 1) {
     let event = CGEvent(mouseEventSource: nil, mouseType: kind, mouseCursorPosition: CGPoint(x: box["X"]! + x, y: box["Y"]! + y), mouseButton: .left)
     event?.setIntegerValueField(.mouseEventClickState, value: clicks)
+    // Otherwise macOS takes Command for still down after a key with it, and a click then means something else.
+    event?.flags = []
     event?.post(tap: .cghidEventTap)
 }
 switch words.first {
