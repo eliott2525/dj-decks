@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["message", "watch", "tapes"]
+members = ["message", "watch", "tapes", "cable"]
 # The program for the board itself is built for another processor, with its own versions.
 exclude = ["firmware"]
 
