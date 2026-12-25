@@ -1,6 +1,6 @@
 // Checks the KiCad files without KiCad: the wiring, the copper, the distances and the edge.
 //   bun hardware/button-board/check.ts
-// It does not replace KiCad's own two checks (ERC and DRC). Those were never run.
+// It does not replace KiCad's own two checks (ERC and DRC). What those found stands in README.md.
 import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { all, gap, joiner, one, outline, parse, readBoard, readCircuit, readPads, str, type P, type Pad, type Shape, type X } from './kicad.ts'
@@ -109,5 +109,5 @@ if (import.meta.main) {
   for (const [k, v] of Object.entries(r.size)) console.log(`  ${v.toFixed(2).padStart(6)} mm  ${k}`)
   console.log(r.pinsCompared ? '  The pins agree with the pin list of the Pico (pins.rs).' : '  NOT compared with the pin list of the Pico: pins.rs is not in this checkout.')
   if (r.wrong.length) { console.error(r.wrong.map((w) => `✗ ${w}`).join('\n')); process.exit(1) }
-  console.log(`✓ ${r.parts} parts, ${r.nets} nets, ${r.tracks} pieces of track. KiCad's own checks (ERC, DRC) were not run.`)
+  console.log(`✓ ${r.parts} parts, ${r.nets} nets, ${r.tracks} pieces of track. This does not replace KiCad's own checks (ERC, DRC).`)
 }

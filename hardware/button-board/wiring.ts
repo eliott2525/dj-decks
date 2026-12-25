@@ -17,8 +17,8 @@ export const HEIGHT = {
   socket: 1.8, // Kailh PG151101S11, below the board
   plug: 6.1, // S5B-XH-A, "insulation height" at DigiKey
   light: 1.1, // Würth 150120VS75000
-  solder: 1.8, // legs of J1 that stick out on the upper side: 3.4 long less 1.6. A guess
-  plugOut: 13.8, // free way in front of J1, to pull the cable out: the plug (9.8 at most) and the first bend of its wires (4). A guess
+  solder: 1.8, // legs of J1 that stick out on the upper side: 3.4 long (JST) less 1.6. The solder itself is not counted
+  plugOut: 13.8, // free way in front of J1, to pull the cable out: the plug is 7.75 long (JST), which leaves 6 for its wires to bend. That 6 is a guess
 } as const
 
 export const FILES = { board: 'button-board.kicad_pcb', circuit: 'button-board.kicad_sch', symbols: 'button-board.kicad_sym', footprints: 'button-board.pretty', project: 'button-board.kicad_pro' } as const

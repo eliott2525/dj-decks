@@ -2,7 +2,7 @@
 
 **A small board under the two large keys. If a light, a socket or a wire of Play or Cue fails, you open the player, take off two nuts and one plug, and put in another board. A worn switch should come out from above, without opening anything. That is not tried yet.**
 
-This is a proposal, on paper only. Nothing was bought, made or measured, and **no board may be ordered yet**. KiCad's own checks have never been run, see [what is still open](#still-open).
+This is a proposal, on paper only. Nothing was bought, made or measured, and **no board may be ordered yet**. KiCad's own two checks found nothing wrong in the files. That says nothing about real parts, see [what is still open](#still-open).
 
 ![Both sides of the board](out/faces.svg)
 
@@ -87,6 +87,8 @@ uv run --with cadquery==2.8.0 --with manifold3d==4.0.0 --python 3.12 hardware/bu
 ## What was checked, by calculation
 
 - **Wiring.** The circuit, the board, the list in [`wiring.ts`](wiring.ts) and the pin list of the Pico say the same. The table above was compared by eye. Each wire is one piece of copper.
+- **KiCad's own two checks (ERC and DRC).** KiCad 9.0.8 read these files on 25 December 2026, at commit `4966ee61`. No error, no warning, no open connection, and no difference between the circuit and the board. It used the smallest distances from our own project file. A maker of boards can ask for more.
+- **J1 against [the drawing of its maker, JST](https://pcb.mit.edu/labs/lab_01_KiCAD/eXH.pdf) (pages 1 to 3).** They agree: contacts 2.5 apart, holes of 0.95 where JST asks for 0.9 to 1.0, 14.9 wide, 11.5 deep, 6.1 high, and the opening 9.2 in front of the contacts. JST shows no mounting hole for this part: its five legs carry it alone. Seen from below, with the opening towards Cue, contact 1 is at the right end, and there it is on our board. That was worked out twice, separately. The cable leaves flat along the board, towards Cue, and no part, hole or bare metal lies in the 14 in front of it.
 - **Copper.** At least 0.8 between two wires, 0.54 to the edge, 0.64 to a hole.
 - **Room, with the 7, 9 and 10 inch screen.** The board touches the stabilisers K13 on their lower side, without going into them. The sockets stay 1.6 away from them, and the board stays 1.5 from the side plate and from the tray, and 3.3 from the corner block. 1.95 is left above the room for rolled up cable.
 - **Out.** The field sheet still comes off with the board on it, the board comes straight out, a key for the nuts reaches them, and there is room to pull out the cable.
@@ -98,7 +100,8 @@ uv run --with cadquery==2.8.0 --with manifold3d==4.0.0 --python 3.12 hardware/bu
 
 **Before anything is ordered**
 
-- [ ] **KiCad has never opened these files.** Run its two checks and repair what they find: *Inspect > Electrical Rules Checker* in the circuit, *Inspect > Design Rules Checker* in the board. Or `kicad-cli sch erc button-board.kicad_sch` and `kicad-cli pcb drc --schematic-parity button-board.kicad_pcb`.
+- [ ] **Run KiCad's two checks again after every change**, also a small one: `kicad-cli sch erc button-board.kicad_sch` and `kicad-cli pcb drc --schematic-parity button-board.kicad_pcb`. The title block of both files and the red line on the A4 page still say that KiCad has not checked them. They were made before the check. Correct them with the next change of the board.
+- [ ] **The limits of the maker of the board.** Compare them with ours in `button-board.kicad_pro`. Ask for finished holes of 0.9 to 1.0 at J1: its square legs are 0.91 from corner to corner.
 - [ ] **The carrier.** Draw it first, with its plugs P1 and P2, then compare the five wires again.
 - [ ] **The paper test.** Print the page and cut the board out of card. The holes can be tried with one real switch, and the place under the tray with the printed corner of the tray K11.
 - [ ] **The building manual** still says that plug P2 stays empty. If this board is accepted, contacts 1 and 2 of P2 carry the lights.
@@ -109,7 +112,7 @@ uv run --with cadquery==2.8.0 --with manifold3d==4.0.0 --python 3.12 hardware/bu
 - [ ] **Colours.** Only lights of about 2 V work: green (570 nm), yellow, amber, red. Blue and white need about 3 V and would stay almost dark. The colour of Cue is not chosen.
 - [ ] **The caps.** They have no place yet where light comes through.
 - [ ] **Plus and minus of the lights.** Contact 1 is minus. Compare the mark on the real part with its drawing before you solder.
-- [ ] **Contact 1 of J1.** Find the mark on the real plug before the first cable is made.
+- [ ] **Contact 1 of J1.** The plug XHP-5 has a notch at its contact 1. The drawing shows no mark on the part that is soldered to the board. Put a real plug in, and look that the notch lies at the small triangle and the number 1, before the first cable is made.
 - [ ] **Sockets.** Cherry's [data for this switch](https://cdn.sparkfun.com/assets/a/9/b/6/2/MX2A_RED-Datasheet-EN_US.pdf) says "Hotswap: no", so it isn't made for plug-in sockets. In keyboards it is done all the time. Try one switch.
 - [ ] **Sparks from a finger.** The ground of the metal case is still open, and this board has no part against sparks.
 
@@ -118,8 +121,9 @@ uv run --with cadquery==2.8.0 --with manifold3d==4.0.0 --python 3.12 hardware/bu
 - [ ] **The stabilisers K13 are a guess**, in size and in the place of their wire. If they reach deeper than 5 below the floor of the switches, the board can't go all the way up. Buy one first.
 - [ ] **The window for the light in the foot of the switch.** Cherry says that the clear version has one, not where or how large. It is drawn 5.08 beside the middle, as other keyboard boards do it. Measure it on a real `MX2A-L1NA`.
 - [ ] **The two longer screws and the spacers** are not in the player model. The posts of the tray could also become 1.5 longer. Then there are no loose washers.
-- [ ] **The cable.** Today's plan has two cables here, for the keys and for the lights (23.59 and 23.60). The one for the keys runs straight through the place of J1. Both must be planned again in `hardware/inside`, as one cable with five wires. The room to pull out its plug (13.8) and the solder points of J1 (1.8 high) are guesses.
-- [ ] **J1 itself** was compared with the pads of KiCad and the data of a shop. The drawing of its maker, JST, could not be opened.
+- [ ] **The cable.** Today's plan has two cables here, for the keys and for the lights (23.59 and 23.60). The one for the keys runs straight through the place of J1. Both must be planned again in `hardware/inside`, as one cable with five wires. To pull out its plug, 13.8 is kept free. The plug alone is 7.75 long, so 6 is left for the wires to bend. Whether that is enough is a guess.
+- [ ] **Buy the S5B-XH-A, and not the S5B-XH-A-1.** On the "-1" the opening lies 7.6 in front of the contacts in place of 9.2. JST gives no other size for it alone, so nothing here was checked for it.
+- [ ] **The plug slides close over the board.** The drawing gives no number for it. Its other sizes lead to 0 to 0.4. Two covered wires and some printed lines lie under it. Look at it with a real plug.
 - [ ] **Changing a switch from above** was not tried, and no tool for it was looked at. When a new switch is pushed in, nothing carries the board below it: the nearest nut is 30 away. A rough calculation gives a bend of 1 mm at 3 kg. Do the first try with the sheet off and a hand behind the board.
 
 ## Parts it would need
@@ -131,8 +135,8 @@ Nothing was bought, and no price was looked up.
 | 1 | this board, two layers, 1.6 thick |
 | 2 | socket Kailh PG151101S11 ([drawing](https://www.kailhswitch.com/Content/upload/pdf/201815927/PG151101S11-MX-Socket.pdf)) |
 | 2 | light 1206 of about 2 V, for example green Würth 150120VS75000 ([data](https://www.we-online.com/components/products/datasheet/150120VS75000.pdf)) |
-| 1 | JST S5B-XH-A, 6.1 high ([shop](https://www.digikey.com/en/products/detail/jst-sales-america-inc/S5B-XH-A/1651040)) |
-| 1 + 5 | plug XHP-5 and its contacts, for the cable |
+| 1 | JST S5B-XH-A, 6.1 high, without "-1" at the end ([shop](https://www.digikey.com/en/products/detail/jst-sales-america-inc/S5B-XH-A/1651040)) |
+| 1 + 5 | plug XHP-5 and contacts SXH-001T-P0.6, for wire of AWG 28 to 22 |
 | 2, 2, 6 | screws M3 x 20 countersunk, lock nuts M3 (DIN 985), washers M3 of 0.5 |
 
 The two switches are the ones the player already has.
