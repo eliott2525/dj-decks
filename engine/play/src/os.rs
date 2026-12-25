@@ -255,6 +255,7 @@ mod terminal {
     /// Connects to the program that listens at `path`. Writing to it never waits: what has no room is refused. `room` is
     /// how many bytes may be on their way. Linux takes twice as many, and needs about half of that for its own notes.
     pub fn connect(path: &Path, room: usize) -> std::io::Result<Socket> {
+        // This only waits when 128 others wait for the same program already. It is never called on the thread of the sound.
         let socket = Socket::connect(path)?;
         socket.set_nonblocking(true)?;
         let room = libc::c_int::try_from(room).unwrap_or(libc::c_int::MAX);

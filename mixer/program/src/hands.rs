@@ -1,9 +1,11 @@
 //! The controls. In the box they are knobs and sliders that somebody reads all the time. Here they are lines of text.
 //!
+//! The mixer asks `where N` when somebody connects, and after each standstill. The answer is one `turn` for each control
+//! that isn't at its start value, and then `ready N`. Until then, the card gets silence. At any time:
+//!
 //! - `turn NAME VALUE` moves one control, such as `turn Slider(A) 0.5`. The names are those of [`Control`];
-//! - `ready` says that every control has been sent once. Before that, the card gets silence;
 //! - `pull A` ends the connection of a player;
-//! - `look` is answered with one line of JSON.
+//! - `look N` is answered with one line of JSON, in which `answer` is N.
 
 use crate::card::Told;
 use crate::clock::Clock;
@@ -19,19 +21,42 @@ use std::time::Duration;
 
 /// The longest line that anybody needs.
 const LONGEST: usize = 200;
+/// How long it waits for a line before it looks whether somebody else is there.
+const TURN: Duration = Duration::from_millis(2);
 
-/// When the controls were last known to be where the hands are. 0 as long as they never were.
+/// What the card and the controls tell each other.
 #[derive(Debug, Default)]
-pub struct Known(AtomicU64);
+pub struct Known {
+    woke: AtomicU64,
+    at: AtomicU64,
+}
 
 impl Known {
-    /// Everything that a hand had done by this moment has been read.
-    pub fn at(&self) -> Nanos {
-        self.0.load(Ordering::Acquire)
+    /// The card needs to know where the controls are after this moment.
+    pub fn ask(&self, woke: Nanos) {
+        self.woke.store(woke, Ordering::Release);
     }
 
-    pub fn set(&self, moment: Nanos) {
-        self.0.store(moment, Ordering::Release);
+    fn asked(&self) -> Nanos {
+        self.woke.load(Ordering::Acquire)
+    }
+
+    /// The controls are where the hands had them at this moment, or later. 0 as long as nobody has said it.
+    pub fn at(&self) -> Nanos {
+        self.at.load(Ordering::Acquire)
+    }
+
+    fn set(&self, moment: Nanos) {
+        self.at.store(moment, Ordering::Release);
+    }
+}
+
+/// What everybody may read about the mixer, in its own words.
+pub fn says(view: &View, told: &Told) -> Vec<String> {
+    if told.open.load(Ordering::Relaxed) {
+        view.says()
+    } else {
+        vec!["The outputs are closed until the controls have said where they are.".into()]
     }
 }
 
@@ -48,54 +73,85 @@ fn control(name: &str) -> Option<Control> {
     Control::ALL.into_iter().find(|control| format!("{control:?}").eq_ignore_ascii_case(name))
 }
 
+/// Whoever connected last, when somebody did. The listener doesn't wait.
+fn newest(at: &UnixListener) -> Option<UnixStream> {
+    let mut last = None;
+    while let Ok((stream, _)) = at.accept() {
+        last = Some(stream);
+    }
+    last.filter(|stream| {
+        // It never waits long for one of them, because another one could come with newer hands.
+        stream.set_nonblocking(false).is_ok()
+            && stream.set_read_timeout(Some(TURN)).is_ok()
+            && stream.set_write_timeout(Some(TURN * 50)).is_ok()
+    })
+}
+
 impl Hands {
-    /// Whoever connects has the hands on the controls. When that connection ends, everything stays where it is.
+    /// Whoever connected last has the hands on the controls. When that connection ends, everything stays where it is.
     pub fn listen(&self, at: &UnixListener) {
-        let mut watch = Watch::default();
-        for stream in at.incoming() {
-            let Ok(mut stream) = stream else { continue };
-            if stream.set_read_timeout(Some(Duration::from_millis(2))).is_ok() {
-                self.serve(&mut stream, &mut watch);
+        let (mut watch, mut number, mut next) = (Watch::default(), 0, None);
+        loop {
+            match next.take().or_else(|| newest(at)) {
+                Some(stream) => next = self.serve(stream, at, &mut number, &mut watch),
+                None => std::thread::sleep(TURN),
             }
         }
     }
 
-    fn serve(&self, stream: &mut UnixStream, watch: &mut Watch) {
-        let (mut text, mut some, mut ready) = (Vec::new(), [0; 4096], false);
+    /// Until this connection ends, or until somebody else comes, who is given back.
+    fn serve(
+        &self,
+        mut stream: UnixStream,
+        at: &UnixListener,
+        number: &mut u64,
+        watch: &mut Watch,
+    ) -> Option<UnixStream> {
+        let (mut text, mut some) = (Vec::new(), [0; 4096]);
+        let mut asked: Option<Nanos> = None;
         loop {
-            // The time from before the look. What a hand did after it may not have been read.
-            let began = self.clock.now();
+            if let Some(newer) = newest(at) {
+                return Some(newer);
+            }
+            let question = match asked.filter(|moment| *moment > self.known.asked()) {
+                Some(moment) => moment,
+                None => {
+                    // The time from before the question. What the answer says is newer.
+                    let moment = self.clock.now();
+                    *number += 1;
+                    stream.write_all(format!("where {number}\n").as_bytes()).ok()?;
+                    asked = Some(moment);
+                    moment
+                }
+            };
             match stream.read(&mut some) {
-                Ok(0) => return,
+                Ok(0) => return None,
                 Ok(count) => text.extend(some.iter().take(count)),
-                Err(err) if matches!(err.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {
-                    if ready {
-                        self.known.set(began);
-                    }
+                Err(err)
+                    if matches!(err.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut | ErrorKind::Interrupted) =>
+                {
                     continue;
                 }
-                Err(err) if err.kind() == ErrorKind::Interrupted => continue,
-                Err(_) => return,
+                Err(_) => return None,
             }
             while let Some(end) = text.iter().position(|byte| *byte == b'\n') {
                 let line: Vec<u8> = text.drain(..=end).collect();
                 let line = String::from_utf8_lossy(&line);
-                let answer = match self.act(line.trim(), &mut ready, watch) {
+                let answer = match self.act(line.trim(), (*number, question), watch) {
                     Ok(None) => continue,
                     Ok(Some(answer)) => answer,
                     Err(why) => format!("{{\"error\": {why:?}}}"),
                 };
-                if stream.write_all(format!("{answer}\n").as_bytes()).is_err() {
-                    return;
-                }
+                stream.write_all(format!("{answer}\n").as_bytes()).ok()?;
             }
             if text.len() > LONGEST {
-                return;
+                return None;
             }
         }
     }
 
-    fn act(&self, line: &str, ready: &mut bool, watch: &mut Watch) -> Result<Option<String>, String> {
+    /// `question` is the number of the last one, and when it was asked.
+    fn act(&self, line: &str, question: (u64, Nanos), watch: &mut Watch) -> Result<Option<String>, String> {
         let words: Vec<&str> = line.split_whitespace().collect();
         match words.as_slice() {
             ["turn", name, value] => {
@@ -104,8 +160,11 @@ impl Hands {
                 self.shared.turn(control, value.ok_or("a control needs a number")?);
                 Ok(None)
             }
-            ["ready"] => {
-                *ready = true;
+            ["ready", number] => {
+                // An answer to an older question can be older than the standstill.
+                if number.parse() == Ok(question.0) {
+                    self.known.set(question.1);
+                }
                 Ok(None)
             }
             ["pull", name] => {
@@ -117,19 +176,21 @@ impl Hands {
                 }
                 Ok(None)
             }
-            ["look"] => {
+            ["look", number] => {
+                let number: u64 = number.parse().map_err(|_| "look needs a number")?;
                 let now = self.clock.now();
-                Ok(Some(self.json(&self.shared.look(watch, now), now)))
+                Ok(Some(self.json(number, &self.shared.look(watch, now), now)))
             }
             _ => Err("it can be turn, ready, pull or look".into()),
         }
     }
 
-    fn json(&self, view: &View, now: Nanos) -> String {
+    fn json(&self, answer: u64, view: &View, now: Nanos) -> String {
         let of = |count: &AtomicU64| count.load(Ordering::Relaxed);
         let mut text = format!(
-            "{{\"now\": {now}, \"card\": \"{}\", \"losses\": {}, \"blocks\": {}, \"late\": {}, \"left_out\": {}, \
+            "{{\"answer\": {answer}, \"now\": {now}, \"open\": {}, \"card\": \"{}\", \"losses\": {}, \"blocks\": {}, \"late\": {}, \"left_out\": {}, \
              \"closed\": {}, \"not_saved\": {}, \"players\": [",
+            self.told.open.load(Ordering::Relaxed),
             view.card,
             view.losses,
             self.shared.blocks(),
@@ -155,7 +216,7 @@ impl Hands {
         }
         let levels = view.levels.map_or("null".into(), |levels| format!("{levels:.4?}"));
         // The sentences are ours, and Rust writes such text as JSON does.
-        let _ = write!(text, "], \"levels\": {levels}, \"says\": {:?}}}", view.says());
+        let _ = write!(text, "], \"levels\": {levels}, \"says\": {:?}}}", says(view, &self.told));
         text
     }
 }
@@ -172,5 +233,73 @@ mod tests {
         }
         assert_eq!(control("slider(b)"), Some(Control::Slider(Channel::B)));
         assert_eq!((control("Slider"), control("")), (None, None));
+    }
+    /// A connection to the controls, and what it reads.
+    struct Person(UnixStream);
+
+    impl Person {
+        fn says(&mut self, line: &str) {
+            self.0.write_all(line.as_bytes()).unwrap();
+        }
+
+        fn reads(&mut self) -> String {
+            let mut some = [0; 4096];
+            let count = self.0.read(&mut some).unwrap();
+            String::from_utf8_lossy(&some[..count]).into_owned()
+        }
+    }
+
+    #[test]
+    fn only_the_newest_hands_and_a_new_answer_count() {
+        let path = std::env::temp_dir().join(format!("deck-hands-{}", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let at = UnixListener::bind(&path).unwrap();
+        at.set_nonblocking(true).unwrap();
+        let connect = || {
+            let stream = UnixStream::connect(&path).unwrap();
+            stream.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+            Person(stream)
+        };
+        let blocks = mixer_live::Blocks { piece: 256, card: 128, late: 480 };
+        let source = || mixer_live::Source::Own(Box::new(mixer_live::input(48_000, blocks).1));
+        let mixer = mixer_live::LiveMixer::new(48_000, [source(), source()]);
+        let known = Arc::new(Known::default());
+        let hands = Hands {
+            shared: mixer.shared(),
+            known: Arc::clone(&known),
+            told: Arc::default(),
+            lines: Default::default(),
+            not_saved: Arc::default(),
+            clock: Clock::start(),
+        };
+        let clock = hands.clock;
+        std::thread::spawn(move || hands.listen(&at));
+
+        let mut first = connect();
+        assert_eq!(first.reads(), "where 1\n");
+        assert_eq!(known.at(), 0, "nobody has answered yet");
+        // The answer to `look` comes after everything before it was read.
+        first.says("turn Slider(A) 1\nready 1\nlook 7\n");
+        assert!(first.reads().starts_with("{\"answer\": 7, "));
+        let before = known.at();
+        assert!(before > 0);
+
+        // The mixer stood still. An answer from before doesn't count.
+        let woke = clock.now();
+        known.ask(woke);
+        assert_eq!(first.reads(), "where 2\n");
+        first.says("ready 1\nlook 8\n");
+        assert!(first.reads().starts_with("{\"answer\": 8, "));
+        assert_eq!(known.at(), before);
+
+        // The first one is frozen and says nothing more. Somebody else takes the controls.
+        let mut second = connect();
+        assert_eq!(second.reads(), "where 3\n");
+        assert_eq!(known.at(), before);
+        second.says("turn Slider(A) 0\nready 3\nlook 9\n");
+        assert!(second.reads().starts_with("{\"answer\": 9, "));
+        assert!(known.at() > woke);
+        assert_eq!(first.0.read(&mut [0; 8]).unwrap(), 0, "the first one has lost its connection");
+        std::fs::remove_file(&path).unwrap();
     }
 }

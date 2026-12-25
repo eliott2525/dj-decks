@@ -6,13 +6,13 @@ use crate::hands::Known;
 use crate::tape::Tape;
 use mixer_live::{LiveMixer, Nanos, Shared};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 /// The room and the headphones, left and right.
 pub const OUTS: usize = 4;
 
-/// When nothing ran for this long, the whole program stood still: it was frozen, or the computer slept. A hand can have
-/// moved a slider meanwhile.
+/// When nothing ran for this long, the whole program stood still: it was frozen, or got no processor. A hand can have moved a
+/// slider meanwhile. The clock doesn't count the time in which the computer itself sleeps, so that isn't noticed.
 const STOOD_STILL: Nanos = 100_000_000;
 
 /// What the card tells others.
@@ -24,13 +24,15 @@ pub struct Told {
     pub left_out: AtomicU64,
     /// Blocks of silence, because nobody knew where the controls are.
     pub closed: AtomicU64,
+    /// Whether the mixer may be heard now.
+    pub open: AtomicBool,
 }
 
-/// Decides whether the mixer may be heard. After a start and after a standstill, it may not until the controls were read
-/// again. Otherwise a slider that was closed in the meantime would still let its track through.
+/// Decides whether the mixer may be heard. After a start and after a standstill, it may not until the controls have said again
+/// where they are. Otherwise a slider that was closed in the meantime would still let its track through.
 #[derive(Debug)]
 struct Gate {
-    /// When the program woke up, as long as the controls weren't read since.
+    /// When the program woke up, as long as the controls haven't said anything since.
     woke: Option<Nanos>,
     last: Nanos,
 }
@@ -87,6 +89,10 @@ impl Card {
             }
             self.told.left_out.fetch_add(left_out, Ordering::Relaxed);
             let (open, first) = gate.look(now, self.known.at());
+            self.told.open.store(open, Ordering::Relaxed);
+            if let Some(woke) = gate.woke {
+                self.known.ask(woke);
+            }
             if first {
                 // Everything from before is old, and the outputs rise from silence.
                 self.shared.card_gone();
@@ -105,7 +111,8 @@ impl Card {
                 self.told.late.fetch_add(1, Ordering::Relaxed);
             }
             if let Some(tape) = &self.tape {
-                tape.write([number, now, block, u64::from(open)], &out);
+                // The moment at which the card gets it. For a block that was frozen halfway, that is after it woke up.
+                tape.write([number, self.clock.now(), block, u64::from(open)], &out);
             }
             number += 1;
         }

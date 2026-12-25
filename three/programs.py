@@ -3,6 +3,7 @@
 import json
 import os
 import pty
+import queue
 import re
 import signal
 import socket
@@ -117,16 +118,22 @@ class Player(Program):
 class Mixer(Program):
     """`deck-mixer`, and the knobs and sliders of its box. They stay where they are when the program crashes."""
 
-    def __init__(self, program, folder):
+    def __init__(self, program, folder, save):
         super().__init__("mixer")
         self.program = program
+        # Whether it keeps everything that goes in and out. That is 1.5 MB for each second.
+        self.save = save
         self.at = os.path.join(folder, "at")
         os.mkdir(self.at, 0o700)
         self.folder = folder
         self.starts = 0
         self.controls = {}
+        # So that nobody moves a control while the mixer is told where all of them are.
+        self.lock = threading.Lock()
         self.runs = []
         self.hands = None
+        self.answers = queue.Queue()
+        self.looks = 0
 
     def socket(self, name):
         return os.path.join(self.at, name)
@@ -137,16 +144,20 @@ class Mixer(Program):
         os.mkdir(keep)
         with open(os.path.join(keep, "log"), "w") as log:
             # It ends when its input ends, so nothing stays behind when this program is stopped.
-            self.process = subprocess.Popen(
-                [self.program, "--at", self.at, "--save", keep], stdin=subprocess.PIPE, stdout=log, stderr=log
-            )
+            command = [self.program, "--at", self.at, *(["--save", keep] if self.save else [])]
+            self.process = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=log, stderr=log)
         self.hands = until(self._connect, 10, "the mixer listens")
-        for name, value in self.controls.items():
-            self._send(f"turn {name} {value}")
-        self._send("ready")
-        before = now()
-        clock = self.look()["now"] / 1e9
-        self.runs.append((keep, (before + now()) / 2 - clock))
+        threading.Thread(target=self._listen, args=(self.hands,), daemon=True).start()
+        until(lambda: self.look()["open"], 10, "the mixer knows where its controls are")
+        # When its clock was at 0. The fastest of some answers says it best.
+        best = None
+        for _ in range(10):
+            before = now()
+            clock = self.look()["now"] / 1e9
+            took = now() - before
+            if best is None or took < best[0]:
+                best = took, before + took / 2 - clock
+        self.runs.append((keep, best[1]))
 
     def _connect(self):
         if not self.is_running():
@@ -158,8 +169,22 @@ class Mixer(Program):
         except OSError:
             hands.close()
             return None
-        hands.settimeout(10)
         return hands
+
+    def _listen(self, hands):
+        """Answers the mixer when it asks where the controls are, as the electronics of a box would."""
+        try:
+            with hands.makefile() as lines:
+                for line in lines:
+                    if line.startswith("where "):
+                        with self.lock:
+                            places = "".join(f"turn {name} {value}\n" for name, value in self.controls.items())
+                            hands.sendall(f"{places}ready {line.split()[1]}\n".encode())
+                    else:
+                        self.answers.put(json.loads(line))
+        except (OSError, ValueError):
+            # This mixer is gone.
+            pass
 
     def _send(self, line):
         self.hands.sendall(line.encode() + b"\n")
@@ -167,32 +192,39 @@ class Mixer(Program):
     def turn(self, **controls):
         """Moves controls: `a` and `b` are the sliders, `cue_a` and `cue_b` the buttons for the headphones."""
         names = {"a": "Slider(A)", "b": "Slider(B)", "cue_a": "Cue(A)", "cue_b": "Cue(B)", "main": "Main", "phones": "Phones"}
-        for name, value in controls.items():
-            self.controls[names[name]] = value
-            if self.is_running():
-                self._send(f"turn {names[name]} {value}")
+        with self.lock:
+            for name, value in controls.items():
+                self.controls[names[name]] = value
+                if self.is_running():
+                    self._send(f"turn {names[name]} {value}")
 
     def pull(self, name):
         self._send(f"pull {name}")
 
     def look(self):
-        self._send("look")
-        text = b""
-        while not text.endswith(b"\n"):
-            some = self.hands.recv(65_536)
-            if not some:
-                raise RuntimeError("the mixer is gone")
-            text += some
-        answer = json.loads(text)
-        if "error" in answer:
-            raise RuntimeError(answer["error"])
-        return answer
+        self.looks += 1
+        self._send(f"look {self.looks}")
+        while True:
+            try:
+                answer = self.answers.get(timeout=5)
+            except queue.Empty:
+                raise RuntimeError("the mixer doesn't answer") from None
+            if "error" in answer:
+                raise RuntimeError(answer["error"])
+            # An older one is the answer to somebody who didn't wait for it.
+            if answer["answer"] == self.looks:
+                return answer
 
     def crash(self):
         super().crash()
-        self.hands.close()
+        self._let_go()
 
     def end(self):
         self.process.stdin.close()
         self.process.wait(20)
-        self.hands.close()
+        self._let_go()
+
+    def _let_go(self):
+        # There is none when it ended before it listened.
+        if self.hands:
+            self.hands.close()

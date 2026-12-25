@@ -178,7 +178,7 @@ A second open question goes with it: each player has its own clock, and the mixe
 
 ## Live sounds
 
-On a table, the two sounds don't come out of files. They come from two players that start late, stop and come back. `live` is the part between them and the mix. It works for both kinds of cables, because chapter 10 hasn't chosen yet. All of these rules are a proposal, and all of them were tested with pretend players and a pretend card only. For rules 105, 109 and 114 to 118, [the players were the real program](../three/README.md), with a pretend card.
+On a table, the two sounds don't come out of files. They come from two players that start late, stop and come back. `live` is the part between them and the mix. It works for both kinds of cables, because chapter 10 hasn't chosen yet. All of these rules are a proposal, and all of them were tested with pretend players and a pretend card only. For rules 105, 109, 114 and 116 to 118, [the players were the real program](../three/README.md), with a pretend card.
 
 A **piece** is what a player sends in one go. A **block** is what the mixer's card asks for in one go.
 
@@ -213,7 +213,7 @@ It comes over a network, from another card or from another program.
 
 ### Exact rules: the mixer as a program of its own
 
-117. **Nothing is heard before the hands are known.** After its start, all outputs are exactly 0 until every control has said where it is. After the program stood still for more than 100 ms, they are 0 again until the controls have been read once more. Then rule 114 follows. Without this, a slider that was closed while the program was frozen would still be open for the first blocks.
+117. **Nothing is heard before the hands are known.** After its start, all outputs are exactly 0 until the controls have said where they are. After the program stood still for more than 100 ms, they are 0 again, and the program asks the controls once more. An answer to an older question doesn't count. Then rule 114 follows. Without this, a slider that was closed during a short standstill would still be open for the first blocks. What the controls leave out stays at its start value: both sliders and all volumes at 0. When somebody else takes over the controls, only the newest one counts.
 118. **A player is let in again without a question,** as often as it comes, and the other one notices nothing (rule 105). An input has one connection at a time.
 
 **What no program can know:** which socket plays which number, and how the switches and knobs on a sound card stand. A wrong one can send the next track into the room, past the mixer, and every number in here is still right. Only a test tone and an ear find that. [The list](live/README.md#what-the-program-cant-know).

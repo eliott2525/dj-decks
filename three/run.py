@@ -15,6 +15,7 @@ import argparse
 import json
 import os
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -30,6 +31,8 @@ STICK = os.path.join(ROOT, "engine/target/release/examples/write_stick")
 MIXER = os.path.join(ROOT, "mixer/target/release/deck-mixer")
 # Long enough for the player that is never stopped.
 SECONDS = 90
+# A deck that is later than this, in seconds, stood still. The computer alone can make a piece some milliseconds late.
+STOOD = 0.03
 SONGS = {"A": ["Alpha one", "Alpha two"], "B": ["Bravo one", "Bravo two"]}
 
 
@@ -42,9 +45,9 @@ def build():
 class Setup:
     """The two sticks, the two players and the mixer, in one folder."""
 
-    def __init__(self, folder):
+    def __init__(self, folder, save):
         self.folder = folder
-        self.mixer = Mixer(MIXER, folder)
+        self.mixer = Mixer(MIXER, folder, save)
         self.players = {}
         self.tracks = {}
         for name, songs in SONGS.items():
@@ -188,7 +191,24 @@ def demonstration(setup, results):
     mixer.turn(a=1, b=1, cue_b=1)
     time.sleep(1.5)
 
+    # Shorter than the time after which the mixer says that its card is gone, and longer than the time after which it asks
+    # for its controls again. Only the second one keeps the outputs closed here.
+    step("The mixer freezes four times for 0.15 s, and each time both sliders are pulled down meanwhile.")
+    t["short"] = []
+    for _ in range(4):
+        start = now()
+        mixer.freeze()
+        time.sleep(0.15)
+        mixer.turn(a=0, b=0, cue_b=0)
+        end = now()
+        mixer.thaw()
+        time.sleep(0.3)
+        t["short"].append((start, end, now()))
+        mixer.turn(a=1, b=1, cue_b=1)
+        time.sleep(0.4)
+
     places("before the mixer crashes")
+    seen["mixers"] = [mixer.look()]
     t["mixer crashes"] = now()
     mixer.crash()
     step("The mixer crashes. Somebody pulls both sliders down and lets go of Cue.")
@@ -207,7 +227,7 @@ def demonstration(setup, results):
     mixer.turn(b=1, cue_b=1)
     time.sleep(2.5)
     t["end"] = now()
-    seen["mixer"] = mixer.look()
+    seen["mixers"].append(mixer.look())
     seen["reports"] = {name: player.end() for name, player in setup.players.items()}
     mixer.end()
     step("The end. Now every number is checked.\n")
@@ -215,7 +235,7 @@ def demonstration(setup, results):
 
 
 def checks(setup, results, t, seen):
-    check, tracks = results.check, setup.tracks
+    tracks = setup.tracks
     alpha, bravo = tracks[SONGS["A"][0]], tracks[SONGS["B"][0]]
     runs = []
     for keep, start in setup.mixer.runs:
@@ -224,35 +244,79 @@ def checks(setup, results, t, seen):
     (a, b, out), (a2, b2, out2) = runs
     place = lambda frame: f"{frame / RATE:.2f} s"
 
+    def check(what, find):
+        """`find` gives whether it is right, and what was measured. When something is missing, it isn't right."""
+        try:
+            right, measured = find()
+        except (IndexError, ValueError) as problem:
+            right, measured = False, f"it can't be measured, because {problem}"
+        results.check(what, right, measured)
+
     def row(what, came, track, since, until):
-        part = look.during(came, since, until)
-        wrong, found = look.in_a_row(part, track)
-        length = (found[1] - found[0]) if found else 0
-        enough = length > (until - since - 0.1) * RATE
-        check(what, wrong is None and enough, wrong or f"{length:,} frames in a row, from {place(found[0])} to {place(found[1])}")
+        def find():
+            part = look.during(came, since, until)
+            wrong, found = look.in_a_row(part, track)
+            if wrong:
+                return False, wrong
+            length, stood = found[1] - found[0], look.pace(part)
+            right = length > (until - since - 0.05) * RATE and stood < STOOD
+            return right, f"{length:,} frames in a row, from {place(found[0])} to {place(found[1])}{late(stood)}"
+
+        check(what, find)
+
+    def late(stood):
+        return f", but it stood still for {stood * 1000:.0f} ms" if stood >= STOOD else ""
+
+    def went_on(what, before, after, track, least):
+        """`before` and `after` are what came in on both sides of the time in which nobody listened."""
+
+        def find():
+            wrong, frames = look.went_on(before[-1], after[0], track)
+            stood = look.pace([before[-1], after[0]])
+            return wrong is None and frames > least * RATE and stood < STOOD, wrong or f"{frames / RATE:.2f} s{late(stood)}"
+
+        check(what, find)
 
     def sound(what, came, track, output, moments, blocks=out):
         """Whether an output plays this track at all of these moments, from the place where the player is, and always as late."""
-        found = [look.heard(blocks, came, track, output, moment) for moment in moments]
-        late = [delay for _, delay in found if delay is not None]
-        right = all(part > 0.3 for part, _ in found) and max(late) - min(late) <= RATE * 0.003
-        check(what, right, f"{', '.join(f'{delay / RATE * 1000:.1f}' for delay in late)} ms after the player")
 
-    def gapless(what, output, since, until, blocks=out):
-        least = look.quietest(look.during(blocks, since, until), output)
-        check(what, least > 0.5, f"the quietest block has {least * 100:.0f}% of the usual level")
+        def find():
+            found = [side for moment in moments for side in look.heard(blocks, came, track, output, moment)]
+            delays = [delay for _, delay in found if delay is not None]
+            if min(part for part, _ in found) <= 0.3:
+                return False, f"only {min(part for part, _ in found):.2f} of it is {track.name}"
+            first, last = min(delays) / RATE * 1000, max(delays) / RATE * 1000
+            return last - first <= 3, f"{first:.1f} to {last:.1f} ms after the player"
+
+        check(what, find)
+
+    def gapless(what, output, since, until):
+        def find():
+            part = look.during(out, since, until)
+            least, holes = look.quietest(part, output), sum(count for _, count in look.left_out(part))
+            measured = f"the quietest block has {least * 100:.0f}% of the usual level, and {holes} are missing"
+            return least > 0.5 and holes == 0, measured
+
+        check(what, find)
 
     def absent(what, came, track, output, moments, blocks=out):
-        most = max(look.heard(blocks, came, track, output, moment)[0] for moment in moments)
-        check(what, most < 0.1, f"at most {most:.2f}, and 1 would be this track alone")
+        def find():
+            most = max(part for moment in moments for part, _ in look.heard(blocks, came, track, output, moment))
+            return most < 0.1, f"at most {most:.2f}, and 1 would be this track alone"
 
-    def nothing(what, since, until, blocks=out):
-        part = look.during(blocks, since, until)
-        loud = sum(not look.is_silent(block) for block in part)
-        check(what, part and loud == 0, f"{loud} of {len(part)} blocks hold anything but 0")
+        check(what, find)
+
+    def nothing(what, windows, blocks=out):
+        def find():
+            # Each one ends a little earlier, because then a slider goes up.
+            parts = [look.during(blocks, since, until - 0.02) for since, until in windows]
+            loud = sum(not look.is_silent(block) for part in parts for block in part)
+            return all(parts) and loud == 0, f"{loud} of {sum(map(len, parts))} blocks hold anything but 0"
+
+        check(what, find)
 
     lists = {name: setup.songs(name) for name in SONGS}
-    check(
+    results.check(
         "Each player has its own library",
         all((song in lists[name]) == (song in SONGS[name]) for name in SONGS for song in tracks),
         " and ".join(f"{name} finds {', '.join(songs)}" for name, songs in SONGS.items()),
@@ -264,16 +328,15 @@ def checks(setup, results, t, seen):
     moments = [t["a crashes"] - 0.5, t["a crashes"] + 1, t["a plays, closed"] + 1.5, t["a opens"] + 1]
     sound("The headphones play B from where B is", b, bravo, look.PHONES, moments)
     sound("So does the room", b, bravo, look.ROOM, moments)
-    check("The mixer says who is gone", any("Player A sends nothing" in line for line in seen["says"]), " ".join(seen["says"]))
+    gone = any("Player A sends nothing" in line for line in seen["says"])
+    results.check("The mixer says who is gone", gone, " ".join(seen["says"]))
     row("A plays behind its closed slider", a, alpha, t["a plays, closed"] + 0.3, t["a opens"])
     absent("and nothing of A is in the room", a, alpha, look.ROOM, [t["a plays, closed"] + s for s in (0.5, 1, 1.5)])
     sound("With the slider up, A is in the room", a, alpha, look.ROOM, [t["a opens"] + 0.5, t["a opens"] + 1])
 
     print("\nThe cable of A comes out:")
-    before = look.during(a, 0, t["cable out"])[-1]
-    after = look.during(a, t["cable out"] + 0.5, t["cable in"])[0]
-    wrong, frames = look.went_on(before, after, alpha)
-    check("The deck of A went on while nobody listened", wrong is None and frames > 1.4 * RATE, wrong or f"{frames / RATE:.2f} s")
+    before, after = look.during(a, 0, t["cable out"]), look.during(a, t["cable out"] + 0.5, t["cable in"])
+    went_on("The deck of A went on while nobody listened", before, after, alpha, 1.4)
     row("B loses nothing", b, bravo, t["cable out"] - 0.5, t["cable in"])
 
     print("\nPlayer B crashes and comes back:")
@@ -284,49 +347,53 @@ def checks(setup, results, t, seen):
 
     print("\nBoth sliders down, no Cue, and A crashes and comes back:")
     row("A plays again", a, alpha, t["still closed"] - 1, t["still closed"])
-    nothing("The room and the headphones are exactly silent all the time", t["all closed"], t["still closed"])
+    nothing("The room and the headphones are exactly silent all the time", [(t["all closed"], t["still closed"])])
 
     print("\nThe mixer freezes, and both sliders go down meanwhile:")
     for name, came, track in [("A", a, alpha), ("B", b, bravo)]:
-        before = look.during(came, 0, t["mixer freezes"])[-1]
-        after = look.during(came, t["mixer thaws"] + 0.2, t["thawed"])[0]
-        wrong, frames = look.went_on(before, after, track)
-        check(f"The deck of {name} went on", wrong is None and frames > 2.9 * RATE, wrong or f"{frames / RATE:.2f} s")
-    nothing("Not one number gets out after the mixer wakes up", t["mixer thaws"], t["thawed"])
+        before, after = look.during(came, 0, t["mixer freezes"]), look.during(came, t["mixer thaws"] + 0.2, t["thawed"])
+        went_on(f"The deck of {name} went on", before, after, track, 2.9)
+    nothing("Not one number gets out after the mixer wakes up", [(t["mixer thaws"], t["thawed"])])
     moments = [t["thawed"] + 0.7, t["thawed"] + 1.2]
     sound("With the sliders up, the room plays B from where B is by then", b, bravo, look.ROOM, moments)
     sound("and A from where A is", a, alpha, look.ROOM, moments)
 
+    print("\nThe mixer freezes for a moment, four times, and both sliders go down each time:")
+    moments = [frozen - 0.15 for frozen, _, _ in t["short"]]
+    sound("The room plays B before each time", b, bravo, look.ROOM, moments)
+    nothing("Not one number gets out after it wakes up", [(thawed, end) for _, thawed, end in t["short"]])
+    lengths = ", ".join(f"{(thawed - frozen) * 1000:.0f}" for frozen, thawed, _ in t["short"])
+    print(f"     It was frozen for {lengths} ms")
+
     print("\nThe mixer crashes, and both sliders go down meanwhile:")
     for name, came, later, track in [("A", a, a2, alpha), ("B", b, b2, bravo)]:
-        wrong, frames = look.went_on(came[-1], later[0], track)
-        check(f"The deck of {name} went on", wrong is None and frames > 1.9 * RATE, wrong or f"{frames / RATE:.2f} s")
-        row(f"and the new mixer gets all of {name} from there on", later, track, later[0].at, t["end"])
-    nothing("Not one number gets out of the new mixer before a slider goes up", 0, t["opens again"], out2)
+        went_on(f"The deck of {name} went on", came, later, track, 1.9)
+        row(f"and the new mixer gets all of {name} from there on", later, track, t["mixer is back"] + 0.5, t["end"])
+    nothing("Not one number gets out of the new mixer before a slider goes up", [(0, t["opens again"])], out2)
     moments = [t["opens again"] + 0.7, t["opens again"] + 1.7]
     sound("With its slider up, the room plays B from where B is by then", b2, bravo, look.ROOM, moments, out2)
     absent("and nothing of A, which plays behind its closed slider", a2, alpha, look.ROOM, moments, out2)
 
     print("\nWhat the players say about themselves:")
     for name, report in seen["reports"].items():
-        got, late = report["mixer"], report["late"]
-        good = report["memory"]["allocations"] == 0 and report["missing_frames"] == 0
-        check(
+        got, slow = report["mixer"], report["late"]
+        results.check(
             f"Player {name} reserved no memory in its sound, and missed no frame of its stick",
-            good,
-            f"{late['blocks']} late blocks of {report['time']['blocks']:,}, the slowest took {report['time']['max_us']:.0f} µs "
+            report["memory"]["allocations"] == 0 and report["missing_frames"] == 0,
+            f"{slow['blocks']} late blocks of {report['time']['blocks']:,}, the slowest took {report['time']['max_us']:.0f} µs "
             f"of {report['time']['deadline_us']:.0f}",
         )
         print(
             f"     Its blocks since its last start: {got['sent']:,} went to the mixer, {got['full']:,} found the pipe full, "
             f"{got['away']:,} found no mixer, {got['no_room']:,} came too late to be sent"
         )
-    mixer = seen["mixer"]
+    lost = sum(mixer["not_saved"] for mixer in seen["mixers"])
+    results.check("Everything was kept for these checks", lost == 0, f"{lost} pieces or blocks are missing")
     holes = [hole for _, _, blocks in runs for hole in look.left_out(blocks)]
-    frozen = sum(count for at, count in holes if t["mixer freezes"] - 0.1 < at < t["mixer thaws"] + 0.1)
-    others = sum(count for _, count in holes) - frozen
-    check("Everything was kept for these checks", mixer["not_saved"] == 0)
-    print(f"     The pretend card left out {frozen:,} blocks while the mixer was frozen, and {others} at other times")
+    frozen = [(t["mixer freezes"], t["mixer thaws"]), *((start, end) for start, end, _ in t["short"])]
+    asleep = sum(count for at, count in holes if any(start - 0.1 < at < end + 0.1 for start, end in frozen))
+    others = sum(count for _, count in holes) - asleep
+    print(f"     The pretend card left out {asleep:,} blocks while the mixer was frozen, and {others} at other times")
 
 
 WORDS = """
@@ -412,11 +479,14 @@ def main():
     if options.keep:
         os.makedirs(options.keep)
         os.chmod(options.keep, 0o700)
+    # A closed terminal and an ordinary `kill` also have to clean up.
+    for one in (signal.SIGTERM, signal.SIGHUP):
+        signal.signal(one, lambda number, _: sys.exit(128 + number))
     folder = os.path.abspath(options.keep or tempfile.mkdtemp(prefix="three-"))
     setup, results = None, Results()
     try:
         results.step("Writes the two sticks. They hold numbers, and no music.")
-        setup = Setup(folder)
+        setup = Setup(folder, save=not options.hands)
         if options.hands:
             hands(setup)
             return 0

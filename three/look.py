@@ -91,10 +91,10 @@ def _side(sound, width, side):
     return array("f", bytes(sound))[side::width]
 
 
-def heard(out, came, track, output, since, length=2048, around=600):
+def heard(out, came, track, output, since, length=4096, around=240):
     """How much of a track is in an output at this moment: 1 when there is nothing else, and about 0 when it isn't there. Also
-    how many frames it needed to get there. It lays the numbers of the track over those of the output, at every place where
-    they could fit."""
+    how many frames it needed to get there. Two answers, for the left side and the right one. It lays the numbers of the
+    track over those of the output, at every place where they could fit: up to 5 ms too early or too late."""
     window = []
     for block in during(out, since, since + 0.4):
         # Only blocks without a hole between them. The pretend card leaves one out when the computer is too busy.
@@ -103,7 +103,6 @@ def heard(out, came, track, output, since, length=2048, around=600):
             break
     else:
         raise ValueError(f"there is no stretch of {length} frames without a hole at {since:.3f} s")
-    sound = _side(b"".join(block.sound for block in window), OUTS, output)[:length]
     # Where the player was at this moment. The piece that came the least late says it best.
     known = [(one, track.piece(one.sound)) for one in came if abs(one.at - window[0].at) < 0.3]
     ends = [one.at - (place + one.count) / RATE for one, place in known if place is not None]
@@ -111,27 +110,33 @@ def heard(out, came, track, output, since, length=2048, around=600):
         raise ValueError(f"nothing of {track.name} came in at {since:.3f} s")
     now = round((window[0].at - min(ends)) * RATE)
     first = max(0, now - DELAY - around)
-    other = _side(track.sound()[first * FRAME : (first + 2 * around + length) * FRAME], 2, 0)
-    energy = sum(x * x for x in sound)
-    if energy == 0:
-        return 0.0, None
-    best, at = 0.0, None
-    for shift in range(len(other) - length):
-        part = other[shift : shift + length]
-        likeness = sum(map(mul, sound, part))
-        if likeness > best:
-            best, at = likeness, shift
-    if at is None:
-        return 0.0, None
-    part = other[at : at + length]
-    return best / (energy * sum(x * x for x in part)) ** 0.5, now - (first + at)
+    whole = b"".join(block.sound for block in window)
+    answers = []
+    for side in (0, 1):
+        sound = _side(whole, OUTS, output + side)[:length]
+        other = _side(track.sound()[first * FRAME : (first + 2 * around + length) * FRAME], 2, side)
+        energy = sum(x * x for x in sound)
+        best, at = 0.0, None
+        for shift in range(len(other) - length if energy else 0):
+            likeness = sum(map(mul, sound, other[shift : shift + length]))
+            if likeness > best:
+                best, at = likeness, shift
+        if at is None:
+            answers.append((0.0, None))
+            continue
+        power = sum(x * x for x in other[at : at + length])
+        answers.append((best / (energy * power) ** 0.5, now - (first + at)))
+    return answers
 
 
 def quietest(out, output):
-    """The quietest block of an output, compared with the middle one. A gap or a fade makes it small."""
-    peaks = [max(map(abs, _side(block.sound, OUTS, output)), default=0.0) for block in out]
-    middle = sorted(peaks)[len(peaks) // 2] if peaks else 0.0
-    return min(peaks) / middle if middle else 0.0
+    """The quietest block of an output, compared with the middle one. A gap or a fade makes it small. The worse side counts."""
+    worst = 1.0
+    for side in (0, 1):
+        peaks = [max(map(abs, _side(block.sound, OUTS, output + side)), default=0.0) for block in out]
+        middle = sorted(peaks)[len(peaks) // 2] if peaks else 0.0
+        worst = min(worst, min(peaks) / middle if middle else 0.0)
+    return worst
 
 
 def left_out(blocks):

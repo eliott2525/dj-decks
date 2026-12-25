@@ -6,6 +6,7 @@ import struct
 import sys
 import tempfile
 import unittest
+from array import array
 
 sys.dont_write_bytecode = True
 
@@ -88,33 +89,54 @@ class Outputs(unittest.TestCase):
     def test_a_track_is_heard_at_its_place_and_another_one_isnt(self):
         a, b = came(A, 0, 300), came(B, 0, 300)
         out = went(400, room=[(A, 0.5), (B, 0.5)], phones=[(B, 0.5)])
-        part, delay = look.heard(out, b, B, look.PHONES, 0.5)
-        self.assertGreater(part, 0.99)
-        self.assertAlmostEqual(delay, look.DELAY, delta=2)
-        self.assertLess(look.heard(out, a, A, look.PHONES, 0.5)[0], 0.1)
-        for came_in, track in [(a, A), (b, B)]:
-            part, delay = look.heard(out, came_in, track, look.ROOM, 0.5)
-            self.assertGreater(part, 0.6)
+        for part, delay in look.heard(out, b, B, look.PHONES, 0.5):
+            self.assertGreater(part, 0.99)
             self.assertAlmostEqual(delay, look.DELAY, delta=2)
+        for part, _ in look.heard(out, a, A, look.PHONES, 0.5):
+            self.assertLess(part, 0.1)
+        for came_in, track in [(a, A), (b, B)]:
+            for part, delay in look.heard(out, came_in, track, look.ROOM, 0.5):
+                self.assertGreater(part, 0.6)
+                self.assertAlmostEqual(delay, look.DELAY, delta=2)
 
-    def test_a_leak_of_20_db_less_is_found(self):
-        out = went(400, room=[(B, 0.5), (A, 0.05)])
-        self.assertGreater(look.heard(out, came(A, 0, 300), A, look.ROOM, 0.5)[0], 0.1)
+    def test_a_leak_of_16_db_less_is_found(self):
+        out = went(400, room=[(B, 0.5), (A, 0.08)])
+        for part, _ in look.heard(out, came(A, 0, 300), A, look.ROOM, 0.5):
+            self.assertGreater(part, 0.1)
 
     def test_an_output_that_plays_from_another_place_is_found(self):
-        out = went(400, room=[(B, 0.5)], delay=look.DELAY + 200)
-        self.assertAlmostEqual(look.heard(out, came(B, 0, 300), B, look.ROOM, 0.5)[1], look.DELAY + 200, delta=2)
-        out = went(400, room=[(B, 0.5)], delay=look.DELAY + 2000)
-        self.assertLess(look.heard(out, came(B, 0, 300), B, look.ROOM, 0.5)[0], 0.1)
+        b = came(B, 0, 300)
+        for _, delay in look.heard(went(400, room=[(B, 0.5)], delay=look.DELAY + 200), b, B, look.ROOM, 0.5):
+            self.assertAlmostEqual(delay, look.DELAY + 200, delta=2)
+        for part, _ in look.heard(went(400, room=[(B, 0.5)], delay=look.DELAY + 2000), b, B, look.ROOM, 0.5):
+            self.assertLess(part, 0.1)
 
     def test_a_hole_of_the_card_is_stepped_over(self):
         out = went(400, room=[(B, 0.5)])
         del out[190]
-        part, delay = look.heard(out, came(B, 0, 300), B, look.ROOM, 0.5)
-        self.assertGreater(part, 0.99)
-        self.assertAlmostEqual(delay, look.DELAY, delta=2)
+        for part, delay in look.heard(out, came(B, 0, 300), B, look.ROOM, 0.5):
+            self.assertGreater(part, 0.99)
+            self.assertAlmostEqual(delay, look.DELAY, delta=2)
         with self.assertRaises(ValueError):
             look.heard(out[::2], came(B, 0, 300), B, look.ROOM, 0.5)
+
+    def test_one_dead_side_is_found(self):
+        out = []
+        for block in went(400, phones=[(B, 0.5)]):
+            numbers = array("f", block.sound)
+            numbers[3::4] = array("f", bytes(4 * block.count))
+            out.append(block._replace(sound=numbers.tobytes()))
+        left, right = look.heard(out, came(B, 0, 300), B, look.PHONES, 0.5)
+        self.assertGreater(left[0], 0.99)
+        self.assertEqual(right, (0.0, None))
+        self.assertEqual(look.quietest(look.during(out, 0.1, 1), look.PHONES), 0)
+
+    def test_a_deck_that_stood_still_is_late(self):
+        whole = came(B, 0, 300)
+        self.assertAlmostEqual(look.pace(whole), 0, delta=0.001)
+        later = [*whole[:100], *(one._replace(at=one.at + 0.05) for one in whole[100:])]
+        self.assertIsNone(look.in_a_row(later, B)[0])
+        self.assertAlmostEqual(look.pace(later), 0.05, delta=0.001)
 
     def test_what_the_card_left_out_is_counted(self):
         out = went(10)

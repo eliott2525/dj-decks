@@ -22,8 +22,8 @@ deck-mixer mixes two players that are programs of their own. It opens no sound c
   deck-mixer --at FOLDER [options]
 
 In FOLDER, which only you may open, it listens at three places: `a` and `b` for the players (deck-play --mixer FOLDER/a),
-and `hands` for the controls. The card stays silent until somebody there has sent every control and the word `ready`.
-It ends when its input ends.
+and `hands` for the controls. The card stays silent until somebody there has said where the controls are. It asks again
+after it stood still. It ends when its input ends.
 
   --rate N       frames per second (48000)
   --block N      frames per block of the pretend card (128)
@@ -58,7 +58,7 @@ fn main() -> std::process::ExitCode {
 mod program {
     use crate::card::{Card, OUTS, Told};
     use crate::clock::Clock;
-    use crate::hands::{Hands, Known};
+    use crate::hands::{Hands, Known, says};
     use crate::input::{Input, Line};
     use crate::tape::Tape;
     use mixer_live::{Blocks, LiveMixer, Source, Watch, input};
@@ -180,7 +180,7 @@ mod program {
             mixer,
             shared: Arc::clone(&shared),
             known,
-            told,
+            told: Arc::clone(&told),
             clock,
             rate: o.rate,
             block: o.block,
@@ -188,6 +188,7 @@ mod program {
         };
         // The last place that opens. Whoever finds it finds the others too.
         let at_hands = open(&o.at.join("hands"))?;
+        at_hands.set_nonblocking(true).map_err(|err| format!("can't listen for the controls: {err}"))?;
 
         println!(
             "Mixer: {} frames per second, blocks of {}, {OUTS} outputs of a pretend card. Nothing is played.",
@@ -202,7 +203,7 @@ mod program {
         std::thread::spawn(move || {
             let (mut watch, mut said) = (Watch::default(), Vec::new());
             loop {
-                let says = shared.look(&mut watch, clock.now()).says();
+                let says = says(&shared.look(&mut watch, clock.now()), &told);
                 for line in says.iter().filter(|line| !said.contains(*line)) {
                     println!("{line}");
                 }
