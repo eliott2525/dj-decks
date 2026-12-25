@@ -89,7 +89,7 @@ def test_one_deck_never_silences_the_other(page):
     expect(line).to_contain_text('paused')
     assert page.locator('#music').bounding_box() == before
     assert page.evaluate('app.active') == 0
-    line.get_by_role('button', name='Two decks').click()
+    line.get_by_role('button', name='Show deck B').click()
     page.evaluate("app.show('one')")
     expect(line).to_be_hidden()
 
@@ -203,7 +203,13 @@ def test_a_name_that_is_typed_is_saved_when_decks_quits(page):
 
 def test_delete_and_back(page):
     page.locator('#own .pl').nth(1).hover()
-    page.get_by_role('button', name='More for Warm-up').click()
+    more = page.get_by_role('button', name='More for Warm-up')
+    expect(more).to_have_css('opacity', '0')
+    row(page, 'Warm-up').hover()
+    # The dots take the place of the number.
+    expect(more).to_have_css('opacity', '1')
+    expect(row(page, 'Warm-up').locator('em')).to_have_css('visibility', 'hidden')
+    more.click()
     picture(page, 'menu')
     page.get_by_role('menuitem', name='Delete').click()
     until(page, 'app.deleted.length === 1')
