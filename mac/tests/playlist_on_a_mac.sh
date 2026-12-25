@@ -183,6 +183,10 @@ plus Away && press "Playlists"
 check "+, New playlist, a name and a click elsewhere" "Away" songs
 plus Button && press "Create"
 check "+, New playlist, a name and the button" "Button" songs
+press "New playlist"
+keys "Last"
+code $RETURN
+check "New playlist in the sidebar once more, after the menus" "Last"
 
 script 'tell application "Decks" to quit' > /dev/null
 sleep 4
