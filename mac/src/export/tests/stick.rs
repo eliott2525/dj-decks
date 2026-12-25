@@ -274,7 +274,7 @@ fn a_stick_that_is_pulled_out_keeps_what_it_had() {
         let why = why.unwrap_err();
         let has = if first.is_empty() { "There is nothing on it for a player yet" } else { "what was there before" };
         assert!(why.starts_with("“MY STICK” was pulled out.") && why.contains(has), "{why}");
-        assert!(why.contains("Put it in again and copy again: it goes on where it stopped"), "{why}");
+        assert!(why.contains("Put it in again, and the copy goes on from there"), "{why}");
         assert!(!top.exists(), "it was written on the Mac instead");
         assert!(party.look().unwrap_err().contains("isn't there any more"));
 

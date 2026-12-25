@@ -153,7 +153,7 @@ class Usb:
 
 class Decks(Window):
     """The same program with the new page."""
-    middle = False
+    middle, changes = False, None
 
     async def __aenter__(self):
         self.child = await asyncio.create_subprocess_exec(
@@ -167,13 +167,18 @@ class Decks(Window):
         await self.page.goto((APP / 'window/index.html').as_uri())
         self.receiver = asyncio.create_task(self.receive())
         self.at = self.page.locator
-        self.box = self.page.get_by_role('region', name='Copy', exact=True)
+        # The place at the bottom of the sidebar, the dialog with the choice, and the dialog whatever it shows.
+        self.side = self.at('#out')
         self.panel = self.page.get_by_role('dialog', name='Copy to a stick')
+        self.sheet = self.at('#send')
         self.said = self.at('#say')
         await self.until('app.ready')
         return self
 
     def hear(self, reply):
+        for answer in reply.values():
+            if isinstance(answer, dict) and 'listsGoing' in answer:
+                self.changes = answer
         now = reply.get('copying')
         if self.middle and now and now['stage'] == 'Copying' and now['done'] >= 1:
             os.kill(self.child.pid, signal.SIGSTOP)
@@ -191,23 +196,31 @@ class Decks(Window):
 
     async def look(self, *names):
         """Opens the choice for the stick, with exactly these playlists. Their names as the window has them."""
-        await self.at('#sticks').get_by_role('button', name='Copy to MY STICK').click()
+        await self.side.get_by_role('button', name='Copy to a stick').click()
         await self.choose(*names)
         order = await self.page.evaluate('app.playlists.map(one => one.name)')
         return [name for name in order if name in names]
 
     async def choose(self, *names):
         await expect(self.panel.get_by_role('radio', name='MY STICK')).to_be_checked()
-        await expect(self.at('#send .fit')).not_to_have_text('Looking…')
-        boxes = self.at('#send .lists')
+        await self.looked()
+        boxes = self.sheet.locator('.ticks')
         for name in names:
             await boxes.get_by_role('checkbox', name=name).check()
         for label in await boxes.locator('label').all():
             if await label.locator('span').inner_text() not in names:
                 await label.locator('input').uncheck()
 
+    async def looked(self):
+        await expect(self.sheet.locator('footer p')).not_to_have_text('Looking…')
+
     async def copy(self):
+        """Begins it, and closes the dialog: the hands need the window."""
         await self.panel.get_by_role('button', name=re.compile('^(Copy .* songs?|Update)$')).click()
+        await self.press('Close')
+
+    async def press(self, name):
+        await self.sheet.get_by_role('button', name=name, exact=True).click()
 
     @asynccontextmanager
     async def in_the_middle(self):
@@ -219,7 +232,9 @@ class Decks(Window):
         os.kill(self.child.pid, signal.SIGCONT)
 
     async def ready(self):
-        await expect(self.box).to_contain_text('“MY STICK” is ready', timeout=120000)
+        await expect(self.side).to_contain_text('MY STICK is ready', timeout=120000)
+        await self.side.get_by_role('button', name='MY STICK is ready').click()
+        await expect(self.page.get_by_role('dialog', name='MY STICK is ready')).to_contain_text('Eject it before you pull it out.')
 
 
 async def prepare(w):
@@ -238,11 +253,11 @@ async def journey(browser, root, stick, kind):
         ids = await prepare(w)
 
         # 1. In, and by itself.
-        await expect(w.at('#sticks')).to_be_empty()
+        await expect(w.side).not_to_contain_text('MY STICK')
         stick.plug()
-        await expect(w.at('#sticks')).to_contain_text('MY STICK', timeout=5000)
+        await expect(w.side).to_contain_text('MY STICK ·', timeout=5000)
         order = await w.look('Warm-up', 'Peak')
-        await expect(w.panel).to_contain_text('5 songs to copy')
+        await expect(w.panel).to_contain_text(re.compile(r'5\s*songs are new'))
         await expect(w.panel).to_contain_text('FAT32, files up to 4 GB' if kind == 'FAT32' else 'exFAT, holds large files')
         await w.shot(f'stick-{kind}-1-plan')
         await w.page.evaluate('id => app.load(0, id)', ids['Golf'])
@@ -255,17 +270,17 @@ async def journey(browser, root, stick, kind):
         await w.ready()
         assert await w.page.evaluate('app.place(0) > from'), 'the deck waited for the copy'
         await w.page.evaluate('app.decks[0].busy && app.press(0, "play")')
-        await expect(w.box).to_contain_text('5 songs, 5 new.')
+        await expect(w.sheet).to_contain_text(re.compile(r'5\s*songs in 2 playlists\s*5\s*of them are new'))
         await w.shot(f'stick-{kind}-2-ready')
 
         # 2. Out, and to the player.
-        await w.box.get_by_role('button', name='Eject').click()
-        await expect(w.box).to_contain_text('You can pull “MY STICK” out now', timeout=30000)
-        await expect(w.at('#sticks')).to_be_empty()
+        await w.press('Eject')
+        await expect(w.sheet).to_contain_text('You can pull MY STICK out now', timeout=30000)
+        await expect(w.side).not_to_contain_text('MY STICK')
         stick.ejected()
-        await w.box.get_by_role('button', name='OK').click()
+        await w.press('Done')
         stick.plug()
-        await expect(w.at('#sticks')).to_contain_text('MY STICK', timeout=5000)
+        await expect(w.side).to_contain_text('MY STICK ·', timeout=5000)
         play(stick.top, root)
         check(root, stick.top, order, to_player.FIRST, ['Echo', 'Hotel'])
         before = everything(stick.top)
@@ -274,14 +289,14 @@ async def journey(browser, root, stick, kind):
         # 3. A cancel in the middle.
         async def again():
             order = await w.look('Peak', 'Later')
-            await expect(w.panel).to_contain_text(re.compile('song.* to copy'))
-            await expect(w.panel.get_by_text('2 songs and 1 playlist go from the stick')).to_be_visible()
+            await expect(w.panel).to_contain_text(re.compile(r'songs? (is|are) new'))
+            await expect(w.panel).to_contain_text(re.compile(r'2\s*songs go away from the stick[\s\S]*1\s*playlist goes away from the stick'))
             return order
         await again()
         async with w.in_the_middle():
-            await w.box.get_by_role('button', name='Cancel').click()
-        await expect(w.said).to_contain_text('Cancelled. “MY STICK” is as it was before.', timeout=60000)
-        await expect(w.box).to_be_hidden()
+            await w.side.get_by_role('button', name='Stop').click()
+        await expect(w.said).to_contain_text('Stopped. MY STICK is as it was before.', timeout=60000)
+        await expect(w.side).to_contain_text('MY STICK ·')
         assert everything(stick.top) == before, 'the cancel left something'
         print(f'3. {kind}: after a cancel in the middle, each file is as it was before')
 
@@ -289,60 +304,53 @@ async def journey(browser, root, stick, kind):
         await again()
         async with w.in_the_middle():
             stick.pull()
-        await expect(w.box).to_contain_text('“MY STICK” was pulled out. A player still finds on it what was there before.', timeout=60000)
-        await expect(w.at('#sticks')).to_be_empty()
+        await expect(w.side).to_contain_text('Copy not finished', timeout=60000)
+        await w.side.get_by_role('button', name='Show').click()
+        await expect(w.sheet).to_contain_text(re.compile(r'was pulled out\s*\d+ of \d+ songs? (was|were) copied\. A player still finds on it what was there before\.'))
+        go = w.sheet.get_by_role('button', name='Go on')
+        await expect(go).to_be_disabled()
         await w.shot(f'stick-{kind}-3-pulled')
         assert not stick.top.exists() or not any(stick.top.iterdir()), 'it was written on the computer instead'
         stick.plug()
-        await expect(w.at('#sticks')).to_contain_text('MY STICK', timeout=5000)
+        await expect(go).to_be_enabled(timeout=5000)
         check(root, stick.top, order, to_player.FIRST, ['Echo', 'Hotel'])
         now = everything(stick.top)
         assert all(now.get(name) == was for name, was in before.items()), 'something of before is other now'
         print(f'4. {kind}: pulled out in the middle, the player still has {" and ".join(order)}')
 
-        # 5. It goes on.
-        await w.box.get_by_role('button', name='Look again').click()
-        await expect(w.panel.get_by_role('radio', name='MY STICK')).to_be_checked()
-        # It remembers what was wanted.
-        await expect(w.at('#send .fit')).not_to_have_text('Looking…')
-        for name in ['Peak', 'Later']:
-            await expect(w.panel.get_by_role('checkbox', name=name)).to_be_checked()
-        waits = re.search('.* there already from the last try', await w.panel.inner_text())
+        # 5. It goes on by itself, because nothing else would go than what the owner has seen.
+        await go.click()
+        await expect(w.page.get_by_role('dialog', name='MY STICK is ready')).to_be_visible(timeout=120000)
         # A real stick can lose what was only just written.
-        assert waits or kind != 'folder', 'nothing was left of the copy that was broken off'
-        await w.shot(f'stick-{kind}-4-goes-on')
-        await w.copy()
-        await w.ready()
+        assert w.changes['waiting'] or kind != 'folder', 'nothing was left of the copy that was broken off'
+        await w.shot(f'stick-{kind}-4-went-on')
         order = await w.page.evaluate('app.playlists.map(one => one.name).filter(name => ["Peak", "Later"].includes(name))')
         check(root, stick.top, order, to_player.FIRST, ['Alpha', 'Bravo', 'Hotel'])
-        print(f'5. {kind}: the copy went on ({waits.group() if waits else 'nothing was left'}), and the player has {" and ".join(order)}')
-        await w.box.get_by_role('button', name='Close').click()
+        print(f'5. {kind}: the copy went on ({w.changes["waiting"]} songs were there already, {w.changes["copy"]} came), and the player has {" and ".join(order)}')
+        await w.press('Done')
 
         # 6. Too full. The three songs of `Big` take 200 MB, and so do those of `Later` that go.
         stick.leave_free(100_000_000)
         if kind == 'folder':
-            await expect(w.at('#sticks')).to_contain_text('100 MB free')
+            await expect(w.side).to_contain_text('100 MB free')
         await w.look('Big')
-        await expect(w.panel).to_contain_text('The old and the new songs don’t fit at once.', timeout=20000)
-        await w.panel.get_by_role('checkbox', name='Take the old songs off first').check()
+        await expect(w.panel).to_contain_text('The old and the new songs don’t fit at once', timeout=20000)
         await w.shot(f'stick-{kind}-5-in-parts')
-        await w.copy()
+        await w.panel.get_by_role('button', name='Take the old songs off first').click()
+        await expect(w.page.get_by_role('dialog', name='MY STICK is ready')).to_be_visible(timeout=120000)
+        await w.press('Done')
         if kind != 'folder':
-            await w.ready()
             assert (stick.top / 'film.mov').exists()
-            await w.box.get_by_role('button', name='Close').click()
             await w.look('Big', 'Peak', 'Later')
-            await expect(w.panel).to_contain_text(re.compile(r'Too full\. \d.* must be free'), timeout=20000)
+            await expect(w.panel).to_contain_text(re.compile(r'MY STICK is too full\s*\d.* must be free'), timeout=20000)
             await expect(w.panel.get_by_role('button', name=re.compile('^Copy'))).to_be_disabled()
             await w.page.keyboard.press('Escape')
             check_big(root, stick.top)
-        else:
-            await w.ready()
-            await w.box.get_by_role('button', name='Close').click()
         before = everything(stick.top)
         stick.pull()
-        await expect(w.at('#sticks')).to_be_empty()
+        await expect(w.side).not_to_contain_text('MY STICK')
         stick.plug(read_only=True)
+        await expect(w.side).to_contain_text('MY STICK can’t be used', timeout=5000)
         await w.at('#copy').click()
         await expect(w.panel).to_contain_text('It can only be read now', timeout=5000)
         await expect(w.panel.get_by_role('radio', name='MY STICK')).to_be_disabled()
