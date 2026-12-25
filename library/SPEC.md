@@ -71,6 +71,9 @@ The beats come from [`beat-finder`](../engine/beat-finder) and [`bar-finder`](..
 - **M3.** Going back to a backup keeps the present file next to it, with its date, and takes over the corrections and folders from it that can still be read. The owner hears how many corrections are lost, or that nobody can say it. A damaged one only counts as saved when the backup really has it. For this, the library remembers how many of its first corrections it shares with each number that this Mac had before. What was said on this Mac before stays "on this Mac". The owner's own playlists come along too. When both files have one, the one that was changed more often counts, and a deleted one stays deleted. A `decks-library` from before 24 December 2026 doesn't know them: when it goes back to a backup, newer playlists are only in the file that it puts aside.
 - **M4.** Two programs can work on it at once. Only one can analyse, or write a stick, at the same moment. The other one hears so at once.
 - **M5.** A library that is gone or empty while there are backups is an error. A new one would hide it.
+- **M6.** A file can be added alone, without the folder that it is in. It belongs to no playlist of a folder. When a folder around it is added, it belongs to that one.
+- **M7.** The owner can take a song without a file out of the library. It is only hidden: its answers, its corrections and its places in playlists stay, and it is there again as soon as a look finds its file, or when the owner takes it in again. A song that has a file can't be taken out, because the next look would find it.
+- **M8.** The owner can take a folder out, also one that isn't there. Its songs go along, except those that have a file somewhere else. When it is added again, all is as it was.
 
 ## Playlists
 

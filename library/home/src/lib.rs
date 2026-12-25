@@ -7,6 +7,7 @@ mod busy;
 mod corrections;
 mod home;
 mod lists;
+mod missing;
 mod playlists;
 mod prepare;
 mod restore;
