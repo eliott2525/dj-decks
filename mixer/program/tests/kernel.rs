@@ -51,7 +51,12 @@ impl Program {
     }
 
     fn says(&self, part: &str) {
-        until(part, || self.said.lock().unwrap().iter().any(|line| line.contains(part)));
+        let start = Instant::now();
+        while !self.said.lock().unwrap().iter().any(|line| line.contains(part)) {
+            let said = || self.said.lock().unwrap().join("\n");
+            assert!(start.elapsed() < Duration::from_secs(10), "it never says '{part}':\n{}", said());
+            wait(1);
+        }
     }
 
     fn types(&mut self, line: &str) {
@@ -228,8 +233,10 @@ fn the_first_evening_with_a_board_that_only_the_kernel_has() {
                 continue;
             }
             board.board().turn(knob, place);
-            wait(350);
+            wait(500);
             program.types("");
+            // No hand is at the next knob before the program has read the key.
+            wait(150);
         }
     }
     program.says("is written");

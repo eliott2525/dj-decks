@@ -188,6 +188,7 @@ impl Measure {
         let mut rest = Seen::from(seen.last);
         self.rest.iter().skip(old).for_each(|(_, place)| rest.sees(*place));
         if rest.way() > STILL {
+            self.begin(step);
             return Done::Moves(format!(
                 "{} still went to and fro by {} places. Let go, wait a second, and press Enter again. If no hand is on it, look \
                  for a loose wire.",
@@ -204,10 +205,13 @@ impl Measure {
             Step::Left | Step::Right => {
                 let (outermost, inside) = seen.end(rest);
                 if outermost.abs_diff(inside) > STILL {
-                    let back = percent(outermost.abs_diff(inside));
+                    // Only once. A knob that jumped for a moment must not be asked for ever.
+                    self.begin(step);
                     return Done::Moves(format!(
-                        "{} came back from that end by {back:.1}%. Go there once more, and let go of it there.",
-                        name(knob)
+                        "{} came back from that end by {:.1}%. Go there once more and let go of it. If it does the same \
+                         again, press Enter again: then this place is its end.",
+                        name(knob),
+                        percent(outermost.abs_diff(inside))
                     ));
                 }
                 if step == Step::Left {
@@ -478,6 +482,14 @@ mod tests {
         person.now += 1000 * MS;
         let Done::Moves(why) = person.measure.done(person.now) else { panic!() };
         assert!(why.contains("came back from that end by 3.0%"), "{why}");
+        // Whoever says it again is believed.
+        let mut other = Person::new(straight);
+        for to in [0.0, 0.03] {
+            other.turn(Knob::GainA, to);
+        }
+        other.now += 1000 * MS;
+        assert!(matches!(other.measure.done(other.now), Done::Moves(_)));
+        assert_eq!(other.measure.done(other.now), Done::Next);
         assert_eq!(person.does(), Done::Next);
         // The click was missed the second time: 2% beside the first.
         assert_eq!((person.does(), person.does()), (Done::Next, Done::Next));
