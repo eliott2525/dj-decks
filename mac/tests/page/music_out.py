@@ -263,6 +263,7 @@ def test_only_the_owner_chooses_another_stick(page):
     page.wait_for_timeout(300)
     expect(old).not_to_be_checked()
     expect(copy).to_be_disabled()
+    picture(page, 'choose-again')
     # Not when a hand presses it all the same, and not when others come and go.
     copy.click(force=True)
     plug(page, 'THIRD')
