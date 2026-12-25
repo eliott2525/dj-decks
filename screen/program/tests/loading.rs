@@ -369,13 +369,12 @@ fn refused() -> Test {
 
 impl Test {
     /// For how many tenths of a second these words can still be read.
-    fn read(&mut self, words: &str) -> u32 {
-        let mut tenths = 0;
-        while self.says(words) && tenths < 100 {
-            self.wait(100);
-            tenths += 1;
+    fn read(&mut self, words: &str) -> u64 {
+        let begun = self.now;
+        while self.says(words) && self.now < begun + 10 * SECOND {
+            self.wait(10);
         }
-        tenths
+        (self.now - begun + 50 * MS) / (100 * MS)
     }
 
     fn fault(&mut self, fault: Fault) {
@@ -487,6 +486,7 @@ fn a_stick_that_goes_while_a_song_is_loaded_is_the_reason_and_not_the_file() {
     let mut test = playing();
     test.feed.source(gone("A"));
     test.wait(100);
+    test.feed.tell(Told::News(News::Songs(Arc::new(Catalogue::new(vec![song("One")], vec![])))));
     test.feed.source(ready("A"));
     test.wait(3000);
     let ticket = test.choose();

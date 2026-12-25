@@ -522,8 +522,8 @@ fn the_recordings_play_the_real_deck() {
         ("eight-unseen", "playing", Value::Null),
         ("nine-unseen", "playing", "Buttons: a press may be lost".into()),
         ("ten-unseen", "paused", "Buttons: a press may be lost".into()),
-        ("long-silence", "paused", "Buttons: a press may be lost".into()),
-        ("cable-out-while-cue", "paused", Value::Null),
+        ("long-silence", "paused", "The buttons don’t answer".into()),
+        ("cable-out-while-cue", "paused", "The buttons don’t answer".into()),
         ("wheel", "paused", Value::Null),
         ("wheel-lost", "playing", "The wheel doesn’t answer".into()),
     ] {
@@ -535,6 +535,13 @@ fn the_recordings_play_the_real_deck() {
         assert_eq!((&told["deck"]["state"], &told["fault"]), (&state.into(), &fault), "{name}: {}", told["board"]);
         assert_eq!(told["board"]["held"], "none", "{name}");
         assert_eq!(told["deck"]["hand"], false, "{name}");
+        // The buttons are back, and that they were gone stays until it could be read. In one of these, a second thing was
+        // wrong. It waits for that.
+        assert_eq!(told["waiting"], u8::from(name == "long-silence"), "{name}");
+        if fault == "The buttons don’t answer" {
+            let then = if name == "long-silence" { "Buttons: a press may be lost".into() } else { Value::Null };
+            assert_eq!(say(&mut robot, "wait 2100, state")["fault"], then, "{name}");
+        }
     }
 }
 
