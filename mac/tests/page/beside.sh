@@ -12,10 +12,12 @@ if [[ ${1:-} =~ ^([0-9]+)/([0-9]+)$ ]]; then
     done
 fi
 said=$(mktemp -d)
-for part in "$@"; do
-    (python3 -B -u "tests/page/$part.py" > "$said/$part" 2>&1; echo $? > "$said/$part.code") &
-done
+try() { python3 -B -u "tests/page/$1.py" > "$said/$1" 2>&1; echo $? > "$said/$1.code"; }
+# The waveforms measure how evenly the pictures come. Beside others, a machine without a graphics card draws 38 in a second
+# instead of 60, and that says nothing about the page. So they come after the others, alone.
+for part in "$@"; do [[ $part == waveforms ]] || try "$part" & done
 wait
+for part in "$@"; do [[ $part != waveforms ]] || try "$part"; done
 failed=()
 for part in "$@"; do
     echo "== $part"

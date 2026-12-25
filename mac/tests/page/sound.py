@@ -23,7 +23,8 @@ def names(page):
 def test_a_song_beside_the_mix(page):
     mix(page)
     page.evaluate('app.hear("5", 30)')
-    until(page, 'app.hearing?.time > 30.2')
+    # A machine that does much else can stand still at first.
+    until(page, 'app.hearing?.time > 30.2 && heard.length > 5')
     assert asked(page, 'mixHear') == [{'id': '5', 'start': 30}] and 'audio' not in names(page)
     # It goes on with each picture, and never back.
     times = [one['time'] for one in page.evaluate('heard')]
