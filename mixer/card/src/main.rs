@@ -1,5 +1,6 @@
 //! `card-check`: proves with two cables that the mixer's sound card is connected right, before anything loud is heard.
 
+use mixer_card::card::{BLOCK, BLOCKS, may_ask};
 use mixer_card::checks::{Bench, Id, Plan, Report};
 use mixer_card::desk::{Calculated, Desk};
 use mixer_card::log::Log;
@@ -26,8 +27,8 @@ card-check: is the Behringer UMC404HD connected right, before anything loud is h
 
   --log FILE       where the log goes. Otherwise card-check.log, with a number when that exists
   --sound FILE     also writes what the card played and heard into a sound file (.wav, 2 MB for each second)
-  --block 128      frames in one block
-  --blocks 3       how many blocks wait in the card
+  --block 128      frames in one block, 16 to 256. A card that takes another number is refused
+  --blocks 3       how many blocks the card has, for the outputs and for the inputs
   --other OUT IN   ANOTHER card, by its ALSA names (hw:...). Only for a test of this program
 
 It ends with 0 when every check says yes, with 1 after a NO, and with 2 when it couldn't begin or wasn't finished.";
@@ -41,15 +42,15 @@ struct Options {
     mistakes: bool,
     log: Option<PathBuf>,
     sound: Option<PathBuf>,
-    block: Option<usize>,
-    blocks: Option<usize>,
+    block: usize,
+    blocks: usize,
     other: Option<[String; 2]>,
     help: bool,
 }
 
 fn options(all: impl Iterator<Item = String>) -> Result<Options, String> {
     let mut all = all.peekable();
-    let mut o = Options::default();
+    let mut o = Options { block: BLOCK, blocks: BLOCKS, ..Options::default() };
     while let Some(word) = all.next() {
         let mut value = || all.next().ok_or(format!("Something is missing after {word}"));
         let number = |x: String| x.parse::<usize>().map_err(|_| format!("{x} isn't a number"));
@@ -70,8 +71,8 @@ fn options(all: impl Iterator<Item = String>) -> Result<Options, String> {
             "--notes" => o.notes = Some(value()?.into()),
             "--log" => o.log = Some(value()?.into()),
             "--sound" => o.sound = Some(value()?.into()),
-            "--block" => o.block = Some(number(value()?)?),
-            "--blocks" => o.blocks = Some(number(value()?)?),
+            "--block" => o.block = number(value()?)?,
+            "--blocks" => o.blocks = number(value()?)?,
             "--other" => o.other = Some([value()?, value()?]),
             "--mistakes" => o.mistakes = true,
             "--pretend" => {
@@ -85,10 +86,7 @@ fn options(all: impl Iterator<Item = String>) -> Result<Options, String> {
             _ => return Err(format!("{word} isn't known. See --help")),
         }
     }
-    let (block, blocks) = (o.block.unwrap_or(128), o.blocks.unwrap_or(3));
-    if !(16..=1024).contains(&block) || !(2..=16).contains(&blocks) {
-        return Err("A block has 16 to 1024 frames, and there are 2 to 16 of them".into());
-    }
+    may_ask(o.block, o.blocks, o.other.is_none())?;
     Ok(o)
 }
 
@@ -156,7 +154,7 @@ fn real(o: &Options) -> Result<Report, String> {
         }
         Some(_) => return Err("The names of the other card begin with hw:".into()),
     };
-    let card = RealCard::open(which, o.block.unwrap_or(128), o.blocks.unwrap_or(3))?;
+    let card = RealCard::open(which, o.block, o.blocks)?;
     let stop = Arc::new(AtomicBool::new(false));
     let (signal, to) = (catch_signals(), stop.clone());
     std::thread::spawn(move || {
@@ -183,7 +181,7 @@ fn real(_: &Options) -> Result<Report, String> {
 }
 
 fn pretend(o: &Options, which: usize) -> Result<Report, String> {
-    let (card, table) = PretendCard::new(o.block.unwrap_or(128), o.blocks.unwrap_or(3));
+    let (card, table) = PretendCard::new(o.block, o.blocks);
     let mistake = which.checked_sub(1).and_then(|i| ALL.get(i)).copied();
     println!("NOT A REAL CARD. The card and the person are pretended, and nothing is opened or heard.");
     if let Some(mistake) = &mistake {

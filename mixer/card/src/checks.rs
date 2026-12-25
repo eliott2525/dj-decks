@@ -1413,7 +1413,8 @@ impl<'a> Bench<'a> {
                     if patience == 0 {
                         return no(
                             "The card didn't come back within a minute",
-                            "Look at its supply, its lamp and its USB cable",
+                            "Look at its supply, its lamp and its USB cable. If Linux shows the card, it gives other blocks now, \
+                             or fewer than four channels, and this program doesn't take it like that",
                         );
                     }
                 }

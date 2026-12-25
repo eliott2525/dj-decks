@@ -57,6 +57,42 @@ impl fmt::Display for Format {
     }
 }
 
+/// What is asked of a card: three blocks of 128 frames, for the outputs and for the inputs. With two, the card has only one
+/// block of time when this program is late.
+pub const BLOCK: usize = 128;
+pub const BLOCKS: usize = 3;
+
+/// Our mixer reads its knobs once in each block, and with longer blocks they are heard as steps: rules 123 and 124 of
+/// `../SPEC.md`, measured with 512 frames.
+pub const LONGEST: usize = 256;
+
+/// Whether such blocks may be asked for. `ours` is the real card; another one, for a test, may have longer blocks.
+pub fn may_ask(block: usize, blocks: usize, ours: bool) -> Result<(), String> {
+    let longest = if ours { LONGEST } else { 1024 };
+    if (16..=longest).contains(&block) && (2..=16).contains(&blocks) {
+        return Ok(());
+    }
+    let why = if ours { ". Our mixer isn't made for longer blocks" } else { "" };
+    Err(format!("A block has 16 to {longest} frames, and there are 2 to 16 of them{why}"))
+}
+
+/// Whether one direction of a card took what was asked. A card may round it, and then nothing is played: with other blocks the
+/// inputs and the outputs run apart, or the mixer is heard in steps.
+pub fn took(way: &str, asked: [usize; 3], got: [usize; 3]) -> Result<(), String> {
+    if asked == got {
+        return Ok(());
+    }
+    let say = |[rate, block, all]: [usize; 3]| {
+        format!("{rate} frames per second, {block} frames in a block and {all} in all blocks together")
+    };
+    Err(format!(
+        "The {way} of the card would run with {}. Asked for were {}. Nothing is played. Another size may fit: see --block and \
+         --blocks",
+        say(got),
+        say(asked)
+    ))
+}
+
 /// The card as it was opened.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Facts {
@@ -128,6 +164,32 @@ pub trait Card: Send {
 mod tests {
     use super::*;
     use crate::guard::Guard;
+
+    #[test]
+    fn longer_blocks_than_the_mixer_is_made_for_are_not_asked_of_the_real_card() {
+        assert_eq!(may_ask(BLOCK, BLOCKS, true), Ok(()));
+        assert_eq!(may_ask(LONGEST, 2, true), Ok(()));
+        for (block, blocks) in [(LONGEST + 1, 3), (512, 3), (15, 3), (0, 3), (128, 1), (128, 17)] {
+            assert!(may_ask(block, blocks, true).is_err(), "{blocks} blocks of {block}");
+        }
+        assert_eq!((may_ask(512, 6, false), may_ask(1025, 6, false).is_err()), (Ok(()), true));
+    }
+
+    #[test]
+    fn a_card_that_takes_other_blocks_than_asked_is_refused_with_both_numbers() {
+        let asked = [48_000, 128, 384];
+        assert_eq!(took("outputs", asked, asked), Ok(()));
+        for (got, words) in [
+            ([48_000, 144, 432], "144 frames in a block and 432 in all"),
+            ([48_000, 128, 512], "128 frames in a block and 512 in all"),
+            ([48_000, 256, 384], "256 frames in a block and 384 in all"),
+            ([44_100, 128, 384], "44100 frames per second"),
+            ([0, 0, 0], "0 frames in a block"),
+        ] {
+            let error = took("outputs", asked, got).unwrap_err();
+            assert!(error.contains(words) && error.contains("128 frames in a block and 384 in all"), "{error}");
+        }
+    }
 
     #[test]
     fn both_formats_bring_back_what_went_in() {

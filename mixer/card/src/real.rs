@@ -3,7 +3,7 @@
 // Only for the clock's thread and for Ctrl-C at the end of this file.
 #![allow(unsafe_code)]
 
-use crate::card::{Card, Facts, Fault, Format};
+use crate::card::{Card, Facts, Fault, Format, may_ask, took};
 use crate::find::{USB, the_one};
 use crate::guard::Quiet;
 use crate::{FOUR, Nanos, RATE};
@@ -79,10 +79,9 @@ fn one_way(name: &str, dir: Direction, block: usize, blocks: usize) -> Result<(P
     {
         // What it really took, and not what we asked for.
         let hw = pcm.hw_params_current().map_err(said("The settings"))?;
-        let took = (hw.get_rate(), hw.get_period_size(), hw.get_buffer_size());
-        if took != (Ok(RATE), Ok(block as i64), Ok((block * blocks) as i64)) {
-            return Err(format!("The {way} of {name} took other settings than asked: {took:?}"));
-        }
+        let size = |frames: alsa::Result<i64>| frames.map_or(0, |x| x.max(0) as usize);
+        let got = [hw.get_rate().map_or(0, |x| x as usize), size(hw.get_period_size()), size(hw.get_buffer_size())];
+        took(way, [RATE as usize, block, block * blocks], got)?;
         let sw = pcm.sw_params_current().map_err(said("The settings"))?;
         // It starts only when we say so, and a gap stops it, so that no old sound is ever repeated.
         sw.set_start_threshold(i64::MAX / 4).map_err(said("The start"))?;
@@ -119,6 +118,7 @@ fn volumes(card: u32) -> Vec<String> {
 impl RealCard {
     /// `block` frames, `blocks` times, for both directions.
     pub fn open(which: Which, block: usize, blocks: usize) -> Result<Self, String> {
+        may_ask(block, blocks, which == Which::Ours)?;
         let (ways, facts) = Self::connect(&which, block, blocks)?;
         let bytes = |channels: usize| vec![0; channels * block * facts.format.bytes()];
         let mut it = Self {
