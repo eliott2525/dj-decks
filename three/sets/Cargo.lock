@@ -34,6 +34,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "board-cable"
+version = "0.1.0"
+dependencies = [
+ "libc",
+]
+
+[[package]]
+name = "board-message"
+version = "0.1.0"
+
+[[package]]
 name = "cc"
 version = "1.15.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -220,11 +231,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "mixer-panel"
+version = "0.0.0"
+dependencies = [
+ "board-message",
+ "mixer-core",
+]
+
+[[package]]
 name = "mixer-program"
 version = "0.0.0"
 dependencies = [
+ "board-cable",
+ "board-message",
  "mixer-core",
  "mixer-live",
+ "mixer-panel",
 ]
 
 [[package]]
