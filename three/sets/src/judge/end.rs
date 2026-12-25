@@ -472,8 +472,8 @@ impl Judge {
             far.check(check::RESERVE, format!("{worst:.0} frames away at most in one block")),
         ];
         // In a short set with many failures there may be no calm half minute. A long one that has none says nothing.
-        if minutes == 0 && mean.count + far.count == 0 {
-            for check in &mut checks {
+        if minutes == 0 {
+            for check in checks.iter_mut().filter(|check| check.right) {
                 check.measured = "NOT LOOKED AT, because it was never calm for half a minute".into();
                 check.right = seconds(self.end) < LONG_SET;
             }
@@ -755,6 +755,13 @@ mod tests {
         let text = Judge::new(48_000, Blocks { piece: 256, card: 128, late: 480 }).finish().to_string();
         let lines = text.lines().filter(|line| line.contains("NOT LOOKED AT"));
         assert_eq!(lines.map(|line| assert!(line.starts_with("?  "), "{line}")).count(), 3);
+        // One second that is wrong says nothing good about a whole minute.
+        let mut judge = Judge::new(48_000, Blocks { piece: 256, card: 128, late: 480 });
+        judge.delays[0] = vec![Second { blocks: 1, ..Second::default() }; 40];
+        judge.delays[0][35].worst = 300.0;
+        judge.end = 60 * S;
+        let text = judge.finish().to_string();
+        assert!(text.contains("NO  the clocks") && text.contains("?   the delay stays the same: NOT"), "{text}");
     }
 
     /// A player that was started and never comes is missed, also when nobody has ever heard it.
