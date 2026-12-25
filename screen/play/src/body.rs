@@ -19,7 +19,8 @@ pub const BELOW: f32 = 200.0;
 const BIG: f32 = 1.2;
 /// One turn of the wheel is so many seconds of music on top, and a twentieth of that on the edge.
 const TURN: f64 = 1.8;
-const EDGE: f64 = TURN / 20.0;
+const EDGE: f64 = TURN / EDGE_LESS;
+pub const EDGE_LESS: f64 = 20.0;
 /// From here on, against its radius, a hand on the wheel is on its edge.
 const EDGE_FROM: f32 = 0.72;
 /// A hand moves this far for one step of the knob, and a scroll goes so far for one step and for one turn of the wheel.
@@ -41,7 +42,8 @@ pub enum Do {
         first: bool,
         on: bool,
     },
-    /// A push against the edge of the wheel, in seconds of track.
+    /// A push against the edge of the wheel, in seconds of a track that plays. One that stands still goes [`EDGE_LESS`] times
+    /// as far (rule B13).
     Nudge(f64),
 }
 

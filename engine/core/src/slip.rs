@@ -151,7 +151,7 @@ impl Engine {
     }
 
     /// A ghost that starts at this frame, at the straight place `straight`. Its laps are in `Ghost`.
-    fn start_of_ghost(&self, straight: f64) -> Playhead {
+    pub(crate) fn start_of_ghost(&self, straight: f64) -> Playhead {
         Playhead::new(self.frame, self.start_frames, straight, self.wanted_speed(), 0, NO_LOOP)
     }
 

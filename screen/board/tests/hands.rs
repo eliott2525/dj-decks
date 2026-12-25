@@ -78,7 +78,7 @@ fn gone(all: &[(u64, Does)]) -> f64 {
 }
 
 fn nudged(all: &[(u64, Does)]) -> f64 {
-    all.iter().map(|(_, does)| if let Does::Nudge(by) = does { *by } else { 0.0 }).sum()
+    all.iter().map(|(_, does)| if let Does::Nudge(by) = does { by.plays } else { 0.0 }).sum()
 }
 
 fn near(a: u64, b: u64, by: u64) -> bool {

@@ -310,8 +310,7 @@ fn a_new_sound_card_gets_the_track_and_still_starts_it() {
     test.deck.coming(Some(test.now));
     test.deck.act(Act::Down(Button::Play), test.now);
     test.deck.load(whole(60), None, on, test.now);
-    let (remote, player): (_, Player<Engine>) = deck::engine(RATE);
-    test.deck.replace(remote, test.now);
+    let player = test.deck.replace(RATE, test.now);
     test.card = Steps::new(player, test.now);
     test.wait(500);
     assert_eq!(test.state(), State::Playing);

@@ -220,7 +220,7 @@ fn do_it(deck: &DeckHandle, hands: &mut Hands, orders: &mut Vec<Order>, does: Do
         Does::Turn(clicks) => give(hands.turn(clicks, when)),
         Does::Tempo(tempo) => deck.act(deck_controls::Act::Tempo(tempo), when),
         Does::Hand { gone, top } => deck.wheel(gone, top, when),
-        Does::Nudge(seconds) => deck.wheel_nudge(seconds, when),
+        Does::Nudge(by) => deck.wheel_nudge(by, when),
     }
 }
 

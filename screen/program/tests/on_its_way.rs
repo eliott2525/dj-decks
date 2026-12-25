@@ -308,19 +308,20 @@ fn another_engine_begins_with_nothing_on_its_way() {
     test.wait(300);
     // The old card never answers any more.
     test.card.next += 1000 * SECOND;
-    for _ in 0..3 {
+    for _ in 0..2 {
         test.down(Button::Play);
-        test.deck.act(Act::Jump(8.0), test.now);
+        test.deck.act(Act::Jump(4.0), test.now);
     }
     test.wait(100);
-    let (remote, player) = deck::engine(RATE);
-    test.deck.replace(remote, test.now);
+    let player = test.deck.replace(RATE, test.now);
     (test.card.player, test.card.next) = (player, test.now);
     assert!(!test.asks());
     test.wait(300);
+    // The new one does what the old one didn't do any more, once.
+    assert_eq!((test.place(), test.deck().state, test.asks()), (8.0, State::Paused, false));
     test.deck.act(Act::Jump(16.0), test.now);
     test.wait(300);
-    assert_eq!((test.place(), test.deck().state, test.asks()), (16.0, State::Paused, false));
+    assert_eq!((test.place(), test.deck().state, test.asks()), (24.0, State::Paused, false));
 }
 
 /// B12: one wheel takes the record out of the hand on the other, and it goes on evenly. The drawn wheel reports every
@@ -473,12 +474,8 @@ fn script(seed: u64) -> u64 {
                 }
             }
             18 if dice.below(8) == 0 => {
-                // The card is gone, and the engine with it. The newest track is on the new one, paused at its start.
-                let (remote, player) = deck::engine(RATE);
-                test.deck.replace(remote, test.now);
-                test.card.player = player;
-                test.loads = 1 + (test.loads - 1) % 2;
-                silent = [None; 2];
+                // The card is gone, and the engine with it. The new one goes on.
+                test.card.player = test.deck.replace(RATE, test.now);
             }
             _ => {}
         }

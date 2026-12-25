@@ -48,7 +48,6 @@ fn a_finger_on_the_whole_track_moves_a_paused_deck() {
 /// Pages 46 and 64: the same finger, with slip on. The deck was paused with slip, so a Play goes back to where the track
 /// would have been, and the finger did nothing.
 #[test]
-#[ignore = "shows a fault: with slip on, Play starts later than where the finger put the paused deck"]
 fn a_finger_on_the_whole_track_counts_with_slip_too() {
     let mut robot = on(5);
     robot.all(&["tap slip", "wait 200", "tap play", "wait 200"]);
@@ -75,7 +74,6 @@ fn the_record_moves_a_paused_deck() {
 /// Pages 49 and 51: the edge does it too, which is how a DJ puts a cue point exactly on the kick. SPEC rule 85 of the
 /// engine says that it does nothing.
 #[test]
-#[ignore = "shows a fault: the edge of the wheel does nothing on a paused deck"]
 fn the_edge_moves_a_paused_deck() {
     the_wheel_moves_a_paused_deck(false);
 }

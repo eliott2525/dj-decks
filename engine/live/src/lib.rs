@@ -923,8 +923,7 @@ impl Remote {
         self.free_returns();
         self.flush();
         if let Press::Load(loaded) = &press {
-            self.loaded = Some((Arc::downgrade(&loaded.track), loaded.track.rate()));
-            loaded.track.freed_by(&self.away);
+            self.has(&loaded.track);
         }
         self.pressed += 1;
         if matches!(press, Press::Play | Press::CueDown) {
@@ -938,6 +937,13 @@ impl Remote {
         } else {
             self.pending.push_back(item);
         }
+    }
+
+    /// This track is on the deck, or on its way. Only a deck that was made with a track on it needs to be told
+    /// (rule 26a of `engine/SPEC.md`).
+    pub fn has(&mut self, track: &Arc<Track>) {
+        self.loaded = Some((Arc::downgrade(track), track.rate()));
+        track.freed_by(&self.away);
     }
 
     /// How many presses were made so far. Right after a press, this is its number, and the deck has done it as soon as
