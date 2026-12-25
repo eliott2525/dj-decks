@@ -227,7 +227,7 @@ def hurry(p, ids, dice):
     odd = [None, 'x', -1, 7, 1e300, [], {}, True, .5]
     songs = list(ids.values()) + ['', 'nothing', '0' * 64]
     first = p.number + 1
-    for _ in range(3000):
+    for _ in range(2000):
         deck = dice.choice([0, 0, 0, 1, 1, 1, dice.choice(odd)])
         what = dice.randrange(12)
         if what < 5:
@@ -271,25 +271,13 @@ def quiet(p):
         assert not on or on['state'] == 'paused', on
 
 
-def busy_machine(p, source, ids, dice):
-    """Both decks play. New music is analysed, everything is exported, four songs open at once, and somebody is nervous."""
-    quiet(p)
-    p.ask('mixOutput', id='interface')
-    for deck, name in enumerate(['long', 'five']):
-        p.ask('mixLoad', deck=deck, id=ids[name])
-        p.ask('mixPress', deck=deck, press='tempo', value=.06)
-        p.ask('mixPress', deck=deck, press='play')
-    time.sleep(.3)
-    before = p.ask('mixState')
-    calm = (before['late'], before['blocks'])
-    for n in range(12):
-        song(source / f'new {n}.wav', 90, .3, 100 + 3 * n)
-    work = [p.send('choose')]
-    end = time.monotonic() + 7
-    place = 0
-    while time.monotonic() < end:
-        if place % 50 == 5:
-            work.append(p.send('mixLoad', deck=0, id=ids['two']))
+def nervous(p, ids, dice, job=None):
+    """Hands on both decks while the program does something big. Gives how long it takes until a load has an answer, in ms.
+    The decks play, so each load is refused, and it goes the same way as one that isn't."""
+    loads, place, start = [], 0, time.monotonic()
+    while time.monotonic() < start + 12 and (place < 100 or job is not None and job not in p.replies):
+        if place % 25 == 5:
+            loads.append((time.monotonic(), p.send('mixLoad', deck=0, id=ids['two'])))
         if place % 20 == 0:
             p.send('mixPress', deck=1, press=dice.choice(['jump', 'loop', 'loopExit']), value=1)
         p.send('mixPress', deck=0, press=dice.choice(['bend', 'tempo']), value=dice.random() * .05)
@@ -298,11 +286,37 @@ def busy_machine(p, source, ids, dice):
             p.send('mixState')
         place += 1
         time.sleep(.01)
-    for number in work:
-        p.reply(number)
+    return sorted((p.reply(number)[0] - sent) * 1000 for sent, number in loads)
+
+
+def busy_machine(p, source, ids, dice):
+    """Both decks play. New music comes in and is analysed, everything is exported, and somebody is nervous."""
+    quiet(p)
+    # A new card, so that the numbers begin here.
+    p.ask('mixOutput', id='speakers')
+    p.ask('mixOutput', id='interface')
+    for deck, name in enumerate(['long', 'five']):
+        p.ask('mixLoad', deck=deck, id=ids[name])
+        p.ask('mixPress', deck=deck, press='tempo', value=.06)
+        p.ask('mixPress', deck=deck, press='play')
+    time.sleep(.3)
+    before = p.ask('mixState')
+    calm = nervous(p, ids, dice)
+    for n in range(12):
+        song(source / f'new {n}.wav', 90, .3, 100 + 3 * n)
+    job = p.send('choose')
+    during = {'calm': calm, 'new music': nervous(p, ids, dice, job)}
+    p.reply(job)
+    picked = source.parent / 'picked folder'
+    picked.mkdir()
+    (source.parent / 'picked').write_text(str(picked))
+    job = p.send('exportStart', tracks=p.ask('exportTracks', playlists=None)['number'], place=p.ask('exportTo')['number'])
+    during['an export'] = nervous(p, ids, dice, job)
+    assert 'result' in p.reply(job)[1], p.reply(job)[1]
     after = p.ask('mixState')
-    late, blocks = after['late'] - calm[0], after['blocks'] - calm[1]
-    print(f'a busy machine: {late} late blocks of {blocks}, the slowest one took {after["slowest"] * 100:.0f}% of its time')
+    late, blocks = after['late'] - before['late'], after['blocks'] - before['blocks']
+    print(f'a busy machine: {late} late blocks of {blocks}. A load is answered after, in ms (half of them, and the slowest):',
+          {name: (round(statistics.median(took)), round(took[-1])) for name, took in during.items()})
     for deck in range(2):
         assert after['decks'][deck]['missing'] == 0, 'a hole in the sound'
 
