@@ -214,6 +214,11 @@ impl Dj {
         let mut c = Chunk::new(&self.world);
         let real = 60.0 / self.deck(main).heard_bpm();
         self.listen_to(&mut c, self.world.now + 0.1, on);
+        if self.dice.chance(0.4) {
+            // Some songs are recorded louder than others.
+            let gain = self.dice.between(-0.25, 0.25) as f32;
+            self.knob(&mut c, self.world.now + 0.9, (0.3, 1.0), Control::Gain(on), gain);
+        }
         let ready = self.world.now + self.dice.between(1.0, 2.0);
         let beat = self.deck(main).next(4.0, ready);
         let late = self.dice.between(-0.06, 0.06);
@@ -292,13 +297,13 @@ impl Dj {
         at + lasts
     }
 
-    /// All knobs of this channel to the middle, one after the other, and its effects off.
+    /// All knobs of this channel but its gain to the middle, one after the other, and its effects off.
     pub fn flat(&mut self, c: &mut Chunk, mut at: f64, on: Channel) -> f64 {
         for control in [Control::Echo(on), Control::Reverb(on)] {
             c.turn(at, control, 0.0);
         }
         for control in knobs(on) {
-            if c.then.knob(control) != 0.0 {
+            if c.then.knob(control) != 0.0 && control != Control::Gain(on) {
                 at = self.knob(c, at, (0.08, 0.3), control, 0.0) + 0.05;
             }
         }
