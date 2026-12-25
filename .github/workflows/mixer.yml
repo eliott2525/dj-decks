@@ -63,6 +63,28 @@ jobs:
           cargo run --locked --release -p mixer-live | tee live.txt
           cargo run --locked --release -p mixer-live -- --card | tee -a live.txt
           { echo '```'; cat live.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+      # The ten checks of the sound card, on a pretended card and with a pretended person. And the list of what they can find.
+      - name: The check of the sound card, pretended
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: |
+          cargo run --locked --release -p mixer-card -- --pretend --log card.log | tee card.txt
+          { echo '```'; cat card.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          cargo run --locked --release -p mixer-card -- --mistakes
+      # The same program with ALSA. The kernel's own pretended card is a perfect cable: what is played comes back. So this proves
+      # that the program opens, plays, reads and counts gaps, and nothing about a real card.
+      - name: The check of the sound card, with ALSA
+        if: ${{ !cancelled() }}
+        run: |
+          sudo apt-get update -q && sudo apt-get install -qy libasound2-dev
+          cargo clippy --locked -p mixer-card --features alsa --all-targets -- -D warnings
+          sudo modprobe snd-aloop || { sudo apt-get install -qy "linux-modules-extra-$(uname -r)" && sudo modprobe snd-aloop; } || true
+          if [ ! -e /proc/asound/Loopback ]; then
+            echo "::warning::The part for a real sound card was built and not tested: this machine has no snd-aloop"
+            exit 0
+          fi
+          test=$(cargo test --locked --release -p mixer-card --features alsa --test aloop --no-run --message-format=json | jq -r 'select(.executable != null and .target.name == "aloop") | .executable')
+          sudo "$test" --ignored --nocapture --test-threads 1
       # The page must play the same bits as the program that was tested, and both kinds of processor must agree.
       - uses: oven-sh/setup-bun@v2
         if: ${{ !cancelled() }}

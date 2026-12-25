@@ -84,12 +84,11 @@ impl Meter {
         }
     }
 
-    /// The end of a part. Says how loud it was.
-    pub fn part(&mut self) -> f32 {
+    /// The end of a part.
+    pub fn part(&mut self) {
         let part = std::mem::take(&mut self.part);
         self.peak = self.peak.max(part);
         self.low = self.low.min(part);
-        part
     }
 
     /// The end of the window.

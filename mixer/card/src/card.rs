@@ -69,6 +69,8 @@ pub struct Facts {
     pub block: usize,
     pub blocks: usize,
     pub format: Format,
+    /// Where the volume controls stand that Linux has for this card. They must not move on their own.
+    pub volumes: Vec<String>,
     /// Not the card that this program is for. Every page then says so.
     pub other: bool,
 }

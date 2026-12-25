@@ -28,10 +28,6 @@ const STEADY: u64 = 7_200;
 /// From here on, an input is so loud that the sound ends at once: 1 dB below full.
 const FAR_TOO_LOUD: f32 = 0.89;
 
-/// Below this, the note of a player counts as gone: -66 dB. And after so many parts of 1.25 ms.
-const GONE: f32 = 0.000_5;
-const GONE_PARTS: u32 = 16;
-
 /// After so many turns the worker ends, whatever the card does.
 const MOST_STOPPING: usize = 4_000;
 
@@ -97,8 +93,6 @@ pub struct Window {
     pub outs: [Sound; FOUR],
     pub ins: [Sound; FOUR],
     pub mix: [Sound; FOUR],
-    /// How often a steady sound on each input came to an end.
-    pub ends: [u64; FOUR],
     /// Windows that nobody fetched, and frames that weren't written down for want of room.
     pub missed: u64,
     pub unwritten: u64,
@@ -111,28 +105,6 @@ struct Catch {
     /// Frames of the pattern that were played, and frames that were caught. It catches from the block after the first one.
     played: usize,
     caught: usize,
-}
-
-/// Counts how often a steady sound ends.
-#[derive(Debug, Clone, Copy, Default)]
-struct Ends {
-    loud: u32,
-    quiet: u32,
-    count: u64,
-}
-
-impl Ends {
-    fn part(&mut self, peak: f32) {
-        if peak >= GONE {
-            (self.loud, self.quiet) = (self.loud.saturating_add(1), 0);
-        } else {
-            self.quiet = self.quiet.saturating_add(1);
-            if self.quiet == GONE_PARTS {
-                self.count += u64::from(self.loud >= GONE_PARTS);
-                self.loud = 0;
-            }
-        }
-    }
 }
 
 /// Our mixer with two players that are only notes. It never hears the inputs, so nothing can go round.
@@ -162,6 +134,8 @@ pub struct Worker {
     catch: Option<Catch>,
     room: Vec<Vec<f32>>,
     track: Option<Vec<f32>>,
+    /// Somebody wants everything written down.
+    writes: bool,
     /// What didn't fit into the queue yet.
     late: [Option<Event>; 3],
     orders: Receiver<Order>,
@@ -173,7 +147,6 @@ pub struct Worker {
     mix: Vec<f32>,
     table: Table,
     meters: [Meter; TRACKS],
-    ends: [Ends; FOUR],
     at: usize,
     silent_for: u64,
     steady_for: u64,
@@ -220,8 +193,7 @@ impl Worker {
             it.turn(Control::Phones, 1.0);
         }
         let size = LONGEST_BLOCK * MOST_CHANNELS;
-        let ends =
-            Link { orders, events, listen: shared.clone(), proof, facts: facts.clone(), stop: stop.clone() };
+        let ends = Link { orders, events, listen: shared.clone(), proof, facts: facts.clone(), stop: stop.clone() };
         let it = Self {
             window_began: card.now(),
             card,
@@ -243,6 +215,7 @@ impl Worker {
             catch: None,
             room: Vec::with_capacity(64),
             track: None,
+            writes: false,
             late: [None, None, None],
             orders: orders_in,
             events: events_out,
@@ -252,7 +225,6 @@ impl Worker {
             mix: vec![0.0; size],
             table: Table::new(),
             meters: [Meter::default(); TRACKS],
-            ends: [Ends::default(); FOUR],
             at: 0,
             silent_for: 0,
             steady_for: 0,
@@ -345,6 +317,7 @@ impl Worker {
                 }
                 Order::Silence => self.silence(),
                 Order::Room(room) => {
+                    self.writes = true;
                     if self.track.is_none() {
                         self.track = Some(room);
                     } else if self.room.len() < self.room.capacity() {
@@ -489,12 +462,7 @@ impl Worker {
             self.write_down(&all);
             self.at += 1;
             if self.at % PART == 0 {
-                for (k, meter) in self.meters.iter_mut().enumerate() {
-                    let peak = meter.part();
-                    if let Some(ends) = k.checked_sub(FOUR).and_then(|k| self.ends.get_mut(k)) {
-                        ends.part(peak);
-                    }
-                }
+                self.meters.iter_mut().for_each(Meter::part);
             }
             if self.at == WINDOW {
                 self.at = 0;
@@ -505,7 +473,7 @@ impl Worker {
 
     fn write_down(&mut self, all: &[f32; TRACKS]) {
         let Some(track) = &mut self.track else {
-            self.unwritten += 1;
+            self.unwritten += u64::from(self.writes);
             return;
         };
         track.extend_from_slice(all);
@@ -543,7 +511,6 @@ impl Worker {
             outs: part(0),
             ins: part(FOUR),
             mix: part(2 * FOUR),
-            ends: self.ends.map(|e| e.count),
             missed: self.missed,
             unwritten: self.unwritten,
         };

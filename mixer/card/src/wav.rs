@@ -8,7 +8,8 @@ use std::io::{self, BufWriter, Seek, SeekFrom, Write};
 use std::path::Path;
 
 /// The names of the tracks in a file that [`Tape`] writes, in their order.
-pub const NAMES: &str = "outputs 1 to 4 as the card got them, inputs 1 to 4, and what the mixer would play on outputs 1 to 4";
+pub const NAMES: &str =
+    "outputs 1 to 4 as the card got them, inputs 1 to 4, and what the mixer would play on outputs 1 to 4";
 
 /// The most bytes of sound that such a file can hold.
 const MOST: u64 = 0xffff_0000;
