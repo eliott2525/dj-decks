@@ -628,10 +628,12 @@ mod tests {
         slow(|mut source, memory, given| {
             hears(&mut source, 0, 2 * BLOCK);
             memory.pause(true);
-            thread::sleep(Duration::from_millis(50));
             let before = given.lock().unwrap().len();
-            thread::sleep(Duration::from_millis(200));
-            assert_eq!(given.lock().unwrap().len(), before);
+            thread::sleep(Duration::from_millis(250));
+            // One can be on its way when the pause begins, and a busy computer may need long for it. Without a pause, more
+            // than 20 would come.
+            let more = given.lock().unwrap().len() - before;
+            assert!(more <= 1, "{more}");
             memory.pause(false);
             hears(&mut source, 0, LENGTH);
         });
