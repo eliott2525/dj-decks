@@ -49,10 +49,14 @@ class Report:
     def __init__(self):
         self.faults, self.numbers, self.missing, self.held = {}, [], {}, Counter()
 
-    def fault(self, attack, kind, what, part, way, quiet=False):
-        key = (kind, part, re.sub(r'\d[\d.,]*', '#', re.sub('“[^”]*”|"[^"]*"' if kind != 'covered' else '“[^”]*”', '“…”', what)))
-        one = self.faults.setdefault(key, {'kind': kind, 'part': part, 'what': what, 'way': way, 'attack': attack, 'plan': ATTACK.get(), 'times': 0, 'again': None})
+    def fault(self, attack, kind, what, part, way):
+        # Many controls under one message, and many words that press the same keys, are one fault.
+        same = {'under a message': 'a message', 'typed words': 'a word'}.get(kind)
+        key = (kind, part, same or re.sub(r'\d[\d.,]*', '#', re.sub('“[^”]*”|"[^"]*"' if kind != 'covered' else '“[^”]*”', '“…”', what)))
+        one = self.faults.setdefault(key, {'kind': kind, 'part': part, 'what': what, 'way': way, 'attack': attack, 'plan': ATTACK.get(), 'times': 0, 'again': None, 'also': {}})
         one['times'] += 1
+        if same and what != one['what']:
+            one['also'][what] = True
         return key
 
 
@@ -1437,7 +1441,7 @@ async def keyboard(run):
             touched = [f"{one['args']['press']} on deck {'AB'[one['args']['deck']]}" for one in await w.sent(since, 'mixPress')]
             if touched:
                 typed = await w.js("document.querySelector('[type=search]')?.value")
-                w.fault('nobody asked', f'typing “{words}” in the list of songs sends {", ".join(touched)} while that deck plays, and the search has “{typed}”', 'Decks', f'a deck plays, a song is chosen in the list, type {words}')
+                w.fault('typed words', f'typing “{words}” in the list of songs sends {", ".join(touched)} while that deck plays, and the search has “{typed}”', 'Decks', f'a deck plays, a song is chosen in the list, type {words}')
             else:
                 w.held('words typed in the list that no deck heard')
             await w.press('searchbox', '^search', True)
@@ -1653,6 +1657,10 @@ def show(engine, report, faults):
     for what in sorted(faults.values(), key=lambda what: (what['part'], what['kind'])):
         again = {True: 'again: yes', False: 'again: no', None: 'again: not tried'}[what['again']]
         print(f"[{what['part']}] {what['kind']}: {what['what']}\n    {what['times']}×, {again}. {what['attack']}. {what['way'][:420]}")
+        for more in list(what['also'])[:5]:
+            print('    also:', more)
+        if len(what['also']) > 5:
+            print(f"    and {len(what['also']) - 5} more like it")
     for what, part in report.missing.items():
         print(f'[{part}] not there yet: {what}')
     for words in report.numbers:
