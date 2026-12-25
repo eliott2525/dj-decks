@@ -4,6 +4,7 @@ fault each, and start nothing. The other ones play small sets with the real prog
 
 import json
 import os
+import socket
 import subprocess
 import sys
 import tempfile
@@ -19,6 +20,7 @@ import small
 import verdict
 import watch
 from guard import Guard
+from hands import Hands
 from set import BEFORE, HERE, SETS, Set, reports
 
 # Names, for the evenings that nobody plays.
@@ -530,6 +532,43 @@ class Looks(unittest.TestCase):
         self.assertIsNone(self.looks((14.9, "playing"), (15.1, "coming"), (19.8, "coming")))
         self.assertIn("Nothing comes from player A", self.looks((14.9, "playing"), (15.1, "coming"), (20.0, "coming")))
         self.assertIn("Nothing comes from player A", self.looks((10.1, "coming"), (14.9, "coming"), (15.1, "coming")))
+
+
+class Waits(unittest.TestCase):
+    """The hands share the computer with the programs, so they must not keep it busy while they wait."""
+
+    def test_hands_that_nobody_hears_take_no_time(self):
+        with tempfile.TemporaryDirectory() as folder, socket.socket(socket.AF_UNIX) as mixer:
+            path, begun = os.path.join(folder, "hands"), time.monotonic()
+            log = lambda what, **more: None
+            log.now = lambda: time.monotonic() - begun
+            hands = Hands(path, [], log)
+            hands.start()
+            self.addCleanup(hands.stop)
+
+            def used():
+                before = time.process_time()
+                time.sleep(0.5)
+                return time.process_time() - before
+
+            self.assertLess(used(), 0.1, "before the first mixer")
+            mixer.bind(path)
+            mixer.listen()
+            mixer.settimeout(2)
+            hands.mixer_starts(1)
+            mixer.accept()[0].close()
+            hands.let_go()
+            self.assertLess(used(), 0.1, "while the hands are away")
+            # They may have come back once more before they let go.
+            mixer.setblocking(False)
+            try:
+                while True:
+                    mixer.accept()[0].close()
+            except BlockingIOError:
+                pass
+            mixer.settimeout(2)
+            hands.take()
+            mixer.accept()[0].close()
 
 
 @unittest.skipUnless(os.path.exists(SETS), "needs `set.py --build`")

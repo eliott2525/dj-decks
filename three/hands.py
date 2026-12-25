@@ -195,7 +195,9 @@ class Hands(threading.Thread):
                 answer.append(what())
                 done.set()
             try:
-                if self.socket is None and self.life and not self.away and now >= again:
+                # Nobody looks for a mixer before the first one starts, or while the hands are away on purpose.
+                seeks = self.life and not self.away
+                if self.socket is None and seeks and now >= again:
                     again = now + AGAIN
                     self._connect()
                 if self.socket and self.asked_at is None and now >= asks:
@@ -205,7 +207,7 @@ class Hands(threading.Thread):
                     self._send(f"look {self.number}")
                 if self.out:
                     self._write()
-                ends = [now + 0.1 if self.socket else again]
+                ends = [again if self.socket is None and seeks else now + 0.1]
                 if self.next < len(self.turns):
                     ends.append(self.turns[self.next][0])
                 if self.socket and self.asked_at is None:
