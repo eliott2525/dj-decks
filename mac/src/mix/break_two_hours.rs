@@ -126,7 +126,14 @@ fn evening(seed: u64, transitions: usize, solo: f64, long: f64) -> Told {
     t.run(5.0);
     for number in 0..transitions {
         let (playing, next) = (number % 2, 1 - number % 2);
+        // Meanwhile somebody looks for the next one in the headphones.
+        for _ in 0..1 + dice.next(3) {
+            let wish = t.desk.listen().unwrap();
+            assert_eq!(t.desk.hear(wish, 0.0, Ok(sound("list", 3.0, noise(number as u32)))), Ok(true));
+            t.run(0.2);
+        }
         t.run(solo);
+        t.ask("mixHush", json!({})).unwrap();
         on[next] = (on[playing] + 1 + dice.next(5)) % 6;
         // Two songs that don't go together don't come together.
         let fits = |a: &Record, b: &Record, tempo: f64| {
@@ -190,6 +197,17 @@ fn evening(seed: u64, transitions: usize, solo: f64, long: f64) -> Told {
             }
             t.turn("fader", playing, 1.0 - (part - 0.5).max(0.0) * 2.0);
             t.turn(["mid", "high"][dice.next(2)], dice.next(2), dice.next(100) as f64 / 100.0 - 0.7);
+            // The one that goes out, into the echo or the reverb and through the filter.
+            match dice.next(6) {
+                0 => t.turn(["echo", "reverb"][dice.next(2)], playing, dice.next(2) as f64),
+                1 => t.turn(
+                    ["echoAmount", "reverbAmount", "reverbLength"][dice.next(3)],
+                    0,
+                    dice.next(100) as f64 / 100.0,
+                ),
+                2 => t.turn("filter", playing, dice.next(100) as f64 / 100.0),
+                _ => {}
+            }
             let deck = dice.next(2);
             let (press, value) = match dice.next(14) {
                 0 => ("loop", json!([1.0, 4.0, 8.0][dice.next(3)])),
@@ -210,7 +228,7 @@ fn evening(seed: u64, transitions: usize, solo: f64, long: f64) -> Told {
         for deck in 0..2 {
             t.press(deck, "loopExit", Value::Null);
             t.press(deck, "keyLock", json!(true));
-            for control in ["low", "mid", "high"] {
+            for control in ["low", "mid", "high", "filter", "echo", "reverb"] {
                 t.turn(control, deck, 0.0);
             }
         }

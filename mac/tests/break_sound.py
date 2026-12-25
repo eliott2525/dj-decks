@@ -190,6 +190,8 @@ def cables(p, ids, dice):
     looks = heard = 0
     for step in range(70):
         what = dice.randrange(8)
+        if dice.random() < .3:
+            p.tries('mixHear', id=ids['long'])
         if what < 2:
             p.ask('mixTest', device=dice.choice(['ears', 'speakers', 'interface']), plugged=dice.random() < .6)
         elif what == 2:
@@ -222,12 +224,49 @@ def cables(p, ids, dice):
     print(f'cables: {looks} looks at 1 and 2 and never a number, {heard} of them with the headphones mix on 3 and 4')
 
 
+def down_the_list(p, ids, loud, dice):
+    """Deck A plays into the room, and somebody holds the arrow key: 30 songs of the list in a second."""
+    quiet(p)
+    p.ask('mixOutput', id='interface')
+    p.ask('mixListen', to='separate')
+    p.ask('mixTurn', control='phones', value=1)
+    p.ask('mixLoad', deck=0, id=ids['one'])
+    p.ask('mixPress', deck=0, press='play')
+    late = p.ask('mixState')['late']
+    names, waits, sizes = list(loud), [], []
+    for turn in range(6):
+        asked = []
+        for _ in range(20):
+            name = dice.choice(names)
+            asked.append((time.monotonic(), p.send('mixHear', id=ids[name], start=dice.choice([None, 0, 20.5]))))
+            time.sleep(.03)
+        sent, number = asked[-1]
+        there, answer = p.reply(number)
+        assert answer.get('result') is True, answer
+        waits.append((there - sent) * 1000)
+        for _, number in asked:
+            p.reply(number)
+        levels = p.heard()
+        assert which(levels[0], loud) == 'one', f'turn {turn}: the room has {levels}'
+        assert which(levels[2], loud) == name, f'turn {turn}: the headphones have {levels}, and not {name}'
+        assert p.ask('mixState')['hear']['id'] == ids[name]
+        sizes.append(round(p.memory()))
+        if turn % 2:
+            p.ask('mixHush')
+            levels = p.heard()
+            assert which(levels[0], loud) == 'one' and levels[2] == 0, f'turn {turn}, after the end: {levels}'
+    print(f'down the list: 120 songs, the last one opened after {statistics.median(waits):.0f} ms, {max(waits):.0f} at most.',
+          f'{p.ask("mixState")["late"] - late} late blocks. Memory {sizes} MB')
+    p.ask('mixHush')
+
+
 def hurry(p, ids, dice):
     """As fast as the pipe takes it, also things that no window sends."""
     odd = [None, 'x', -1, 7, 1e300, [], {}, True, .5]
     songs = list(ids.values()) + ['', 'nothing', '0' * 64]
+    controls = ['low', 'mid', 'high', 'gain', 'cue', 'blend', 'filter', 'echo', 'reverb', 'x']
     first = p.number + 1
-    for _ in range(2000):
+    for place in range(2000):
         deck = dice.choice([0, 0, 0, 1, 1, 1, dice.choice(odd)])
         what = dice.randrange(12)
         if what < 5:
@@ -236,8 +275,9 @@ def hurry(p, ids, dice):
             value = dice.choice([dice.random(), 4, -1, dice.choice(odd)])
             p.send('mixPress', deck=deck, press=press, value=value, age=dice.choice([0, 5, 1e9, -3, 'x']))
         elif what < 8:
-            p.send('mixTurn', control=dice.choice(['low', 'mid', 'high', 'gain', 'cue', 'blend', 'x']), deck=deck,
-                   value=dice.choice([dice.random(), dice.choice(odd)]))
+            p.send('mixTurn', control=dice.choice(controls), deck=deck, value=dice.choice([dice.random(), dice.choice(odd)]))
+        elif what == 8 and place % 2:
+            p.send(dice.choice(['mixHear', 'mixHear', 'mixHush']), id=dice.choice(songs), start=dice.choice(odd))
         elif what == 8:
             p.send('mixLoad', deck=deck, id=dice.choice(songs))
         elif what == 9:
@@ -354,6 +394,7 @@ def main():
             load_then_play(p, ids, loud)
             files_that_change(p, source, ids, loud)
             cables(p, ids, dice)
+            down_the_list(p, ids, loud, dice)
             hurry(p, ids, dice)
             busy_machine(p, source, ids, dice)
             memory(p, ids)

@@ -58,7 +58,7 @@ fn hammer(seed: u64, steps: usize, broken: bool) -> (Vec<String>, [u64; 3]) {
     for step in 0..steps {
         let value = dice.next(1000) as f64 / 1000.0;
         let deck = dice.next(2);
-        let what = dice.next(112);
+        let what = dice.next(if broken { 124 } else { 112 });
         let before = rack.running();
         let done = match what {
             0..=19 => ask(&mut desk, "mixPress", json!({"deck": deck, "press": "play"})),
@@ -82,6 +82,11 @@ fn hammer(seed: u64, steps: usize, broken: bool) -> (Vec<String>, [u64; 3]) {
             }
             106..=110 => {
                 let song = sound("s", 1.0, noise(step as u32));
+                // Only this output and this choice let one in. Often enough, or nobody ever listens.
+                if dice.next(3) > 0 {
+                    let _ = ask(&mut desk, "mixOutput", json!({"id": "four"}));
+                    let _ = ask(&mut desk, "mixListen", json!({"to": "separate"}));
+                }
                 let done = desk.listen().and_then(|wish| desk.hear(wish, value / 2.0, Ok(song)));
                 listened += u64::from(done == Ok(true));
                 done.map(Value::Bool)
@@ -124,7 +129,7 @@ fn hammer(seed: u64, steps: usize, broken: bool) -> (Vec<String>, [u64; 3]) {
             }
             91..=92 => ask(&mut desk, ["mixRest", "mixClose"][dice.next(2)], json!({})),
             93..=97 => ask(&mut desk, "mixOpen", json!({})),
-            _ if broken => {
+            112.. => {
                 desk.shared.set_listen(Listen::Phones);
                 Ok(Value::Null)
             }
