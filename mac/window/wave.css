@@ -2,7 +2,7 @@
 .whole > * { position: absolute; inset: 0 auto 0 0; pointer-events: none }
 .whole > canvas { width: 100%; height: 100% }
 /* What isn't decoded yet: only a line of dots, until its bars are there. */
-.whole > b { width: 100%; visibility: hidden; background: linear-gradient(90deg, var(--faint) 2px, #0000 2px) 0 50% / 3.5px 2px repeat-x #fff }
+.whole > b { width: 100%; visibility: hidden; background: linear-gradient(90deg, #a1a1a8 2px, #0000 2px) 0 50% / 3.5px 2px repeat-x #fff }
 .whole > i { width: 100%; background: var(--veil); will-change: transform }
 .whole > s { background: var(--seen); border-radius: 4px; will-change: transform }
 .whole > u { width: 2px; background: var(--head); border-radius: 1px; will-change: transform }
@@ -10,6 +10,8 @@
 
 .big { position: relative; background: var(--bg); cursor: grab; touch-action: none; min-width: 0; overflow: hidden; contain: strict }
 .big.held { cursor: grabbing }
+/* Without a song there is nothing to look at. */
+.big.none { background: var(--side) } .big.none, .whole.none { cursor: default }
 .big > * { position: absolute; left: 0; top: 0; bottom: 0; pointer-events: none }
 .big > .sheet { transform-origin: 0 0; will-change: transform }
 .big > .sheet canvas { position: absolute; top: 0; height: 100%; display: block }
@@ -17,8 +19,8 @@
 .big > em { width: 2px; background: #fff; z-index: 2; will-change: transform }
 .big > em i { position: absolute; left: 0; top: 0; height: 16px; padding: 0 6px; background: #fff; color: var(--ink); font: 600 10.5px/16px -apple-system, BlinkMacSystemFont, "SF Pro Text", "Helvetica Neue", Arial, sans-serif; border-radius: 0 0 6px 0 }
 .big.b > em i { top: auto; bottom: 0; border-radius: 0 6px 0 0 }
-.big > p { left: 16px; top: 0; bottom: 0; margin: auto; height: 18px; color: var(--mid); z-index: 2 }
+.big > p { left: 50%; top: 50%; bottom: auto; transform: translate(-50%, -50%); padding: 3px 10px; white-space: nowrap; color: #b9b9bf; background: var(--bg); z-index: 3 }
 
 .zoom { display: flex; gap: 4px; z-index: 4; place-self: end; margin: 0 10px 10px 0 }
-.zoom button { background: #3a3a3ee0; color: #fff; height: 26px; padding: 0 10px }
-.zoom button:hover { background: #55555a } .zoom button:disabled { opacity: 1; color: #ffffff66; background: #3a3a3ee0 }
+.zoom button { background: #3a3a3e; color: #fff; height: 26px; padding: 0 10px }
+.zoom button:hover { background: #55555a } .zoom button:disabled { opacity: 1; color: #ffffff80; background: #3a3a3e }

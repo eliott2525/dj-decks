@@ -12,6 +12,10 @@ const waves = (() => {
   const CLOSE = 9
   // And a mark on the first beat of a bar has this much room, at least.
   const APART = 30
+  // When a pixel stands for more columns than this, a third of a second, there is a kick in each one, and the loudest
+  // column looks the same all through the song. From there on, the usual loudness counts more and more. It is lower, so
+  // it is drawn taller.
+  const MANY = 50
   const levels = new WeakMap()
 
   // How loud the song gets, but for its few loudest moments. One click doesn't make all the rest small.
@@ -87,47 +91,53 @@ const waves = (() => {
     }
   }
 
-  // One closed shape for each of the three.
+  // One closed shape for each of the three. The browser fills shapes with its own code. The same thing pixel by pixel in
+  // the page took twice as long in Chromium, and four times as long in WebKit.
   function sound(ctx, w, h, from, pace, way, wave, inks) {
-    const { data } = wave, per = wave.rate / pace, count = data.length / 4, points = w + 2, loud = level(wave)
+    const { data } = wave, per = wave.rate / pace, columns = data.length / 4, loud = level(wave)
+    // A corner for each pixel shows the loudest of its columns. When a column is wider than a pixel, it has one corner,
+    // in its middle.
+    const wide = Math.max(1, 1 / per), begin = per > 1 ? from - 1 : Math.floor((from - 1) * per - .5)
+    const left = per > 1 ? -.5 : (begin + .5) / per - from, points = Math.ceil((w - left) / wide) + 2
     if (edge.length < 3 * points) edge = new Float32Array(3 * points)
-    let some = false
+    const usual = Math.min(.8, Math.max(0, Math.log2(per / MANY) / 2)), grow = 1 + .75 * usual, tops = grow * (1 - usual)
+    let some = 0
     for (let k = 0; k < points; k++) {
-      const n = from + k - 1
+      const n = begin + k, to = 4 * Math.min(columns, per > 1 ? Math.ceil((n + 1) * per) : n + 1)
+      const start = 4 * Math.max(0, per > 1 ? Math.floor(n * per) : n)
       let low = 0, mid = 0, high = 0
-      if (per > 1) {
-        // A pixel shows the loudest of its columns.
-        const to = 4 * Math.min(count, Math.ceil((n + 1) * per))
-        for (let i = 4 * Math.max(0, Math.floor(n * per)); i < to; i += 4) {
-          if (data[i + 1] > low) low = data[i + 1]
-          if (data[i + 2] > mid) mid = data[i + 2]
-          if (data[i + 3] > high) high = data[i + 3]
+      for (let i = start; i < to; i += 4) {
+        if (data[i + 1] > low) low = data[i + 1]
+        if (data[i + 2] > mid) mid = data[i + 2]
+        if (data[i + 3] > high) high = data[i + 3]
+      }
+      if (usual && to > start) {
+        let lows = 0, mids = 0, highs = 0
+        for (let i = start; i < to; i += 4) {
+          lows += data[i + 1]
+          mids += data[i + 2]
+          highs += data[i + 3]
         }
-      } else {
-        // Between the middles of two columns goes a straight line.
-        const at = (n + .5) * per - .5, i = Math.floor(at), part = at - i
-        if (i >= -1 && i < count) {
-          const a = 4 * i, b = a + 4
-          low = (data[a + 1] ?? 0) * (1 - part) + (data[b + 1] ?? 0) * part
-          mid = (data[a + 2] ?? 0) * (1 - part) + (data[b + 2] ?? 0) * part
-          high = (data[a + 3] ?? 0) * (1 - part) + (data[b + 3] ?? 0) * part
-        }
+        const part = 4 * usual * grow / (to - start)
+        low = low * tops + lows * part
+        mid = mid * tops + mids * part
+        high = high * tops + highs * part
       }
       edge[k] = low
       edge[points + k] = mid
       edge[2 * points + k] = high
-      some ||= low || mid || high
+      some += low + mid + high
     }
     if (!some) return
     const base = way ? (way > 0 ? h : 0) : h / 2, room = way ? h - 2 : h / 2 - 1
     ;[inks.low, inks.mid, inks.high].forEach((ink, band) => {
-      const tall = room * TALL[band] / loud, up = way < 0 ? 1 : -1
+      const tall = room * TALL[band] / loud, up = way < 0 ? 1 : -1, first = band * points
       ctx.fillStyle = ink
       ctx.beginPath()
-      ctx.moveTo(-.5, base)
-      for (let k = 0; k < points; k++) ctx.lineTo(k - .5, base + up * Math.min(room, edge[band * points + k] * tall))
-      if (way) ctx.lineTo(points - 1.5, base)
-      else for (let k = points - 1; k >= 0; k--) ctx.lineTo(k - .5, base + Math.min(room, edge[band * points + k] * tall))
+      ctx.moveTo(left, base)
+      for (let k = 0; k < points; k++) ctx.lineTo(left + k * wide, base + up * Math.min(room, edge[first + k] * tall))
+      if (way) ctx.lineTo(left + (points - 1) * wide, base)
+      else for (let k = points - 1; k >= 0; k--) ctx.lineTo(left + k * wide, base + Math.min(room, edge[first + k] * tall))
       ctx.fill()
     })
   }

@@ -14,8 +14,9 @@ app.part('scroll', () => {
   // Up to so many seconds, equal tempos have equal distances. From twice as many on, a whole song never gets smaller
   // than the window, and the playhead begins to move instead of the song.
   const EVEN = 30
-  // The width of a piece in pixels of the screen, and how long all drawing for one picture may take, in milliseconds.
-  const PIECE = 512, BUDGET = 3
+  // The width of a piece in pixels of the screen, and how much may be drawn for one picture, on both decks together: so
+  // many milliseconds, and so many pieces. The browser does a part of the work after us, where no clock of ours sees it.
+  const PIECE = 512, BUDGET = 3, MOST = 2
   // Up to so many seconds, a difference is a late message. More is a jump.
   const SMALL = .12
   // So long, in seconds, the picture takes to go to its place: with the music, and after a hand or a stop.
@@ -25,7 +26,7 @@ app.part('scroll', () => {
   let zoom = NEAR, goal = NEAR, all = false
   // {deck, place, kind, pointer, ...}: what the hand holds, or null.
   let hand = null
-  let inks = null, spent = 0
+  let inks = null, spent = 0, made = 0
 
   // The one in each view that counts.
   const shownDecks = () => app.view === 'one' ? [0] : [0, 1]
@@ -135,7 +136,7 @@ app.part('scroll', () => {
           pieces.set(n, before)
         }
         if (before?.look === want) continue
-        if (spent >= BUDGET || (ahead && spent)) {
+        if (spent >= BUDGET || made >= MOST || (ahead && made)) {
           if (!ahead && !before) row.whole = false
           continue
         }
@@ -143,7 +144,8 @@ app.part('scroll', () => {
         paint(piece.ctx, n * PIECE - 1)
         piece.look = want
         piece.canvas.hidden = false
-        spent += Math.max(.1, now() - began)
+        spent += now() - began
+        made++
       }
       sheet.hidden = false
     }
@@ -167,7 +169,7 @@ app.part('scroll', () => {
     const [cue, head, words] = big.children
     // The row in front, and the one from before a zoom.
     let row = null, old = null
-    for (const [key, value] of Object.entries({ role: 'slider', tabindex: 0, 'aria-label': `Place in the song, deck ${name}`, 'aria-valuemin': 0 })) whole.setAttribute(key, value)
+    for (const [key, value] of Object.entries({ role: 'slider', tabindex: -1, 'aria-disabled': true, 'aria-label': `Place in the song, deck ${name}`, 'aria-valuemin': 0 })) whole.setAttribute(key, value)
     big.setAttribute('role', 'img')
     big.setAttribute('aria-label', `Waveform, deck ${name}`)
 
@@ -253,9 +255,15 @@ app.part('scroll', () => {
     function paint(dt) {
       const on = app.decks[deck]
       if ((on?.id ?? '') !== song) another(on)
-      head.hidden = spot.hidden = !on
+      spot.hidden = !on
+      if (big.classList.contains('none') !== !on) {
+        for (const element of [big, whole]) element.classList.toggle('none', !on)
+        whole.tabIndex = on ? 0 : -1
+        whole.setAttribute('aria-disabled', !on)
+        for (const name of ['now', 'text']) whole.removeAttribute('aria-value' + name)
+      }
       if (!on) {
-        cue.hidden = words.hidden = part.hidden = true
+        head.hidden = cue.hidden = words.hidden = part.hidden = true
         put(unread, 'visibility', 'hidden')
         at(gone, -1e4)
         if (drawn !== 'none') {
@@ -294,8 +302,10 @@ app.part('scroll', () => {
         cue.hidden = !(flag > -40 && flag < w + 40)
         if (!cue.hidden) at(cue, flag - 1, moving)
         const say = wave?.error ? app.songs.get(on.id)?.waiting === 'analysis'
-          ? 'Decks still listens to this song. Its waveform comes by itself.' : 'This song has no waveform.' : ''
+          ? 'Preparing. You can play it already.' : 'This song has no waveform.' : ''
         words.hidden = !say
+        // Without a waveform and without beats, nothing passes the playhead.
+        head.hidden = !!say && !on.grid
         if (words.textContent !== say) {
           words.textContent = say
           big.setAttribute('aria-label', `Waveform, deck ${name}. ${say}`.trim())
@@ -576,9 +586,9 @@ app.part('scroll', () => {
     if (!inks) {
       const style = getComputedStyle(document.documentElement), read = name => style.getPropertyValue('--' + name).trim()
       inks = { bg: read('bg'), low: read('low'), mid: read('mid'), high: read('high'), head: read('head'),
-        loop: '#3d7bff55', beat: '#ffffff38', bar: '#ffffff80', mark: '#ffffffc0' }
+        loop: '#3d7bff66', beat: '#ffffff38', bar: '#ffffff80', mark: '#ffffffc0' }
     }
-    spent = 0
+    spent = made = 0
     zooming(dt)
     // One after the other goes first, so both get their pieces.
     turn = 1 - turn
