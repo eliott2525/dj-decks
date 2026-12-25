@@ -81,6 +81,8 @@ struct Landed {
     /// When more of it was read the last time, and when the shelf said that this is all.
     grew: Nanos,
     ended: Option<Nanos>,
+    /// The screen said that its file is damaged.
+    told: bool,
 }
 
 impl Landed {
@@ -365,6 +367,12 @@ impl Show {
             if gone || landed.on.id.is_none() && landed.whole.is_some() {
                 landed.source_went(now);
             }
+            // It ended too early, and no news came that its stick is gone: the file is to blame.
+            let early = landed.whole == Some(false) && !landed.lost && landed.on.ends().is_some();
+            if early && !landed.told && landed.ended.is_some_and(|ended| now.saturating_sub(ended) >= BROKE_OFF) {
+                landed.told = true;
+                self.says.only_a_part();
+            }
             // A stick that hangs says nothing at all.
             let hangs = landed.whole.is_none() && now.saturating_sub(landed.grew) > HANGS;
             self.deck.lost(landed.load, (landed.lost || hangs) && landed.whole != Some(true));
@@ -458,6 +466,7 @@ fn land(deck: &DeckHandle, ticket: Ticket, id: SongId, opened: Opened, now: Nano
         lost: false,
         grew: now,
         ended: None,
+        told: false,
     }
 }
 

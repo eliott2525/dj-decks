@@ -128,7 +128,7 @@ fn a_file_that_cant_be_opened_leaves_the_old_track_and_says_so_for_four_seconds(
     robot.load_chosen();
     robot.say("wait 500");
     // The real words of the reader come through as a short reason.
-    let unknown = "not a kind of music file it knows";
+    let unknown = "unknown kind of file";
     for (steps, name, why) in [(1, "b broken", unknown), (1, "c empty", unknown), (1, "d noise", unknown)] {
         robot.lists();
         robot.all(&[&format!("turn {steps}"), "wait 100"]);
@@ -210,7 +210,10 @@ fn a_file_that_is_cut_plays_as_far_as_it_goes() {
     robot.load_chosen();
     let seen = robot.state();
     assert!((seen.number("/deck/read") - 10.0).abs() < 0.2, "{}", seen.at("/deck"));
-    robot.all(&["tap play", "wait 9500"]);
+    // The waveform is dark from there on (W18), and after a moment the screen says why.
+    robot.all(&["tap play", "wait 4000"]);
+    assert!(robot.state().says("Only a part of this file can be read"), "{:?}", robot.state().texts());
+    robot.wait(5500);
     let deck = robot.deck();
     assert!(deck.plays() && (deck.place() - 9.5).abs() < 0.1, "{}", deck.at("/deck"));
     robot.wait(1500);

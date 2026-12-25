@@ -15,6 +15,9 @@ pub const BROKE_OFF: Nanos = 3 * SECOND;
 /// While the button board is gone.
 const NO_BUTTONS: &str = "The buttons don’t answer";
 
+/// The dark part of the waveform says how much of it is there (rule W18).
+const ONLY_A_PART: &str = "Only a part of this file can be read";
+
 /// What it is about.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum About {
@@ -24,6 +27,8 @@ enum About {
     Buttons,
     /// The stick, the folder or the other player.
     Source,
+    /// The track on the deck.
+    Track,
 }
 
 /// How long words were on the screen.
@@ -127,6 +132,11 @@ impl Says {
         }
     }
 
+    /// The file of the track on the deck is damaged: the reader came to an end before it should.
+    pub fn only_a_part(&mut self) {
+        self.say(About::Track, ONLY_A_PART, Some(READ));
+    }
+
     /// This song was chosen at `chosen`, and can't be played. `why` comes from whoever tried.
     pub fn refuse(&mut self, song: Song, why: &str, chosen: Nanos, source: &Source, now: Nanos) {
         let went = self.went.as_ref().filter(|went| source.is_away() || went.at >= chosen);
@@ -216,7 +226,7 @@ fn reason(why: &str, source: &Source) -> Arc<str> {
     let because = if let Some(kind) = why.strip_prefix("unsupported audio format: ") {
         format!("it is {}", kind.replace('\'', "’"))
     } else if has("not a supported audio file") {
-        "not a kind of music file it knows".into()
+        "unknown kind of file".into()
     } else if has("contains no audio") {
         "there is no sound in it".into()
     } else if has("isn't complete") {
@@ -236,6 +246,78 @@ fn reason(why: &str, source: &Source) -> Arc<str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::HashMap;
+
+    /// Whatever happens in whatever order: each message could be read for long enough before it went, and at last nothing is
+    /// left.
+    #[test]
+    fn no_message_goes_before_it_could_be_read() {
+        for seed in 1..=400_u64 {
+            let mut dice = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15);
+            let mut roll = move |sides: u64| {
+                dice ^= dice << 13;
+                dice ^= dice >> 7;
+                dice ^= dice << 17;
+                dice % sides
+            };
+            let kind = SourceKind::Player(1);
+            let (mut says, mut now) = (Says::default(), SECOND);
+            let mut eyes = Eyes { source_elsewhere: false, asked: false };
+            // How long each could be read since it was said, and how long it must be.
+            let mut read: HashMap<Arc<str>, (Nanos, Nanos)> = HashMap::new();
+            let frame = SECOND / 60;
+            for i in 0..7200 {
+                now += frame;
+                // Two minutes, and nothing new happens in the second one.
+                if i < 3600 && roll(40) == 0 {
+                    let mut must = |words: &str, long| {
+                        read.entry(words.into()).or_insert((0, long)).1 = long;
+                    };
+                    match roll(9) {
+                        n @ 0..3 => {
+                            says.fault(["A", "B", "C"][n as usize]);
+                            must(["A", "B", "C"][n as usize], READ);
+                        }
+                        3 => {
+                            says.buttons(false);
+                            must(NO_BUTTONS, AT_LEAST);
+                        }
+                        4 => says.buttons(true),
+                        5 => {
+                            says.source(&Source::Silent { name: "S".into(), kind }, now);
+                            must("Player 1 doesn’t answer", AT_LEAST);
+                        }
+                        6 => says.source(&Source::Ready { name: "S".into(), kind }, now),
+                        7 => eyes = Eyes { source_elsewhere: roll(3) == 0, asked: roll(5) == 0 },
+                        _ => says.refuse(Song::default(), "", now, &Source::Ready { name: "S".into(), kind }, now),
+                    }
+                }
+                if i == 3600 {
+                    says.buttons(true);
+                    eyes = Eyes { source_elsewhere: false, asked: false };
+                }
+                says.picture(now, eyes);
+                let left: Vec<_> = says.notes.iter().map(|note| note.words.clone()).collect();
+                read.retain(|words, (long, must)| {
+                    let there = left.contains(words);
+                    assert!(there || *long + 2 * frame >= *must, "{seed}, {i}: '{words}' for {long} of {must}");
+                    there
+                });
+                if eyes.asked {
+                    continue;
+                }
+                if eyes.source_elsewhere
+                    && let Some((long, _)) = read.get_mut("Player 1 doesn’t answer")
+                {
+                    *long += frame;
+                }
+                if let Some((long, _)) = says.now().and_then(|words| read.get_mut(words)) {
+                    *long += frame;
+                }
+            }
+            assert!(says.refused.is_none() && says.notes.is_empty(), "{seed}: something stays for ever");
+        }
+    }
 
     #[test]
     fn a_reason_is_short_and_blames_the_right_one() {

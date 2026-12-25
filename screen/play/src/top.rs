@@ -90,7 +90,8 @@ impl Play {
         if let Some((_, says, colour)) = instead {
             x += paint.words(line(x), Align::Left, style.colour(colour), says).w + 32.0;
         }
-        if let Some(fault) = &scene.fault {
+        // A song that can't be played takes the whole line. The rest waits for it.
+        if let Some(fault) = scene.fault.as_ref().filter(|_| other.is_some() || refused.is_none()) {
             let room = area(x, 54.5, 1006.0 - x, 25.0);
             paint.words(room, Align::Left, style.colour(theme::MASTER), fault);
         }

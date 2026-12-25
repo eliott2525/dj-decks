@@ -496,6 +496,37 @@ fn a_stick_that_goes_while_a_song_is_loaded_is_the_reason_and_not_the_file() {
 }
 
 #[test]
+fn a_file_that_ends_too_early_is_said_once_and_never_when_the_stick_was_pulled_out() {
+    let words = "Only a part of this file can be read";
+    // 40 seconds of the 60 that it says it has.
+    let part = |pull: bool| {
+        let mut test = Test::new();
+        test.wait(100);
+        let ticket = test.choose();
+        let (writer, track) = partly(40);
+        test.feed.step(ticket, open("Cut", track, Some(beats(40))));
+        test.wait(100);
+        drop(writer);
+        test.feed.step(ticket, Step::End { whole: false });
+        test.wait(2500);
+        assert!(!test.says(words), "nobody knows yet whether the stick is gone");
+        if pull {
+            test.feed.source(gone("A"));
+        }
+        test.wait(700);
+        test
+    };
+    let mut test = part(false);
+    assert!((38..=40).contains(&test.read(words)));
+    test.wait(9000);
+    assert!(!test.says(words));
+    let mut test = part(true);
+    assert!(!test.says(words) && test.says("The stick was pulled out"));
+    test.wait(9000);
+    assert!(!test.says(words));
+}
+
+#[test]
 fn a_source_that_goes_is_said_over_a_track_too() {
     let mut test = playing();
     test.feed.source(gone("A"));
