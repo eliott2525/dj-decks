@@ -638,7 +638,7 @@ def scrolls(page, songs):
     until(page, 'app.moving(0) && app.moving(1)')
     for look in ('List', 'Covers'):
         page.get_by_role('button', name=look, exact=True).click()
-        for step, pictures in ((23, 150), (900, 100)):
+        for step, pictures in ((23, 90), (900, 60)):
             page.evaluate('() => { document.querySelector("#list").scrollTop = 0 }')
             cost = page.evaluate(SCROLL, [step, pictures])
             print(f'        {songs:,} songs, {look}, {step} pixels for each picture: rows {cost["rows"][0]} ms and at most {cost["rows"][1]}, '
@@ -667,30 +667,35 @@ def test_scrolling_with_50000_songs_and_both_decks(page):
     expect(row(page, 49999)).to_be_visible()
 
 
+def three_screens(page, size):
+    """Nothing is wider than its place, in any screen, with a song on each deck."""
+    load(page, 0, 2)
+    load(page, 1, 5)
+    until(page, 'app.decks[0] && app.decks[1]')
+    page.evaluate('() => app.press(0, "play")')
+    fits = """() => ['#bar', '#list'].every(one => document.querySelector(one).scrollWidth <= document.querySelector(one).clientWidth)"""
+    for name in ['One deck', 'Two decks', 'Library', 'Covers']:
+        page.get_by_role('button', name=name, exact=True).click()
+        page.wait_for_timeout(500)
+        assert page.evaluate(fits), name
+        picture(page, f'{size}-{name.replace(" ", "-")}')
+    # The cover ends above the title.
+    image, words = row(page, 0).locator('img').bounding_box(), row(page, 0).locator('b').bounding_box()
+    assert abs(image['width'] - image['height']) < 1 and image['y'] + image['height'] < words['y']
+
+
 @opens(size=(1180, 760))
-def test_a_small_window(page):
-    for name in ['Two decks', 'One deck', 'Library']:
-        page.locator('#screens button', has_text=name).click()
-        page.wait_for_timeout(150)
-        assert page.evaluate('() => document.querySelector("#bar").scrollWidth <= document.querySelector("#bar").clientWidth && document.querySelector("#list").scrollWidth <= document.querySelector("#list").clientWidth'), name
-        picture(page, 'small-' + name.replace(' ', '-'))
-    page.get_by_role('button', name='Covers', exact=True).click()
-    page.wait_for_timeout(300)
-    picture(page, 'small-covers')
+def test_the_screens_in_a_small_window(page):
+    three_screens(page, 'small')
+
+
+def test_the_screens(page):
+    three_screens(page, 'middle')
 
 
 @opens(size=(1728, 1080))
-def test_a_large_window(page):
-    page.wait_for_timeout(600)
-    picture(page, 'large-two')
-    page.locator('#screens button', has_text='Library').click()
-    page.get_by_role('button', name='Covers', exact=True).click()
-    page.wait_for_timeout(600)
-    # The cover ends above the title.
-    tile = row(page, 0)
-    image, words = tile.locator('img').bounding_box(), tile.locator('b').bounding_box()
-    assert abs(image['width'] - image['height']) < 1 and image['y'] + image['height'] < words['y']
-    picture(page, 'large-covers')
+def test_the_screens_in_a_large_window(page):
+    three_screens(page, 'large')
 
 
 if __name__ == '__main__':

@@ -109,6 +109,7 @@ app.part('list', () => {
     ids = found.ids
     items = found.items
     names = tellApart()
+    long = length()
     shown = want
     measure()
 
@@ -151,7 +152,7 @@ app.part('list', () => {
     text(title, open?.name ?? 'All music')
     title.title = open?.name ?? ''
     let count = amount(ids.length)
-    if (open && ids.length && !shown?.words) count += ' · ' + length(ids)
+    if (open && ids.length && !shown?.words) count += ' · ' + long
     if (many) count += ` · ${chosen.size.toLocaleString()} selected`
     text($('count'), count)
     const { by, down } = sorted(), name = SORTS[by] ?? 'Playlist order'
@@ -164,8 +165,10 @@ app.part('list', () => {
         : own() ? 'Drag songs here, or press + beside a song.' : 'There are no songs here.')
   }
 
-  function length(all) {
-    const minutes = Math.round(all.reduce((sum, id) => sum + (app.songs.get(id)?.seconds ?? 0), 0) / 60)
+  // How long all of them play.
+  let long = ''
+  function length() {
+    const minutes = Math.round(ids.reduce((sum, id) => sum + (app.songs.get(id)?.seconds ?? 0), 0) / 60)
     return minutes < 60 ? `${minutes} min` : `${Math.floor(minutes / 60).toLocaleString()} h ${minutes % 60} min`
   }
 
@@ -892,7 +895,11 @@ app.part('list', () => {
     draw(before !== wide)
   }).observe(list)
 
-  app.on('songs', () => { app.failed ? label() : find() })
+  app.on('songs', () => {
+    if (app.failed) return label()
+    app.pictures.again()
+    find()
+  })
   app.on('playlists', () => {
     // Nothing in All music depends on a playlist.
     if (app.open !== 'all' || !shown || shown.open !== 'all') find()
