@@ -11,8 +11,10 @@ HELD = """pretend => {
 }"""
 
 
-def line(page):
-    return page.locator('#progress span')
+def line(page, words, how=''):
+    """The one line of the sidebar: what Decks does, and how far it is."""
+    expect(page.locator('#progress span')).to_have_text(words)
+    expect(page.locator('#progress small')).to_have_text(how)
 
 
 def add(page):
@@ -22,6 +24,29 @@ def add(page):
 def folders(page):
     page.locator('#folders').click()
     return page.get_by_role('dialog', name='Folders')
+
+
+def to_check(page, n):
+    expect(page.locator('#folders')).to_have_attribute('aria-label', f'Folders, {n} to check')
+    expect(page.locator('#folders i')).to_be_visible()
+
+
+def doubt(page, song, *issues):
+    page.evaluate("([id, issues]) => { Object.assign(pretend.tracks[id], { issues, review: 'Check' }); return app.refresh() }", [song, issues])
+
+
+def question(page, song):
+    """The question about this song, at a button as the list has it in its row."""
+    page.evaluate("""id => {
+      const at = document.createElement('button')
+      at.id = 'at'
+      at.textContent = app.doubt(id)
+      at.style.cssText = 'position:absolute;left:300px;top:600px;z-index:1'
+      document.body.append(at)
+      at.onclick = () => app.question(id, at)
+    }""", song)
+    page.locator('#at').click()
+    return page.locator('#question')
 
 
 def said(page):
@@ -42,10 +67,10 @@ def test_a_folder_is_added(page):
 @opens(songs=0, before=HELD)
 def test_the_first_start_has_one_sentence_and_one_button(page):
     first = page.locator('#first')
-    expect(first).to_contain_text('No music yet')
+    expect(first).to_contain_text('Add your music')
     expect(first.get_by_role('button')).to_have_count(1)
     picture(page, 'first')
-    first.get_by_role('button', name='Choose music').click()
+    first.get_by_role('button', name='Choose a folder…').click()
     until(page, 'looks.length === 1')
     page.evaluate("step('Scanning', 0, 0)")
     expect(first).to_contain_text('Looking through your music')
@@ -60,7 +85,7 @@ def test_the_first_start_has_one_sentence_and_one_button(page):
     }""")
     expect(first).to_be_hidden()
     expect(page.locator('#music')).to_contain_text('New one')
-    expect(line(page)).to_have_text('Preparing 0 of 1')
+    line(page, 'Preparing', '0 of 1')
     page.evaluate('finish({ new: 1 })')
     expect(said(page)).to_have_text('1 song added.')
 
@@ -71,13 +96,15 @@ def test_a_folder_without_songs_says_so(page):
     until(page, 'looks.length === 1')
     page.evaluate("""finish({ places: ['/m'], troubles: [
       { kind: 'file', place: '/m/a.ogg', why: "This is a kind of music file that we don't read: OGG." },
-      { kind: 'file', place: '/m/b.mp3', why: 'This file is damaged.' }] })""")
+      { kind: 'file', place: '/m/c.mp3', why: "This isn't music, or it is a kind of music file that we don't read." },
+      { kind: 'file', place: '/m/iCloud samples/Blink/b.mp3', why: 'This file is damaged.' }] })""")
     expect(page.locator('#first')).to_contain_text('Decks can’t use the files that it found.')
-    expect(said(page)).to_have_text('2 files can’t be used. “Folders” says why.')
+    expect(said(page)).to_have_text('3 files can’t be used. “Folders” says why.')
     page.locator('#first').get_by_role('button', name='Show why').click()
     dialog = page.get_by_role('dialog', name='Folders')
-    dialog.get_by_text('1 file · Damaged').click()
-    expect(dialog).to_contain_text('/m/b.mp3')
+    expect(dialog).to_contain_text('1 file · Damaged, or without music in it')
+    dialog.get_by_text('1 file · Damaged', exact=True).click()
+    expect(dialog).to_contain_text('/m/iCloud samples/Blink/b.mp3')
     expect(dialog).to_contain_text('It plays MP3, AAC, ALAC, FLAC, WAV and AIFF.')
 
 
@@ -87,7 +114,7 @@ def test_a_library_that_does_not_open_can_be_tried_again(page):
     expect(first).to_contain_text('The library is newer than this Decks.')
     page.evaluate("pretend.answers.list = () => ({ tracks: [], folders: [], model: true, playlists: [], deleted: [], canUndo: false })")
     first.get_by_role('button', name='Try again').click()
-    expect(first).to_contain_text('No music yet')
+    expect(first).to_contain_text('Add your music')
 
 
 @opens(before=HELD)
@@ -97,15 +124,16 @@ def test_stop_and_go_on(page):
     # The panel is still open, so nothing runs.
     expect(page.locator('#progress')).to_be_hidden()
     page.evaluate("step('Scanning', 12, 0)")
-    expect(line(page)).to_have_text('Looking for music')
+    line(page, 'Finding music')
     page.evaluate("step('Analysing', 1200, 5000)")
-    expect(line(page)).to_have_text('Preparing 1,200 of 5,000')
+    line(page, 'Preparing', '1,200 of 5,000')
+    expect(page.locator('#progress [role=progressbar]')).to_have_attribute('aria-valuenow', '24')
     picture(page, 'preparing')
     page.get_by_role('button', name='Stop preparing music').click()
     until(page, "pretend.asks.some(([op]) => op === 'cancel')")
     page.evaluate('finish({}, { stopped: true })')
     # Song 7 waits for its analysis and song 8 for the model.
-    expect(line(page)).to_have_text('2 songs wait')
+    line(page, 'Stopped', '2 songs wait')
     before = len(asked(page, 'continue'))
     page.get_by_role('button', name='Go on preparing music').click()
     until(page, f"pretend.asks.filter(([op]) => op === 'continue').length === {before + 1}")
@@ -115,10 +143,10 @@ def test_stop_and_go_on(page):
 
 def test_the_model_listens_in_one_line(page):
     page.evaluate('pretend.tell({ listening: { on: true, warnings: [], error: null } })')
-    expect(line(page)).to_have_text('Listening to 2 songs')
+    line(page, 'Listening', '2 songs left')
     # Each song says when it is ready, and the number follows.
     page.evaluate('pretend.tell({ song: { ...pretend.tracks[8], waiting: null, review: null, issues: [] } })')
-    expect(line(page)).to_have_text('Listening to 1 song')
+    line(page, 'Listening', '1 song left')
     page.evaluate('pretend.tell({ listening: { on: false, warnings: [], error: null } })')
     expect(page.locator('#progress')).to_be_hidden()
 
@@ -130,7 +158,7 @@ def test_a_look_that_nobody_asked_for_speaks_late(page):
     page.evaluate("pretend.tell({ progress: { stage: 'Scanning', done: 1, total: 9, name: 'a' } })")
     page.wait_for_timeout(300)
     expect(page.locator('#progress')).to_be_hidden()
-    expect(line(page)).to_have_text('Looking for music 1 of 9')
+    line(page, 'Finding music', '1 of 9')
     page.evaluate('quiet()')
     expect(page.locator('#progress')).to_be_hidden()
     expect(said(page)).to_be_hidden()
@@ -142,8 +170,8 @@ def test_a_copy_to_a_stick_is_not_new_music(page):
     expect(page.locator('#progress')).to_be_hidden()
 
 
-@opens(before='pretend => { pretend.music.chosen = null }')
 def test_a_dismissed_panel_changes_nothing(page):
+    page.evaluate('() => { pretend.music.chosen = null }')
     lists = len(asked(page, 'list'))
     add(page).click()
     until(page, "pretend.asks.some(([op]) => op === 'choose')")
@@ -231,7 +259,7 @@ def test_a_folder_leaves_while_music_is_prepared(page):
 
 def test_a_song_without_a_file_is_found_again(page):
     # Song 6 has no file.
-    expect(page.locator('#folders em')).to_have_text('2 to check')
+    to_check(page, 2)
     dialog = folders(page)
     title = page.evaluate('app.songs.get("6").title')
     expect(dialog).to_contain_text('1 song without a file')
@@ -242,7 +270,7 @@ def test_a_song_without_a_file_is_found_again(page):
     assert asked(page, 'choose') == [{'find': '6'}]
     expect(said(page)).to_have_text(f'“{title}” is back.', timeout=8000)
     expect(dialog).not_to_contain_text('without a file')
-    expect(page.locator('#folders em')).to_have_text('1 to check')
+    to_check(page, 1)
 
 
 def test_a_song_without_a_file_is_taken_out_and_comes_back(page):
@@ -255,6 +283,21 @@ def test_a_song_without_a_file_is_taken_out_and_comes_back(page):
     page.evaluate("app.change('undo', {})")
     until(page, 'app.songs.has("6")')
     expect(dialog).to_contain_text('1 song without a file')
+    to_check(page, 2)
+
+
+def test_an_undo_right_after_taking_out(page):
+    """Both within a quarter of a second, so the number of missing songs is the same as before."""
+    dialog = folders(page)
+    expect(dialog).to_contain_text('1 song without a file')
+    page.evaluate("""async () => {
+      document.querySelector('[data-key="out 6"]').click()
+      while (app.songs.has('6')) await new Promise(next => setTimeout(next))
+      await app.change('undo', {})
+    }""")
+    page.wait_for_timeout(600)
+    expect(dialog).to_contain_text('1 song without a file')
+    to_check(page, 2)
 
 
 def test_a_disk_that_is_away_is_not_a_wall_of_missing_songs(page):
@@ -267,7 +310,7 @@ def test_a_disk_that_is_away_is_not_a_wall_of_missing_songs(page):
     dialog = folders(page)
     expect(dialog).to_contain_text('60 songs wait for it. Connect its disk, or find the folder.')
     # Only song 6 and the doubt about song 3.
-    expect(page.locator('#folders em')).to_have_text('2 to check')
+    to_check(page, 2)
     expect(dialog).to_contain_text('1 song without a file')
     picture(page, 'away')
     # The folder has another name now. All of its songs are found with one choice, and the old name leaves by itself.
@@ -283,10 +326,8 @@ def test_a_disk_that_is_away_is_not_a_wall_of_missing_songs(page):
 
 
 def test_a_key_is_corrected(page):
-    page.evaluate("""() => {
-      Object.assign(pretend.tracks[20], { issues: ['The key may be wrong.'], review: 'Check key', wheel: '9A', key: 'Em' })
-      return app.refresh()
-    }""")
+    page.evaluate("Object.assign(pretend.tracks[20], { wheel: '9A', key: 'Em' })")
+    doubt(page, '20', 'The key may be wrong.')
     dialog = folders(page)
     title = page.evaluate('app.songs.get("20").title')
     key = dialog.get_by_label('Key of ' + title, exact=True)
@@ -305,15 +346,99 @@ def test_a_song_with_wrong_beats_opens_on_a_free_deck(page):
     dialog = folders(page)
     title = page.evaluate('app.songs.get("3").title')
     expect(dialog).to_contain_text('No steady beat found.')
-    dialog.get_by_role('button', name=f'Open {title} on a deck').click()
+    dialog.get_by_role('button', name=f'Look at the beat lines of {title} on a deck').click()
     until(page, 'app.decks[0]?.id === "3" && app.view === "two"')
     # The list stays open beside the decks, for the next song.
     expect(dialog).to_be_visible()
     page.evaluate("app.press(0, 'play')")
     until(page, 'app.decks[0].busy')
-    dialog.get_by_role('button', name=f'Open {title} on a deck').click()
+    dialog.get_by_role('button', name=f'Look at the beat lines of {title} on a deck').click()
     until(page, 'app.decks[1]?.id === "3"')
     assert deck(page, 0)['busy']
+
+
+def test_the_question_about_the_first_beat(page):
+    doubt(page, '20', 'The first beat of the bar may be wrong.')
+    until(page, 'app.doubts().join() === "3,20"')
+    assert page.evaluate('app.doubt("20")') == 'Check first beat' and page.evaluate('app.doubt("21")') is None
+    pop = question(page, '20')
+    expect(pop).to_contain_text('Is the first beat of the bar right?')
+    expect(page.locator('#at')).to_have_attribute('aria-expanded', 'true')
+    picture(page, 'question')
+    # The answer names the deck that is free, and closes the question. The owner listens there.
+    pop.get_by_text('Look on deck A').click()
+    until(page, 'app.decks[0]?.id === "20"')
+    expect(pop).to_be_hidden()
+    assert not asked(page, 'edit')
+    # Then the beats are right as they are.
+    page.locator('#at').click()
+    expect(pop).to_contain_text('Look on deck B')
+    grid = page.evaluate('app.songs.get("20").grid')
+    pop.get_by_text('It’s right').click()
+    until(page, "pretend.asks.some(([op]) => op === 'edit')")
+    assert asked(page, 'edit') == [{'id': '20', 'field': 'grid', 'value': grid}]
+    expect(pop).to_be_hidden()
+    until(page, 'app.doubts().join() === "3"')
+
+
+def test_a_first_beat_that_nobody_knows_is_asked_after_the_beats(page):
+    page.evaluate("pretend.tracks[20].grid.bar = false")
+    doubt(page, '20', 'The beats may be wrong.', 'The first beat of the bar is unknown.')
+    # The program forgets only the doubt that was answered.
+    page.evaluate("""() => {
+      const edit = pretend.answers.edit
+      pretend.answers.edit = args => {
+        const answer = edit(args)
+        pretend.tracks[20].issues = answer.track.issues = ['The first beat of the bar is unknown.']
+        return answer
+      }
+    }""")
+    pop = question(page, '20')
+    expect(pop).to_contain_text('Are the beat lines right?')
+    pop.get_by_text('It’s right').click()
+    expect(pop).to_contain_text('Where does the bar begin?')
+    assert asked(page, 'edit')[0]['value']['bar'] is False
+    expect(pop.get_by_role('button')).to_have_count(1)
+
+
+@opens(before="""pretend => {
+  const edit = pretend.answers.edit
+  pretend.answers.edit = args => {
+    pretend.tracks[args.id].issues = []
+    return edit({ ...args, value: 'Em' })
+  }
+}""")
+def test_the_question_about_the_key(page):
+    page.evaluate("Object.assign(pretend.tracks[20], { wheel: '9A', key: 'Em' })")
+    doubt(page, '20', 'The key may be wrong.')
+    pop = question(page, '20')
+    expect(pop).to_contain_text('Is the key right?')
+    picture(page, 'question-key')
+    # The keys are in the question, and Escape gives them back to the words in the list.
+    expect(pop).to_be_focused()
+    page.keyboard.press('Tab')
+    expect(pop.locator('select')).to_be_focused()
+    page.keyboard.press('Escape')
+    expect(pop).to_be_hidden()
+    expect(page.locator('#at')).to_be_focused()
+    page.keyboard.press('Enter')
+    pop.get_by_text('It’s Em').click()
+    until(page, "pretend.asks.some(([op]) => op === 'edit')")
+    assert asked(page, 'edit') == [{'id': '20', 'field': 'key', 'value': '9A'}]
+    expect(pop).to_be_hidden()
+
+
+def test_a_question_closes_with_a_click_elsewhere_and_a_second_click(page):
+    pop = question(page, '3')
+    # Decks found no beats, so there is nothing to confirm.
+    expect(pop).to_contain_text('Does this song have a steady beat?')
+    expect(pop.get_by_role('button')).to_have_count(1)
+    page.locator('#at').click()
+    expect(pop).to_be_hidden()
+    page.locator('#at').click()
+    expect(pop).to_be_visible()
+    page.mouse.click(1000, 20)
+    expect(pop).to_be_hidden()
 
 
 def test_one_song_alone(page):
@@ -361,6 +486,17 @@ def test_the_open_panel_leaves_the_decks_free(page):
             panel, decks = dialog.bounding_box(), page.locator('#decks').bounding_box()
             assert panel['y'] >= decks['y'] + decks['height'], (width, view, panel, decks)
             assert panel['height'] > 200 and panel['y'] + panel['height'] <= height, (width, view, panel)
+
+
+def test_nothing_is_cut_in_a_narrow_window(page):
+    doubt(page, '20', 'The first beat of the bar may be wrong.', 'The key may be wrong.')
+    page.set_viewport_size({'width': 1180, 'height': 760})
+    title = page.evaluate('app.songs.get("20").title')
+    row = folders(page).locator('.have', has=page.get_by_text(title, exact=True))
+    expect(row.get_by_role('button')).to_have_count(3)
+    picture(page, 'narrow')
+    for words in (page.locator('#add span'), row.locator('b')):
+        assert words.evaluate('words => words.scrollWidth <= words.clientWidth'), words.text_content()
 
 
 def test_the_space_bar_stays_play_after_a_click(page):

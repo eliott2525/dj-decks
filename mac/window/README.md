@@ -65,6 +65,7 @@ A part makes its own elements, in its own place, and never touches those of anot
 - `app.carry(event, {ids, items, from, label})` at a `pointerdown` takes songs into the hand. `app.receive(element, {over, leave, drop})` makes a place for them.
   `ids` are all songs in the hand, and `label` is shown for a single one. `over(load, event)` says whether the place takes them there. A `drop` that returns `false` sends them back. `scroll: load => element` gives what scrolls along while the hand is near its edge, or null. `over` comes again then, because another row lies under the hand. The click at the end of a carry never arrives.
 - `app.about(id)` opens what the library knows of one song, with its key to correct, and its file to find when it is missing.
+- `app.doubts()` gives the songs that Decks isn't sure about, in the order of the library. `app.doubt(id)` is the question in short words for a `.note`, or null. `app.question(id, element)` opens it at that element, and closes it with a second call. `app.on('doubts')` says that there are others.
 - `app.first` is the element that takes the place of the list while there are no songs. It shows and hides itself.
 - `app.control(show, send)` for a knob or fader: the hand always wins against an older answer.
 
