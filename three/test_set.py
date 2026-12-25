@@ -17,8 +17,10 @@ import small
 import verdict
 import watch
 from guard import Guard
-from run import STICK
-from set import BEFORE, Set, reports
+from set import BEFORE, SETS, Set, reports
+
+# Names, for the evenings that nobody plays.
+SONGS = {"A": ["one", "two"], "B": ["three", "four"]}
 
 WHOLE = "The set came to its end, and no program ended or stood still by itself"
 
@@ -71,7 +73,7 @@ def wrong(plan, events, **more):
 
 
 class Verdicts(unittest.TestCase):
-    PLAN = small.plan(60, small.failure(10, "crash", "A"), small.failure(20, "cable", "B"), small.failure(30, "card", None),
+    PLAN = small.plan(SONGS, 60, small.failure(10, "crash", "A"), small.failure(20, "cable", "B"), small.failure(30, "card", None),
                       small.failure(40, "freeze", "A"), small.failure(50, "stick", "B"))
 
     def assertWrong(self, what, events, right=False, plan=None, **more):
@@ -129,6 +131,17 @@ class Verdicts(unittest.TestCase):
             found = wrong(self.PLAN, events)
             self.assertIn(text, found["After each repair, everything is there again"].measured)
 
+    def test_a_computer_that_was_busy(self):
+        plan = small.plan(SONGS, 20, small.failure(10, "busy", None, 2))
+        for used, right in [(20.0, True), (0.1, False)]:
+            events = evening(plan)
+            next(event for event in events if event["what"] == "mended")["used"] = used
+            self.assertEqual(verdict.judge(plan, events)[1][1].right, right)
+
+    def test_a_computer_that_had_no_time_at_all(self):
+        events = evening(self.PLAN) + [{"at": at / 2, "what": "stands", "cpu": 0, "late": 0.006} for at in range(120)]
+        self.assertIn("in 99.5% of the set", self.assertWrong("The computer had time for them", events, right=None))
+
     def test_a_mixer_that_says_nothing(self):
         self.assertIn("Player A crashes", self.assertWrong("The mixer says what is missing", evening(self.PLAN, mixer_says=False)))
 
@@ -150,6 +163,23 @@ class Verdicts(unittest.TestCase):
         self.assertEqual(wrong(self.PLAN, evening(self.PLAN), reports=late), {})
 
 
+    def test_what_the_replay_has_found(self):
+        life = {"folder": "mixer-1", "right": True, "blocks": 1000, "different": 0, "odd": 0}
+        judge = lambda what, right: {"checks": [{"what": what, "right": right, "measured": "at 0:01:03 it was so"}]}
+        found = lambda lives, judged, busy=False: [check.right for check in verdict.replayed({"lives": lives, "judge": judged}, busy)]
+        gap, bits = "no piece is missing or in the wrong place without a reason", "nothing is louder than the ceiling"
+        self.assertEqual(found([life], judge(gap, True)), [True, True])
+        self.assertEqual(found([{**life, "right": False, "different": 1}], None, busy=True), [False])
+        self.assertEqual(found([], None), [False])
+        self.assertEqual(found([life], judge(gap, False)), [True, False])
+        # A computer without time makes gaps, but no wrong numbers.
+        self.assertEqual(found([life], judge(gap, False), busy=True), [True, None])
+        self.assertEqual(found([life], judge(bits, False), busy=True), [True, False])
+        with open(os.path.join(os.path.dirname(SETS), "../../src/judge/mod.rs")) as file:
+            text = file.read()
+        self.assertEqual([name for name in verdict.NEEDS_TIME if f'"{name}"' not in text], [], "the judge says something else now")
+
+
 class Growth(unittest.TestCase):
     def some(self, change, count=1000):
         return [{"private": 50_000_000 + change(at), "threads": 7, "files": 12} for at in range(count)]
@@ -162,6 +192,17 @@ class Growth(unittest.TestCase):
         self.assertEqual([name for name, *_ in watch.grows(self.some(lambda at: at * 700))], ["private"])
         one_more = [{**one, "files": 12 + at // 300} for at, one in enumerate(self.some(lambda at: 0))]
         self.assertEqual([name for name, *_ in watch.grows(one_more)], ["files"])
+
+    def test_the_songs_dont_hide_it(self):
+        plan = small.plan(SONGS, 1200)
+        for step, right in [(0, True), (700, False)]:
+            # Another song every five minutes, and 20 s in which two of them are there.
+            samples = [
+                {"who": "A", "life": 1, "threads": 7, "files": 12, "private": 9_000_000 + size + at * step, "song": None if at % 300 < 20 else size}
+                for at in range(1200) for size in [100_000_000 + at // 300 * 7_000_000]
+            ]
+            check = verdict.judge(plan, evening(plan), samples)[1][-1]
+            self.assertEqual(check.right, right, check)
 
     def test_a_real_program_that_grows_is_found(self):
         work = "import time\nkept = []\nwhile True: kept.append(bytearray(b'x' * {})); time.sleep(0.01)"
@@ -178,7 +219,7 @@ class Growth(unittest.TestCase):
         self.assertIsNone(watch.look(2**22 + 1))
 
 
-@unittest.skipUnless(os.path.exists(STICK), "needs `run.py --build`")
+@unittest.skipUnless(os.path.exists(SETS), "needs `set.py --build`")
 class Sets(unittest.TestCase):
     """The real programs."""
 
@@ -186,12 +227,12 @@ class Sets(unittest.TestCase):
     def setUpClass(cls):
         cls.guard = Guard()
         cls.addClassCleanup(cls.guard.end)
-        small.sticks(cls.guard.folder, STICK)
+        cls.songs = small.sticks(cls.guard.folder, SETS)
 
     def play(self, seconds, *failures, meanwhile=None, **change):
         """Plays a small set. `meanwhile` gets it 4 s after its beginning."""
         folder = tempfile.mkdtemp(dir=self.guard.folder)
-        plan = small.plan(seconds, *failures)
+        plan = small.plan(self.songs, seconds, *failures)
         one = Set(plan, folder, self.guard.folder)
         for name, value in change.items():
             setattr(one, name, value)
