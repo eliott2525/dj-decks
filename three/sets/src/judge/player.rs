@@ -23,6 +23,8 @@ pub(super) struct Seen {
     pub missing: usize,
     /// The sound ended in this block.
     pub ended: bool,
+    /// It began to fade, because its end was near, and then more came.
+    pub faded: bool,
     /// How far the delay is from where it should be, in frames. Only while the sound goes on.
     pub far: Option<f64>,
     /// The player has sent something louder than -80 dB that should be heard about now, everywhere in this block.
@@ -197,7 +199,7 @@ impl Player {
                 seen.far = Some(exists - from - line);
                 let risen = self.begun.is_some_and(|begun| now.saturating_sub(begun) > RISEN);
                 if risen && self.blocks.is_multiple_of(EVERY) {
-                    self.compare(from, got[0], place, at);
+                    seen.faded = self.compare(from, got[0], place, at);
                 }
             }
             // Without a new piece for that long, there is nothing any more that could be heard.
@@ -206,26 +208,35 @@ impl Player {
         seen
     }
 
-    /// Whether the numbers at a place are the ones that the player has sent there.
-    fn compare(&mut self, from: f64, got: Frame, found: &mut Found, at: Nanos) {
+    /// Whether the numbers at a place are the ones that the player has sent there. Says whether they are only quieter: the
+    /// mixer fades when it finds so little in the reserve that the end is near (rule 106).
+    fn compare(&mut self, from: f64, got: Frame, found: &mut Found, at: Nanos) -> bool {
         let whole = from as u64;
         let first = (whole + 1).saturating_sub(HALF as u64);
         if first + (2 * HALF) as u64 > self.count || self.count - first > RING as u64 {
             found.add(at, || "a place that no piece has filled".into());
-            return;
+            return false;
         }
         let around: [Frame; 2 * HALF] = std::array::from_fn(|i| self.ring[(first as usize + i) % RING]);
         let peak = around.as_flattened().iter().fold(0.0_f32, |peak, x| peak.max(x.abs()));
         if peak == 0.0 {
-            return;
+            return false;
         }
         self.compared += 1;
         let want = between(&around, from - whole as f64);
         // -70 dB. The rule allows -90 to -95.
-        let far = (0..2).map(|i| (want[i] - got[i]).abs()).fold(0.0, f32::max);
-        if far > 3e-4 * peak + 1e-7 {
+        let most = 3e-4 * peak + 1e-7;
+        let is = |volume: f32| (0..2).all(|i| (want[i] * volume - got[i]).abs() <= most);
+        if is(1.0) {
+            return false;
+        }
+        let loud = usize::from(want[1].abs() > want[0].abs());
+        let volume = got[loud] / want[loud];
+        let faded = (0.0..1.0).contains(&volume) && is(volume);
+        if !faded {
             found.add(at, || format!("{got:?} in place of {want:?}"));
         }
+        faded
     }
 
     /// Whether every millisecond of what should be heard about now has something louder than -80 dB.
@@ -254,8 +265,8 @@ impl Player {
 
 impl Pulse {
     /// A piece that ends with frame `end` was there at `now`. Gives by how many frames the player has fallen behind, or run
-    /// ahead, since the second before.
-    pub fn see(&mut self, end: u64, now: Nanos, rate: u32) -> Option<f64> {
+    /// ahead, since the second before, and when that second began.
+    pub fn see(&mut self, end: u64, now: Nanos, rate: u32) -> Option<(f64, Nanos)> {
         let late = now as f64 * f64::from(rate) / 1e9 - end as f64;
         if self.begun == 0 {
             (self.begun, self.least) = (now, late);
@@ -264,7 +275,7 @@ impl Pulse {
         if now.saturating_sub(self.begun) < 1_000_000_000 {
             return None;
         }
-        let moved = self.before.map(|before| self.least - before);
+        let moved = self.before.map(|before| (self.least - before, self.begun.saturating_sub(1_500_000_000)));
         (self.begun, self.before, self.least) = (now, Some(self.least), late);
         moved
     }

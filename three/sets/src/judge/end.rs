@@ -10,8 +10,9 @@ use mixer_live::Card;
 const AFTER: f64 = 1.0;
 /// Moments of a real run are written down a little early or late.
 const BEFORE: f64 = 0.05;
-/// The clock of a player is learned in about ten seconds (rule 102). Until then its delay may move a little.
-const LEARNS: usize = 15;
+/// The clock of a player is learned in about ten seconds (rule 102). And when the card stood still for less than the
+/// reserve holds, about 20 ms, the mixer reads a thousandth faster until the delay is right again. That needs 20 s.
+const LEARNS: usize = 30;
 /// How far the delay may be from its line, in frames: in one block, and on average over a minute of the set.
 const FAR: f32 = 240.0;
 const MEAN: f64 = 6.0;
@@ -86,7 +87,7 @@ impl Judge {
     fn events(&self, events: &[Event], of: impl Fn(Option<Channel>) -> Of) -> (Found, usize) {
         let mut found = Found::default();
         for event in events {
-            if !self.is_explained(event.now, event.now, of(event.channel)) {
+            if !self.is_explained(event.from, event.now, of(event.channel)) {
                 found.add(event.now, || event.what.clone());
             }
         }
@@ -290,7 +291,8 @@ impl Judge {
             self.sounds.iter().find(closed).filter(|_| closes).map(|(now, _)| *now)
         });
         // Another failure of the same kind that begins before this one is over decides then.
-        let said = said.map(|now| seconds(now) - at).filter(|said| *said < failure.lasts + BACK);
+        let next = self.failures.iter().map(|other| other.at).filter(|other| *other > at).fold(f64::MAX, f64::min);
+        let said = said.map(|now| seconds(now) - at).filter(|said| *said < failure.lasts + BACK && at + said < next);
 
         // What was heard before has to be heard again: the player that failed, or everybody who plays.
         let is_back = |sounds: &Sounds| match player {

@@ -154,6 +154,8 @@ fn remember<T>(list: &mut Vec<T>, one: T) {
 /// Something happened that needs a reason.
 #[derive(Debug, Clone)]
 struct Event {
+    /// It happened between these two.
+    from: Nanos,
     now: Nanos,
     /// Whose sound it was, or nobody's.
     channel: Option<Channel>,
@@ -220,6 +222,8 @@ struct Numbers {
     expected: Option<u64>,
     pulse: Pulse,
     pieces: u64,
+    /// The mixer has played it at least once.
+    heard: bool,
 }
 
 #[derive(Debug)]
@@ -360,10 +364,10 @@ impl Judge {
     pub fn piece(&mut self, channel: Channel, number: u64, sound: &[Frame], now: Nanos) {
         let numbers = &mut self.numbers[index(channel)];
         numbers.pieces += 1;
-        let event = |what| Event { now, channel: Some(channel), what };
+        let event = |from, what| Event { from, now, channel: Some(channel), what };
         match numbers.expected {
             Some(expected) if expected != number => {
-                let what = event(format!("{:?}: {number} in place of {expected}", channel));
+                let what = event(now, format!("{:?}: {number} in place of {expected}", channel));
                 remember(&mut self.jumps, what);
                 if number < expected {
                     // A new life of this player begins to count again.
@@ -376,8 +380,11 @@ impl Judge {
         numbers.expected = Some(end);
         let moved = numbers.pulse.see(end, now, self.rate);
         // 2 ms, and what clocks can do in a second is a hundredth of that. A player can't run ahead either.
-        if let Some(moved) = moved.filter(|moved| moved.abs() > f64::from(self.rate) / 500.0) {
-            remember(&mut self.waits, event(format!("{channel:?} is {moved:.0} frames later than a second before")));
+        if let Some((moved, from)) = moved.filter(|(moved, _)| moved.abs() > f64::from(self.rate) / 500.0) {
+            remember(
+                &mut self.waits,
+                event(from, format!("{channel:?} is {moved:.0} frames later than a second before")),
+            );
         }
         if let Some(life) = &mut self.life {
             life.players[index(channel)].piece(number, sound, now - life.zero);
@@ -485,9 +492,10 @@ impl Judge {
                 let seen = player.block(channels[i], now - life.zero, &mut self.alone, &mut self.place, now);
                 sounds.plays[i] = seen.playing;
                 missing[i] = seen.missing;
-                if seen.ended {
-                    let what = format!("{c:?} has ended {} times", player.stops());
-                    remember(&mut self.stops, Event { now, channel: Some(c), what });
+                if seen.ended || seen.faded {
+                    let what = if seen.ended { "has ended" } else { "began to fade" };
+                    let what = format!("{c:?} {what}");
+                    remember(&mut self.stops, Event { from: now, now, channel: Some(c), what });
                 }
                 if let Some(far) = seen.far {
                     let second = (now / 1_000_000_000) as usize;
@@ -531,7 +539,10 @@ impl Judge {
         // Who should have been heard, and wasn't. Before a player has ever come, nobody misses it.
         let shut = (life.shut as usize).min(n);
         life.shut -= shut as u64;
-        let known = [0, 1].map(|i| self.numbers[i].pieces > 0);
+        for (numbers, plays) in self.numbers.iter_mut().zip(sounds.plays) {
+            numbers.heard |= plays;
+        }
+        let known = [0, 1].map(|i| self.numbers[i].heard);
         let closed = !sounds.open;
         let mut room = None::<usize>;
         for (i, c) in Channel::ALL.into_iter().enumerate() {
@@ -573,7 +584,7 @@ impl Judge {
             if hand.since < life.woke && now.saturating_sub(life.woke) < HAND {
                 self.old_hands.add(now, what);
             } else if now > hand.since + HAND {
-                let event = Event { now, channel: None, what: what() };
+                let event = Event { from: hand.since, now, channel: None, what: what() };
                 // Once for each hand is enough.
                 if self.late_hands.last().is_none_or(|last| last.what != event.what) {
                     remember(&mut self.late_hands, event);
