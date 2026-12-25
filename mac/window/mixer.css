@@ -11,20 +11,20 @@
 .chan .gain svg { width: 30px; height: 30px } .chan .gain :is(b, small) { grid-area: 1 / 1; place-self: center; line-height: 1 }
 .chan .gain b { color: var(--soft); font-weight: 650; font-size: 12px } .chan .gain small { font-size: 9.5px; color: var(--ink); visibility: hidden }
 .chan .gain:is(:hover, .turning, :focus-visible) small { visibility: visible } .chan .gain:is(:hover, .turning, :focus-visible) b { visibility: hidden }
-.fader { position: relative; flex: 1; min-height: 40px; width: 34px; cursor: ns-resize; touch-action: none; border-radius: 8px }
-.fader::before { content: ""; position: absolute; left: 15px; top: 4px; bottom: 4px; width: 4px; background: var(--up); border-radius: 2px }
-.fader i { position: absolute; left: 4px; right: 4px; height: 16px; border-radius: 6px; background: #29292c } .fader i::after { content: ""; position: absolute; left: 6px; right: 6px; top: 7px; height: 2px; background: #fff; border-radius: 1px }
+.chan .fader { position: relative; flex: 1; min-height: 40px; width: 34px; cursor: ns-resize; touch-action: none; border-radius: 8px }
+.chan .fader::before { content: ""; position: absolute; left: 15px; top: 4px; bottom: 4px; width: 4px; background: var(--up); border-radius: 2px }
+.chan .fader i { position: absolute; left: 4px; right: 4px; height: 16px; border-radius: 6px; background: #29292c } .chan .fader i::after { content: ""; position: absolute; left: 6px; right: 6px; top: 7px; height: 2px; background: #fff; border-radius: 1px }
 .phones { width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linejoin: round }
 .hear { width: 40px; height: 28px; padding: 0; display: grid; place-items: center; flex: none; color: var(--soft) } .hear[aria-pressed=true] { color: #fff }
 
 /* A light for a volume. What is over 0 dB is black. Both strips have theirs on the inside, side by side. */
-.level { position: absolute; top: 12px; bottom: 12px; width: 5px; border-radius: 2px; background: var(--up); overflow: hidden }
+:is(.chan, .sound) .level { position: absolute; top: 12px; bottom: 12px; width: 5px; border-radius: 2px; background: var(--up); overflow: hidden }
 .chan.a .level { right: 0 } .one .chan .level { bottom: 0; right: -9px } .chan.b .level { left: 0 }
-.level i { position: absolute; inset: 0; background: linear-gradient(to top, var(--mid) 87.5%, var(--ink) 87.5%); clip-path: inset(var(--gone, 100%) 0 0 0) }
-.level u { position: absolute; left: 0; right: 0; bottom: var(--at, 0); height: 2px; margin-bottom: -2px; background: var(--ink) }
-.level.flat { position: relative; top: auto; bottom: auto; width: 44px; height: 4px }
-.level.flat i { background: linear-gradient(to right, var(--mid) 87.5%, var(--ink) 87.5%); clip-path: inset(0 var(--gone, 100%) 0 0) }
-.level.flat u { left: var(--at, 0); right: auto; top: 0; bottom: 0; width: 2px; height: auto; margin: 0 0 0 -2px }
+:is(.chan, .sound) .level i { position: absolute; inset: 0; background: linear-gradient(to top, var(--mid) 87.5%, var(--ink) 87.5%); clip-path: inset(var(--gone, 100%) 0 0 0) }
+:is(.chan, .sound) .level u { position: absolute; left: 0; right: 0; bottom: var(--at, 0); height: 2px; margin-bottom: -2px; background: var(--ink) }
+.sound .level.flat { position: relative; top: auto; bottom: auto; width: 44px; height: 4px }
+.sound .level.flat i { background: linear-gradient(to right, var(--mid) 87.5%, var(--ink) 87.5%); clip-path: inset(0 var(--gone, 100%) 0 0) }
+.sound .level.flat u { left: var(--at, 0); right: auto; top: 0; bottom: 0; width: 2px; height: auto; margin: 0 0 0 -2px }
 
 /* The top bar */
 #sound { flex: 1; min-width: 0; container: sound / inline-size; position: relative; z-index: 7 }
@@ -35,15 +35,15 @@
 .sound .pair { display: flex; align-items: center; gap: 2px } .sound .pair button { width: 26px; height: 26px; padding: 0; font-weight: 600; color: var(--soft); border-radius: 4px } .sound .pair button[aria-pressed=true] { color: #fff }
 .sound .pair button:nth-last-child(2) { border-radius: 8px 4px 4px 8px } .sound .pair button:last-child { border-radius: 4px 8px 8px 4px }
 .sound .effects { gap: 16px; margin-right: auto; position: relative } .sound .effect { display: flex; align-items: center; gap: 7px } .sound .both { display: flex; align-items: center; gap: 7px }
-.sound .time { display: flex; align-items: center; gap: 5px; padding: 0 7px; height: 26px; background: none } .sound .time:hover, .sound .time[aria-expanded=true] { background: var(--up) } .sound .time b, .sound .more b { font-weight: 600 } .sound .time span { color: var(--faint) }
+.sound .time { display: flex; align-items: center; gap: 5px; padding: 0 7px; height: 26px; background: none } .sound .time:hover, .sound .time[aria-expanded=true] { background: var(--up); color: var(--ink) } .sound .time b, .sound .more b { font-weight: 600 } .sound .time span { color: var(--faint) }
 .sound .more { display: none } .sound .more.busy { background: var(--on); color: #fff }
 .sound .volume { display: grid; gap: 5px; justify-items: start; width: 46px }
 .sound .limited { background: var(--on); color: #fff; border-radius: 4px; padding: 2px 4px; margin: -2px 0 }
 .sound .mix { display: flex; align-items: center; gap: 6px }
-.slide { position: relative; width: 64px; height: 26px; cursor: ew-resize; touch-action: none; border-radius: 8px }
-.slide::before { content: ""; position: absolute; top: 11px; left: 2px; right: 2px; height: 4px; background: var(--up); border-radius: 2px }
-.slide::after { content: ""; position: absolute; top: 9px; left: calc(50% - .5px); width: 1px; height: 8px; background: var(--faint) }
-.slide i { position: absolute; z-index: 1; top: 5px; width: 12px; height: 16px; border-radius: 5px; background: #29292c }
+.sound .slide { position: relative; width: 64px; height: 26px; cursor: ew-resize; touch-action: none; border-radius: 8px }
+.sound .slide::before { content: ""; position: absolute; top: 11px; left: 2px; right: 2px; height: 4px; background: var(--up); border-radius: 2px }
+.sound .slide::after { content: ""; position: absolute; top: 9px; left: calc(50% - .5px); width: 1px; height: 8px; background: var(--faint) }
+.sound .slide i { position: absolute; z-index: 1; top: 5px; width: 12px; height: 16px; border-radius: 5px; background: #29292c }
 /* A button that is on, while nothing plays it */
 .hear.unheard[aria-pressed=true], .sound .pair.unheard button[aria-pressed=true] { background: var(--over); color: var(--ink) }
 .sound .ears .pair { margin-right: 4px } .sound .ears .pair .phones { color: var(--soft); margin-right: 5px } .two .sound .ears .pair { display: none }
@@ -53,18 +53,18 @@
 .sound .goes b { font-weight: 600; line-height: 1.2 } .sound .goes small { grid-column: 1 / 3 } #late { color: var(--soft); font-size: 11px; line-height: 1.4 } #late.fresh { color: inherit; font-weight: 600 } .goes.loud #late { color: inherit } .sound .goes.loud { background: var(--on); color: #fff } .sound .goes.loud small { color: #fffc }
 .sound .goes.unread::after { content: ""; position: absolute; right: 7px; top: 7px; width: 6px; height: 6px; border-radius: 50%; background: currentColor }
 
-.sheet { position: absolute; top: 44px; right: 0; width: 344px; max-height: calc(100vh - 60px); overflow: auto; padding: 14px; background: var(--float); border: 1px solid var(--line); border-radius: 14px; box-shadow: 0 16px 40px #0003; color: var(--ink) }
-.sheet h2 { font-size: 12px; font-weight: 500; color: var(--soft); margin: 0 0 6px } .sheet .plays { margin-top: 14px }
-.sheet :is(.places, .plays > div) { display: grid; gap: 4px }
-.sheet :is(.places, .plays) button { height: auto; min-height: 44px; padding: 7px 12px; display: grid; gap: 3px; text-align: left; white-space: normal; border-radius: 10px }
-.sheet :is(.places, .plays) button b { font-weight: 600 } .sheet :is(.places, .plays) button small { line-height: 1.25 } .sheet button[aria-pressed=true] small { color: #ffffffb8 }
-.sheet .news { margin-bottom: 14px; padding: 10px 12px; border-radius: 10px; background: var(--on); color: #fff; font-weight: 600 }
-.sheet .rule { margin-top: 12px; color: var(--soft) }
-.sheet .sure { margin-top: 14px; padding: 12px; border-radius: 10px; box-shadow: inset 0 0 0 2px var(--on) } .sheet .sure p { margin: 4px 0 12px; color: var(--soft) }
-.sheet .sure b { overflow-wrap: anywhere } .sheet .sure > div { display: flex; gap: 6px } .sheet .sure button { flex: 1; padding: 0 8px; height: 32px }
-.sheet.times { left: 0; right: auto; width: 316px } .sheet.times .effect { display: grid; grid-template-columns: 1fr auto; gap: 8px } .sheet.times .effect + .effect { margin-top: 16px } .sheet.times h2 { margin: 0; align-self: center; font-size: 13px; font-weight: 600; color: var(--ink) }
-.sheet.times .both { display: none } .sheet.times .beats { grid-column: 1 / 3 } .sheet .beats button { flex: 1; padding: 0 }
-.sheet .long { grid-column: 1 / 3; display: flex; align-items: center; gap: 12px } .sheet .long .slide { flex: 1 } .sheet .long span { width: 40px; text-align: right }
+.sound .sheet { position: absolute; top: 44px; right: 0; width: 344px; max-height: calc(100vh - 60px); overflow: auto; padding: 14px; background: var(--float); border: 1px solid var(--line); border-radius: 14px; box-shadow: 0 16px 40px #0003; color: var(--ink) }
+.sound .sheet h2 { font-size: 12px; font-weight: 500; color: var(--soft); margin: 0 0 6px } .sound .sheet .plays { margin-top: 14px }
+.sound .sheet :is(.places, .plays > div) { display: grid; gap: 4px }
+.sound .sheet :is(.places, .plays) button { height: auto; min-height: 44px; padding: 7px 12px; display: grid; gap: 3px; text-align: left; white-space: normal; border-radius: 10px }
+.sound .sheet :is(.places, .plays) button b { font-weight: 600 } .sound .sheet :is(.places, .plays) button small { line-height: 1.25 } .sound .sheet button[aria-pressed=true] small { color: #ffffffb8 }
+.sound .sheet .news { margin-bottom: 14px; padding: 10px 12px; border-radius: 10px; background: var(--on); color: #fff; font-weight: 600 }
+.sound .sheet .rule { margin-top: 12px; color: var(--soft) }
+.sound .sheet .sure { margin-top: 14px; padding: 12px; border-radius: 10px; box-shadow: inset 0 0 0 2px var(--on) } .sound .sheet .sure p { margin: 4px 0 12px; color: var(--soft) }
+.sound .sheet .sure b { overflow-wrap: anywhere } .sound .sheet .sure > div { display: flex; gap: 6px } .sound .sheet .sure button { flex: 1; padding: 0 8px; height: 32px }
+.sound .sheet.times { left: 0; right: auto; width: 316px } .sound .sheet.times .effect { display: grid; grid-template-columns: 1fr auto; gap: 8px } .sound .sheet.times .effect + .effect { margin-top: 16px } .sound .sheet.times h2 { margin: 0; align-self: center; font-size: 13px; font-weight: 600; color: var(--ink) }
+.sound .sheet.times .both { display: none } .sound .sheet.times .beats { grid-column: 1 / 3 } .sound .sheet .beats button { flex: 1; padding: 0 }
+.sound .sheet .long { grid-column: 1 / 3; display: flex; align-items: center; gap: 12px } .sound .sheet .long .slide { flex: 1 } .sound .sheet .long span { width: 40px; text-align: right }
 
 /* A lower window: smaller knobs, and then two beside each other, so that the volume keeps its way. */
 @container (max-height: 385px) {
@@ -78,8 +78,8 @@
    strips, the headphones buttons need room here too. */
 @container sound (max-width: 985px) { body:not(.two) .effects .time span { display: none } }
 @container sound (max-width: 885px) { .effects .time span { display: none } }
-@container sound (max-width: 935px) { body:not(.two) .sound .effects > .effect .dial { display: none } body:not(.two) .sheet.times .both { display: flex } }
-@container sound (max-width: 835px) { .sound .effects > .effect .dial { display: none } .sheet.times .both { display: flex } }
+@container sound (max-width: 935px) { body:not(.two) .sound .effects > .effect .dial { display: none } body:not(.two) .sound .sheet.times .both { display: flex } }
+@container sound (max-width: 835px) { .sound .effects > .effect .dial { display: none } .sound .sheet.times .both { display: flex } }
 @container sound (max-width: 805px) { body:not(.two) .effects > .effect { display: none } body:not(.two) .sound .more { display: block } }
 @container sound (max-width: 705px) { .sound { gap: 14px } .effects > .effect { display: none } .sound .more { display: block } }
 @container sound (max-width: 640px) { body:not(.two) .sound :is(.mix small, .ears .pair .phones) { display: none } .sound .slide { width: 48px } }

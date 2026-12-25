@@ -39,7 +39,7 @@ svg { fill: currentColor }
 /* Buttons */
 .main { background: var(--dark); color: #fff } .main:hover { background: #000 }
 .quiet { background: none; color: var(--soft) } .quiet:hover { background: var(--up); color: var(--ink) }
-.held, .held:hover, button[aria-expanded=true]:not(.quiet, .fact) { background: var(--on); color: #fff }
+button.held, button.held:hover, button[aria-expanded=true]:not(.quiet, .fact) { background: var(--on); color: #fff }
 button:where(:has(> .icon)) { display: inline-flex; align-items: center; gap: 7px } button.bare { width: 28px; padding: 0; justify-content: center }
 .set { display: flex; flex: none } .set > * { border-radius: 0; padding: 0 8px } .set > :first-child { border-radius: 9px 0 0 9px; padding-left: 11px } .set > :last-child { border-radius: 0 9px 9px 0; padding-right: 11px }
 .switch { flex: none; width: 36px; height: 22px; padding: 0; border-radius: 11px; background: #85858c; position: relative } .switch:hover { background: #75757c }
@@ -81,7 +81,7 @@ button.choice { display: grid; grid-template-columns: minmax(0, 1fr) 16px; align
 .choice b { font-weight: 500 } .choice small { grid-column: 1; color: var(--soft); font-size: 12px; line-height: 1.25 } .choice:has(small) { min-height: 42px } .choice .icon { grid-area: 1 / 2 / 3 / 3; visibility: hidden } .choice[aria-checked=true] b { font-weight: 650 } .choice[aria-checked=true] .icon { visibility: visible }
 .choice:disabled { opacity: 1; background: none } .choice:disabled b { color: var(--faint); font-weight: 400 }
 /* Something went wrong, or needs an answer. There is no red: it is black, and it stands where the answer is. */
-.alarm { display: grid; gap: 10px; padding: 12px; margin: -4px; border-radius: 11px; background: var(--dark); color: #fff } .alarm p, .sheet .alarm p { color: #d6d6da } .alarm button { background: #4a4a4f; color: #fff } .alarm button:hover { background: #5c5c62 } .alarm .main { background: #fff; color: var(--ink) } .alarm .main:hover { background: var(--over) }
+.alarm { display: grid; gap: 10px; padding: 12px; margin: -4px; border-radius: 11px; background: var(--dark); color: #fff } .alarm p, dialog.sheet .alarm p { color: #d6d6da } .alarm button { background: #4a4a4f; color: #fff } .alarm button:hover { background: #5c5c62 } .alarm .main { background: #fff; color: var(--ink) } .alarm .main:hover { background: var(--over) }
 
 /* The second line of the top bar, for the effects. body.more makes the place for it. */
 body.more { grid-template-rows: 90px auto minmax(0, 1fr) } body.more #top { position: relative; padding-bottom: 44px }
@@ -101,9 +101,9 @@ body.more { grid-template-rows: 90px auto minmax(0, 1fr) } body.more #top { posi
 .menu button { display: flex; gap: 8px; align-items: center; width: 100%; height: 30px; background: none; text-align: left } .menu button:is(:hover, :focus-visible) { background: var(--up) } .menu .icon { width: 12px } .menu hr { border: 0; height: 1px; background: var(--line); margin: 6px -6px }
 
 /* A dialog, always <dialog class="sheet"> with showModal(). Its foot has what to do next on the right. */
-.sheet { width: 620px; max-width: calc(100vw - 80px); max-height: calc(100vh - 80px); padding: 0; border: 0; border-radius: 18px; color: var(--ink); background: var(--float); box-shadow: 0 30px 80px #0004 } .sheet::backdrop { background: #0000003d }
-.sheet[open] { display: flex; flex-direction: column } .sheet h1 { font-size: 17px; font-weight: 650; letter-spacing: -.02em } .sheet h2 { font-size: 13px; font-weight: 650 } .sheet p { color: var(--soft) }
-.sheet .alarm { margin: 0 } .sheet > header { padding: 20px 22px 12px } .sheet > div { flex: 1; min-height: 0; overflow: auto; padding: 4px 22px 18px; display: grid; gap: 14px; align-content: start } .sheet > footer { display: flex; align-items: center; gap: 8px; padding: 12px 22px; border-top: 1px solid var(--line) } .sheet > footer > :first-child { margin-right: auto } .sheet > footer button { height: 32px; padding: 0 14px }
+dialog.sheet { width: 620px; max-width: calc(100vw - 80px); max-height: calc(100vh - 80px); padding: 0; border: 0; border-radius: 18px; color: var(--ink); background: var(--float); box-shadow: 0 30px 80px #0004 } dialog.sheet::backdrop { background: #0000003d }
+dialog.sheet[open] { display: flex; flex-direction: column } dialog.sheet h1 { font-size: 17px; font-weight: 650; letter-spacing: -.02em } dialog.sheet h2 { font-size: 13px; font-weight: 650 } dialog.sheet p { color: var(--soft) }
+dialog.sheet .alarm { margin: 0 } dialog.sheet > header { padding: 20px 22px 12px } dialog.sheet > div { flex: 1; min-height: 0; overflow: auto; padding: 4px 22px 18px; display: grid; gap: 14px; align-content: start } dialog.sheet > footer { display: flex; align-items: center; gap: 8px; padding: 12px 22px; border-top: 1px solid var(--line) } dialog.sheet > footer > :first-child { margin-right: auto } dialog.sheet > footer button { height: 32px; padding: 0 14px }
 /* Several of many, inside a sheet */
 .tick { display: flex; align-items: center; gap: 10px; min-height: 32px; padding: 0 8px; margin: 0 -8px; border-radius: 9px; font-weight: 500 } .tick:hover { background: var(--up) } .tick em { margin-left: auto; font-style: normal; font-weight: 400; color: var(--faint) }
 .tick input { appearance: none; -webkit-appearance: none; flex: none; width: 18px; height: 18px; padding: 0; border-radius: 6px; background: #fff; box-shadow: 0 0 0 1.5px #85858c inset; display: grid; place-items: center } .tick input:checked { background: var(--on); box-shadow: none } .tick input:checked::after { content: ""; width: 9px; height: 5px; margin-top: -2px; border: solid #fff; border-width: 0 0 2px 2px; transform: rotate(-45deg) }

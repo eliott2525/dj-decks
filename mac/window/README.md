@@ -41,7 +41,7 @@ GitHub runs them for a branch with one of these names:
 | Music out | `export.js`, `export.css` |
 | Shared | `index.html`, `core.js`, `start.js`, `base.css`, `bridge.js` (still the one of the old page) |
 
-A part makes its own elements, in its own place, and never touches those of another part. Its rules in CSS begin with its own classes.
+A part makes its own elements, in its own place, and never touches those of another part. Its rules in CSS begin with its own classes, such as `.sound .slide`: a rule for `.slide` alone also changes the sliders of the others. [The pieces that all share](drawing/README.md) are in `base.css`.
 
 ## What `app` gives to every part
 

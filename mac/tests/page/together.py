@@ -1,5 +1,27 @@
 """What goes through several parts, as a DJ does it: a transition from the list to both decks."""
+from pathlib import Path
+import re
 from hand import deck, expect, picture, run, until
+
+WINDOW = Path(__file__).resolve().parents[2] / 'window'
+
+
+def selectors(file):
+    text = re.sub(r'/\*.*?\*/', '', file.read_text(), flags=re.S)
+    text = re.sub(r'@[^{};]*\{', '{', text)
+    # A comma inside of brackets doesn't end a selector.
+    return [one.strip() for many in re.findall(r'([^{}]+)\{', text) for one in re.split(r',(?![^(]*\))', many)]
+
+
+def test_no_part_dresses_the_pieces_of_another(page):
+    """Two parts can take the same class for different things. Then a rule must begin with a place of its own part."""
+    # window.css says where the pieces of all parts stand, so it may name them.
+    rules = {file.name: selectors(file) for file in WINDOW.glob('*.css') if file.name != 'window.css'}
+    begins = {name: {found[1] for one in all if (found := re.match(r'\.([\w-]+)', one))} for name, all in rules.items()}
+    named = {name: set(re.findall(r'\.([a-zA-Z][\w-]*)', ' '.join(all))) for name, all in rules.items()}
+    clashes = [f'.{one} of {name} also means something in {other}' for name in rules for other in rules
+               if name not in (other, 'base.css') for one in begins[name] & (begins if other == 'base.css' else named)[other]]
+    assert not clashes, clashes
 
 
 def test_two_songs_one_after_the_other(page):

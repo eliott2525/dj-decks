@@ -72,7 +72,7 @@ jobs:
       # Each one also runs when another one failed. One after the other, because they measure sound as it comes.
       - run: |
           failed=()
-          for file in tests/program/*.py; do
+          for file in tests/program/*.py tests/mixer.py; do
               [[ $file == */session.py ]] && continue
               echo "== $file"
               "$RUNNER_TEMP/window/bin/python" -B -u "$file" || failed+=("$file")
@@ -301,6 +301,10 @@ jobs:
         if: ${{ !cancelled() && needs.package.outputs.page == 'window' }}
         timeout-minutes: 9
         run: tests/window_on_a_mac.sh "$RUNNER_TEMP/app/Decks.app" "$RUNNER_TEMP/pictures"
+      - name: The edge of the window, its menu, and a song in the hand
+        if: ${{ !cancelled() && needs.package.outputs.page == 'window' }}
+        timeout-minutes: 5
+        run: bash tests/edge_on_a_mac.sh "$RUNNER_TEMP/pictures/edge"
       - name: Prepare, correct, export, find and play
         id: export
         if: ${{ !cancelled() && needs.package.outputs.page == 'ui' }}
