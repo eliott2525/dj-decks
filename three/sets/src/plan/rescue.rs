@@ -46,6 +46,13 @@ impl Dj {
         let now = self.world.now;
         let mut c = Chunk::new(&self.world);
         let mut at = now + 0.05;
+        // The set had only just begun.
+        for (control, least, to) in [(Control::Main, 0.6, 0.9), (Control::Phones, 0.2, 0.6)] {
+            if self.world.knob(control) < least {
+                c.hand(&mut self.dice, at, 0.3, control, to);
+                at += 0.3;
+            }
+        }
         for on in Channel::ALL {
             let in_blend = self.blend.is_some_and(|(a, b)| a == on || b == on);
             let alone = self.main == Some(on) && !in_blend;
@@ -60,7 +67,7 @@ impl Dj {
                 if deck.bend != 0.0 {
                     press(&mut c, Do::Bend(0.0));
                 }
-                if deck.looping.is_some() && self.holding != Some(on) && deck.sounds() {
+                if deck.looping.is_some() && self.holding != Some(on) && deck.sounds() && !in_blend {
                     press(&mut c, Do::LoopExit);
                 }
                 if deck.slip {
@@ -78,7 +85,7 @@ impl Dj {
                 c.hand(&mut self.dice, at, 0.2, Control::Slider(on), 0.0);
                 at += 0.25;
             }
-            if alone && self.sounds(on) && !self.fading {
+            if alone && self.sounds(on) && now < self.fading {
                 if self.slider(on) < 0.7 {
                     let lasts = self.dice.between(0.2, 1.5);
                     c.hand(&mut self.dice, at, lasts, Control::Slider(on), 1.0);
@@ -118,8 +125,9 @@ impl Dj {
         };
         let real = 60.0 / a.heard_bpm();
         let off = apart(&a, &b);
-        // It isn't worth it when the old one is nearly gone.
-        if self.slider(from) < 0.05 || a.left() < 20.0 * real {
+        // It isn't worth it when the old one is nearly gone, or only repeats a part of a beat.
+        let tiny = a.looping.is_some_and(|l| l.long < a.gap() * 0.99);
+        if tiny || self.slider(from) < 0.05 || a.left() < 20.0 * real {
             return self.only(to, from);
         }
         if off.abs() > 0.002 {
@@ -157,8 +165,8 @@ impl Dj {
     fn only(&mut self, to: Channel, from: Channel) -> Chunk {
         let now = self.world.now;
         let mut c = Chunk::new(&self.world);
-        c.hand(&mut self.dice, now + 0.05, 0.3, Control::Slider(to), 1.0);
-        c.hand(&mut self.dice, now + 0.05, 0.2, Control::Slider(from), 0.0);
+        c.hand(&mut self.dice, now + 0.05, 0.12, Control::Slider(from), 0.0);
+        c.hand(&mut self.dice, now + 0.17, 0.15, Control::Slider(to), 1.0);
         self.flat(&mut c, now + 0.4, to);
         c.note(now + 0.35, Act::Main(to));
         c.note(now + 0.35, Act::Blend(None));
@@ -171,8 +179,8 @@ impl Dj {
     fn back_to(&mut self, from: Channel, to: Channel) -> Chunk {
         let now = self.world.now;
         let mut c = Chunk::new(&self.world);
-        c.hand(&mut self.dice, now + 0.05, 0.2, Control::Slider(to), 0.0);
-        c.hand(&mut self.dice, now + 0.05, 0.3, Control::Slider(from), 1.0);
+        c.hand(&mut self.dice, now + 0.05, 0.12, Control::Slider(to), 0.0);
+        c.hand(&mut self.dice, now + 0.17, 0.15, Control::Slider(from), 1.0);
         self.flat(&mut c, now + 0.4, from);
         c.note(now + 0.35, Act::Blend(None));
         c.say(now + 0.05, format!("Goes back to {}", self.song_name(from)));
@@ -209,6 +217,7 @@ impl Dj {
         if self.slider(away) > 0.01 {
             let lasts = self.dice.between(0.08, 0.3);
             c.hand(&mut self.dice, at, lasts, Control::Slider(away), 0.0);
+            at += lasts;
         }
         let deck = self.world.deck(on).cloned().unwrap_or_else(|| Deck::new(now, 0, &self.songs[0]));
         if !deck.sounds() {

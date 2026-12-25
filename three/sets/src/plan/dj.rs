@@ -37,7 +37,8 @@ pub struct Dj {
     /// When the next song should begin.
     pub leave: f64,
     pub opened: bool,
-    pub fading: bool,
+    /// From when on the last song fades out.
+    pub fading: f64,
     /// The DJ knows from this moment on that the player can be used, its stick, and the mixer.
     pub player_back: [f64; 2],
     pub stick_back: [f64; 2],
@@ -78,7 +79,7 @@ impl Dj {
             holding: None,
             leave: 0.0,
             opened: false,
-            fading: false,
+            fading: f64::INFINITY,
             player_back: [0.0; 2],
             stick_back: [0.0; 2],
             mixer_back: 0.0,
@@ -131,7 +132,7 @@ impl Dj {
     pub fn new_song(&mut self, on: Channel) -> usize {
         let number = self.songs.len() + 1;
         // Most songs are close to the speed of the set. All of them can be brought to it within 8%, also a bit later.
-        let bpm = self.bpm * (1.0 + self.dice.between(-0.035, 0.035) + self.dice.between(-0.025, 0.025));
+        let bpm = self.bpm * (1.0 + self.dice.between(-0.03, 0.03) + self.dice.between(-0.02, 0.02));
         let bpm = if self.dice.chance(0.8) { bpm.round() } else { (bpm * 100.0).round() / 100.0 };
         let gap = 60.0 / bpm;
         let first = if self.dice.chance(0.2) { 0.0 } else { (self.dice.between(0.01, 0.9) * 1000.0).round() / 1000.0 };
@@ -208,8 +209,7 @@ impl Dj {
 
     /// Whether the program runs and gets the buttons.
     fn listens(&self, on: Channel) -> bool {
-        self.world.deck(on).is_some()
-            && !self.world.is_broken(self.world.now, |w| w == What::Freeze(Who::Player(on)))
+        self.world.deck(on).is_some() && !self.world.is_broken(self.world.now, |w| w == What::Freeze(Who::Player(on)))
     }
 
     fn act(&mut self, at: f64, act: Act) {
@@ -217,7 +217,10 @@ impl Dj {
         match act {
             Act::Press(on, what) => {
                 let gone = matches!(what, Do::Load(_)) && self.world.is_broken(at, |w| w == What::Stick(on));
-                if self.listens(on) && !gone {
+                // A hand on the wheel must be able to finish before the set is over.
+                let late =
+                    matches!(what, Do::Scratch(lasts, ..) | Do::Edge(lasts, ..) if at + lasts > self.seconds - 0.05);
+                if self.listens(on) && !gone && !late {
                     self.world.press(at, on, what, &self.songs);
                     if let Some(life) = self.lives[place(on)].last_mut() {
                         life.steps.push(Step { at, what });
@@ -277,12 +280,6 @@ impl Dj {
         let mut stops = true;
         match failure.what {
             What::Crash(Who::Player(on)) => {
-                // Without its stick it can't start.
-                let stick = self.world.broken.iter().filter(|f| f.what == What::Stick(on));
-                let stick = stick.map(|f| f.at + f.lasts).fold(0.0, f64::max);
-                if at + failure.lasts < stick + 1.0 {
-                    failure.lasts = (stick + 1.0 - at).min(self.seconds - at);
-                }
                 self.let_go(on, at, true);
                 let song = self.world.deck(on).map_or(0, |deck| deck.song);
                 self.lost[place(on)] = self.world.deck(on).map(|deck| (deck.song, deck.beat()));

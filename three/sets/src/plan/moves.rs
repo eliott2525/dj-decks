@@ -82,10 +82,10 @@ impl Dj {
         if left > 1.2 {
             c.hand(&mut self.dice, from, lasts.min(left - 0.3), Control::Slider(main), 0.0);
         }
-        if !self.fading {
+        if now < self.fading {
             c.say(from, "The last song fades out");
         }
-        self.fading = true;
+        self.fading = from;
         c.moment(self.seconds - self.dice.between(0.3, 6.0).min(left), Moment::LastSeconds, main);
         c.wait_until(self.seconds);
         c
@@ -354,20 +354,22 @@ impl Dj {
         );
         // Sometimes Play comes a little early or late, and the next beats put it right while nobody else hears it.
         let quiet = matches!(way, Way::Cut | Way::HotCuts);
-        let late = if self.dice.chance(0.3) { self.dice.between(-0.025, 0.025) } else { 0.0 };
+        let late = if long >= 32.0 && self.dice.chance(0.3) { self.dice.between(-0.025, 0.025) } else { 0.0 };
         c.press(start - START + late, to, Do::Play, &self.songs);
         c.moment(start + self.dice.between(0.0, 0.9), Moment::FirstSecond, to);
         c.note(start, Act::Blend(Some((from, to))));
         let mut up = 0.0;
         if late != 0.0 {
-            up = 4.0;
-            self.correct(&mut c, beat(1.0), from, to);
+            let right = self.correct(&mut c, beat(1.0), from, to);
+            // The slider stays down until then.
+            up = ((right - start) / real / 4.0).ceil() * 4.0;
         }
         let mut end = beat(long);
         if !quiet {
             self.knob(&mut c, now + 0.8, (0.2, 0.5), Control::Low(to), -1.0);
             // The next one comes in, slowly or with a quick hand.
-            let lasts = if self.dice.chance(0.3) { self.dice.between(0.1, 0.6) } else { real * long * 0.25 };
+            let slow = real * (long * 0.25).min(long * 0.42 - up);
+            let lasts = if self.dice.chance(0.3) { self.dice.between(0.1, 0.6) } else { slow };
             c.hand(&mut self.dice, beat(up), lasts, Control::Slider(to), 1.0);
             c.moment(beat(up) + lasts * self.dice.between(0.3, 0.8), Moment::SliderMoves, to);
             c.moment(beat(long * self.dice.between(0.3, 0.6)), Moment::Blend, to);
@@ -680,7 +682,12 @@ impl Dj {
             Fun::Tempo => {
                 // The whole set gets a little faster or slower.
                 let want = (self.bpm * (1.0 + self.dice.between(-0.008, 0.014))).clamp(self.range.0, self.range.1);
-                let to = percent(want, deck.bpm).clamp(-8.0, 8.0);
+                let to = percent(want, deck.bpm).clamp(-7.5, 7.5);
+                // The next song must be able to follow.
+                let next = self.world.deck(other(main)).map_or(0.0, |d| percent(deck.bpm * (1.0 + to / 100.0), d.bpm));
+                if next.abs() > 7.8 && self.ready[super::world::place(other(main))] != Ready::Nothing {
+                    return self.wait(limit.min(5.0));
+                }
                 let lasts = self.dice.between(5.0, 25.0);
                 let steps = (lasts * self.dice.between(2.0, 8.0)).ceil();
                 for step in 1..=steps as usize {
