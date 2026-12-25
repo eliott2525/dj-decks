@@ -21,6 +21,8 @@ mod says;
 
 /// A stick that gives nothing for this long hangs.
 const HANGS: Nanos = SECOND;
+/// When a song that was chosen isn't there after this long, something is wrong with the stick (D4).
+const LATE: Nanos = 2 * SECOND;
 
 /// How this show is set up.
 #[derive(Debug, Clone, Copy)]
@@ -357,6 +359,8 @@ impl Show {
     /// Tells the deck how much of the newest track was read, as long as that grows.
     fn keep_up(&mut self, now: Nanos) {
         let gone = self.source.is_away();
+        let late = |chosen: &Chosen| chosen.load.is_none() && now.saturating_sub(chosen.at) >= LATE;
+        let mut waits = !gone && self.chosen.as_ref().is_some_and(late);
         for landed in &mut self.landed {
             let read = landed.track.decoded();
             if read != landed.on.read {
@@ -375,6 +379,8 @@ impl Show {
             }
             // A stick that hangs says nothing at all.
             let hangs = landed.whole.is_none() && now.saturating_sub(landed.grew) > HANGS;
+            // All of the sound can be there while its beats are still looked for.
+            waits |= hangs && !landed.lost && landed.on.ends().is_some();
             self.deck.lost(landed.load, (landed.lost || hangs) && landed.whole != Some(true));
             if landed.done && read == landed.on.read {
                 continue;
@@ -388,6 +394,7 @@ impl Show {
             landed.done = landed.whole.is_some();
             self.deck.show(landed.load, Arc::new(landed.on.clone()));
         }
+        self.says.waits(waits, &self.source);
     }
 
     fn scene(&mut self, now: Nanos) -> Scene {

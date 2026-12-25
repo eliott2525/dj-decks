@@ -3,7 +3,7 @@
 //! `../../../SPEC.md`).
 use crate::clock::{Nanos, SECOND};
 use deck_catalogue::{Song, Source, SourceKind};
-use deck_face::parts::source_says;
+use deck_face::parts::{source_says, what_it_is};
 use std::sync::Arc;
 
 /// So long a message can be read, when nothing else is wrong.
@@ -29,6 +29,8 @@ enum About {
     Source,
     /// The track on the deck.
     Track,
+    /// A song that should come, and doesn't.
+    Waits,
 }
 
 /// How long words were on the screen.
@@ -82,6 +84,7 @@ pub struct Says {
     refused: Option<Refused>,
     notes: Vec<Note>,
     went: Option<Went>,
+    waits: bool,
     source_elsewhere: bool,
 }
 
@@ -129,6 +132,18 @@ impl Says {
                 (refused.words, refused.read) = (not_loaded(&words), Read::default());
             }
             self.went = Some(Went { at: now, words });
+        }
+    }
+
+    /// The source is there, and gives nothing of a song that should come.
+    pub fn waits(&mut self, waits: bool, source: &Source) {
+        if waits == self.waits {
+            return;
+        }
+        self.waits = waits;
+        match source.named().filter(|_| waits) {
+            Some((_, kind)) => self.say(About::Waits, &format!("Nothing comes from {}", what_it_is(kind)), None),
+            None => self.over(About::Waits),
         }
     }
 

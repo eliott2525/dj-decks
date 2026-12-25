@@ -527,6 +527,39 @@ fn a_file_that_ends_too_early_is_said_once_and_never_when_the_stick_was_pulled_o
 }
 
 #[test]
+fn a_stick_that_gives_nothing_is_said_beside_the_word_that_a_song_is_coming_and_over_a_track() {
+    let words = "Nothing comes from the stick";
+    let mut test = playing();
+    let ticket = test.choose();
+    test.wait(1800);
+    assert!(test.says("Loading") && !test.says(words));
+    test.wait(300);
+    assert!(test.says("Loading") && test.says(words));
+    test.wait(9000);
+    assert!(test.says(words), "it is still true");
+    // The first second came, and then nothing for a second.
+    let (mut writer, track) = partly(2);
+    test.feed.step(ticket, open("New", track, None));
+    test.wait(100);
+    assert!(!test.says(words));
+    test.wait(800);
+    assert!(!test.says(words));
+    test.wait(300);
+    assert!(test.says(words));
+    writer.push(&vec![[0.1, 0.1]; RATE as usize]).unwrap();
+    writer.finish();
+    test.feed.step(ticket, Step::End { whole: true });
+    test.wait(50);
+    assert!((17..=20).contains(&test.read(words)), "it goes on, and the words could be read");
+    // A stick that was pulled out says that, and not this.
+    test.feed.source(gone("A"));
+    test.wait(50);
+    assert!(test.says("The stick was pulled out"));
+    test.wait(9000);
+    assert!(!test.says(words));
+}
+
+#[test]
 fn a_source_that_goes_is_said_over_a_track_too() {
     let mut test = playing();
     test.feed.source(gone("A"));
