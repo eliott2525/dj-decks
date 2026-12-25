@@ -625,7 +625,7 @@ fn a_script_and_the_board_can_both_be_used() {
         world.run(100);
         assert_eq!(world.at(SLIDER), 0.3, "then the script");
         world.board.turn(Knob::SliderA, 2_048);
-        world.run(100);
+        world.run(500);
         assert_eq!(world.at(SLIDER), value(Knob::SliderA, 2_048), "then the hand");
         let last = |world: &World, part: &str| world.said.iter().filter(|line| line.contains(part)).count();
         assert_eq!(last(&world, "A script has moved Slider(A):"), 1, "{:?}", world.said);
@@ -646,6 +646,104 @@ fn a_script_and_the_board_can_both_be_used() {
         world.known.set(world.now + 5 * MS);
         world.is_silent(NO_BOARD / MS - 10, "the script can't know the slider");
         world.until_heard(300);
+    }
+}
+
+/// The knob moves by a hair, and a script had its control at the other end. So the control goes to the knob, and never in one
+/// step: what gets quieter as fast as a hand, everything else in up to a second.
+#[test]
+fn a_hand_after_a_script_never_makes_a_jump() {
+    for seed in SEEDS {
+        for (knob, control) in [
+            (Knob::SliderA, SLIDER),
+            (Knob::GainA, Control::Gain(Channel::A)),
+            (Knob::LowA, Control::Low(Channel::A)),
+            (Knob::FilterA, Control::Filter(Channel::A)),
+            (Knob::Main, Control::Main),
+            (Knob::Blend, Control::Blend),
+            (Knob::Phones, Control::Phones),
+            (Knob::Amount, Control::EchoAmount),
+            (Knob::Amount, Control::ReverbAmount),
+        ] {
+            let (low, _, high) = control.range();
+            for (place, script, louder) in [(4_095, low, true), (300, high, false)] {
+                let mut world = World::playing(seed);
+                let shared = world.desk.mixer.shared();
+                world.board.turn(knob, place);
+                world.run(300);
+                shared.turn(control, script);
+                world.run(1500);
+                assert_eq!(world.at(control), script, "{control:?}: the last word was the script's");
+                world.step = 0.0;
+                world.board.turn(knob, place - 8);
+                world.run(100);
+                let there = value(knob, place - 8);
+                let walks = louder
+                    || matches!(
+                        control,
+                        Control::Filter(_) | Control::Blend | Control::EchoAmount | Control::ReverbAmount
+                    );
+                assert_eq!(world.at(control) != there, walks, "{control:?} from {script}: {}", world.at(control));
+                world.run(1000);
+                assert_eq!(world.at(control), there, "{control:?}: the hand came last");
+                assert!(world.step < 1.001, "{control:?} from {script}: {} times the fastest hand", world.step);
+            }
+        }
+    }
+}
+
+/// A cable that goes out and in isn't a hand. Only a knob that somebody moved meanwhile takes its control back.
+#[test]
+fn what_a_script_did_stays_when_the_cable_comes_back() {
+    for seed in SEEDS {
+        for blind in [false, true] {
+            for before in [false, true] {
+                let mut world = World::playing(seed);
+                let shared = world.desk.mixer.shared();
+                let out = |world: &mut World| if blind { world.board.converter(false) } else { world.pull() };
+                let script =
+                    || [(SLIDER, 0.0), (Control::Main, 0.2)].map(|(control, value)| shared.turn(control, value));
+                if before {
+                    script();
+                    world.run(200);
+                    out(&mut world);
+                    world.run(300);
+                } else {
+                    out(&mut world);
+                    world.run(200);
+                    script();
+                    world.run(300);
+                }
+                world.board.turn(Knob::Main, 4_095);
+                world.step = 0.0;
+                if blind {
+                    world.board.converter(true);
+                } else {
+                    world.plug();
+                }
+                world.run(1500);
+                assert_eq!((world.at(SLIDER), world.at(Control::Main)), (0.0, 1.0));
+                assert!(world.step < 1.001, "{} times the fastest hand", world.step);
+            }
+        }
+    }
+}
+
+/// A press turns Cue round from where a script has put it, and not from where the last press did.
+#[test]
+fn a_press_of_cue_after_a_script_turns_it_round() {
+    for seed in SEEDS {
+        let mut world = World::playing(seed);
+        let shared = world.desk.mixer.shared();
+        for (script, then) in [(1.0, 0.0), (1.0, 0.0), (0.0, 1.0)] {
+            shared.turn(CUE, script);
+            world.run(100);
+            assert_eq!(world.at(CUE), script);
+            let now = world.now;
+            world.board.tap(Key::CueA, now);
+            world.run(100);
+            assert_eq!(world.at(CUE), then);
+        }
     }
 }
 

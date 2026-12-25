@@ -130,6 +130,28 @@ impl Panel {
         self.cues = [Channel::A, Channel::B].map(|channel| at(Control::Cue(channel)) > 0.5);
     }
 
+    /// A script has put a control here, and the mixer has it there already. The last word counts, so it stays until somebody
+    /// moves the knob or presses the button. The effect's switches and buttons go on from where they were.
+    pub fn put_aside(&mut self, control: Control, value: f32) {
+        if !value.is_finite() {
+            return;
+        }
+        match control {
+            Control::Cue(channel) => {
+                let [cue_a, cue_b] = &mut self.cues;
+                *if channel == Channel::A { cue_a } else { cue_b } = value > 0.5;
+            }
+            _ => match self.wires.iter_mut().find(|wire| wire.control == control) {
+                Some(wire) => wire.hand.put_aside(value.into()),
+                None => return,
+            },
+        }
+        // It isn't told again. The script may have moved it once more by now.
+        if let Some((told, _)) = self.told.iter_mut().zip(Control::ALL).find(|(_, one)| *one == control) {
+            *told = Some(value);
+        }
+    }
+
     /// Something happened on the board. `turn` gets each number that the mixer has to know now.
     pub fn news(&mut self, news: &News, now: Micros, turn: &mut impl FnMut(Control, f32)) {
         match *news {
