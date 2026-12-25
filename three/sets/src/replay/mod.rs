@@ -6,6 +6,7 @@
 pub mod events;
 pub mod file;
 pub mod life;
+mod said;
 pub mod sent;
 
 use crate::judge::{Judge, Verdict};
@@ -61,6 +62,19 @@ struct Listens<'a> {
     events: &'a mut Events,
     players: Option<&'a Players>,
     zero: Nanos,
+    /// Why the events couldn't be read.
+    bad: &'a mut Option<String>,
+}
+
+impl Listens<'_> {
+    /// Everybody hears first what happened until this moment. The sound may be far behind what was read of the events, or
+    /// ahead of it when the comparison needed minutes.
+    fn hears(&mut self, now: Nanos) {
+        if let Err(why) = self.events.know(self.zero + now) {
+            self.bad.get_or_insert(why);
+        }
+        self.events.tell(self.judge, self.players, self.zero + now);
+    }
 }
 
 impl Ear for Listens<'_> {
@@ -71,7 +85,7 @@ impl Ear for Listens<'_> {
         self.judge.piece(channel, number, sound, self.zero + now);
     }
     fn sent(&mut self, channel: Channel, connection: u64, number: u64, sound: &[Frame], now: Nanos) {
-        self.events.tell(self.judge, self.players, self.zero + now);
+        self.hears(now);
         self.players.inspect(|players| players.piece(channel, connection, number, sound, seconds(self.zero + now)));
     }
     fn ends(&mut self, channel: Channel, now: Nanos) {
@@ -81,7 +95,7 @@ impl Ear for Listens<'_> {
         self.judge.card_gone(self.zero + now);
     }
     fn asks(&mut self, now: Nanos) {
-        self.events.tell(self.judge, self.players, self.zero + now);
+        self.hears(now);
     }
     fn block(&mut self, number: u64, now: Nanos, made: Made, inside: &LiveMixer, out: &[f32]) {
         self.judge.block(number, self.zero + now, made, inside, out);
@@ -141,8 +155,12 @@ fn set(folder: &Path, mut events: Events, words: &[String], follow: bool) -> Res
         judge.mixer_starts(zero);
         let mut over = !follow;
         loop {
-            let step = life
-                .step(over, &mut Listens { judge: &mut judge, events: &mut events, players: players.as_ref(), zero })?;
+            let mut bad = None;
+            let step = life.step(
+                over,
+                &mut Listens { judge: &mut judge, events: &mut events, players: players.as_ref(), zero, bad: &mut bad },
+            )?;
+            bad.map_or(Ok(()), Err)?;
             match step {
                 Step::Block => (),
                 Step::NotYet => {
@@ -167,7 +185,7 @@ fn set(folder: &Path, mut events: Events, words: &[String], follow: bool) -> Res
     if !events.over {
         events.wrong.push("the file 'events.jsonl' has no end".into());
     }
-    events.finish(folder, &mut judge)?;
+    events.finish(folder, &mut judge, players.as_ref())?;
     let (verdict, wrong) = (Some(judge.finish()), std::mem::take(&mut events.wrong));
     let sent = players.map_or(Ok(Vec::new()), Players::finish)?;
     Ok(Found { lives, verdict, sent, wrong, took: begun.elapsed().as_secs_f64() })
@@ -256,62 +274,7 @@ impl std::fmt::Display for Found {
                 )?;
             }
         }
-        for sent in &self.sent {
-            let word = if sent.gave_up.is_some() {
-                "?  "
-            } else if sent.is_right() {
-                "yes"
-            } else {
-                "NO "
-            };
-            write!(f, "{word} player {:?}, life {}: ", sent.channel, sent.life)?;
-            if sent.life == 0 {
-                writeln!(f, "{} frames came when no player of the plan can have sent them", sent.frames)?;
-                continue;
-            }
-            if sent.unknown {
-                writeln!(f, "its beginning didn't come, so nobody can calculate it")?;
-                continue;
-            }
-            let left_out: u64 = sent.holes.iter().map(|(_, count)| count).sum();
-            writeln!(
-                f,
-                "{} of {} frames are the calculated ones in every bit. Each press counts {} frames earlier. {} times it left \
-                 something out, {left_out} frames in all, and {} presses said better where",
-                sent.same,
-                sent.frames,
-                sent.earlier,
-                sent.holes.len(),
-                sent.placed
-            )?;
-            if let Some(at) = sent.gave_up {
-                writeln!(
-                    f,
-                    "    from {at:.3} s on nothing is said: something is different, and the computer was too slow to find out why"
-                )?;
-            }
-            if sent.late_hands > 0 {
-                writeln!(
-                    f,
-                    "    {} times the hand on the wheel was read more than 1 ms late, and counted with the next block",
-                    sent.late_hands
-                )?;
-            }
-            for (step, later) in &sent.moved {
-                writeln!(f, "    {:?} at {:.3} s counted {later} frames later than it should", step.what, step.at)?;
-            }
-            if let Some(other) = &sent.first {
-                writeln!(f, "    the first other one is its frame {}, which came at {:.3} s:", other.frame, other.at)?;
-                writeln!(f, "    {:?} in place of {:?}", other.sent, other.calculated)?;
-                let holes = sent.holes.iter().rev().take(3);
-                holes
-                    .clone()
-                    .try_for_each(|(at, count)| writeln!(f, "      before frame {at}, {count} were left out"))?;
-                if let Some(step) = other.after {
-                    writeln!(f, "      the last press was {:?} at {:.3} s", step.what, step.at)?;
-                }
-            }
-        }
+        self.sent.iter().try_for_each(|sent| write!(f, "{sent}"))?;
         if let Some(verdict) = &self.verdict {
             writeln!(f, "\nWhat the judge says, whose clock is {LATER} s later than the one of the set:\n{verdict}")?;
             writeln!(f, "{}", verdict.table())?;
@@ -350,13 +313,7 @@ impl Found {
         });
         json!({
             "right": self.is_right(), "lives": self.lives.iter().map(life).collect::<Vec<_>>(), "judge": judge,
-            "players": self.sent.iter().map(|sent| json!({
-                "who": format!("{:?}", sent.channel), "life": sent.life, "right": sent.is_right(), "unknown": sent.unknown, "gave_up": sent.gave_up,
-                "guessed": sent.guessed.get(), "late_hands": sent.late_hands,
-                "frames": sent.frames, "same": sent.same, "earlier": sent.earlier, "holes": sent.holes, "placed": sent.placed,
-                "moved": sent.moved.iter().map(|(step, later)| json!([step.at, format!("{:?}", step.what), later])).collect::<Vec<_>>(),
-                "first": sent.first.as_ref().map(|other| json!({ "frame": other.frame, "at": other.at })),
-            })).collect::<Vec<_>>(),
+            "players": self.sent.iter().map(Sent::json).collect::<Vec<_>>(),
             "wrong": self.wrong, "took": self.took,
         })
     }

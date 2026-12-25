@@ -27,9 +27,10 @@ fn player(plan: &Plan, life: &Life, dice: &mut Dice, often: f64) -> Vec<Piece> {
 }
 
 /// A player as `deck-play` is on a computer like this. `often` blocks in a thousand come so late that some are left out.
-/// Says which ones too.
-fn busy(plan: &Plan, life: &Life, dice: &mut Dice, often: f64) -> (Vec<Piece>, Vec<(u64, u64)>) {
-    let mut holes = Vec::new();
+/// Says which ones too, and when the processor stood still.
+#[allow(clippy::type_complexity)]
+fn busy(plan: &Plan, life: &Life, dice: &mut Dice, often: f64) -> (Vec<Piece>, Vec<(u64, u64)>, Vec<(f64, f64)>) {
+    let (mut holes, mut stood) = (Vec::new(), Vec::new());
     let mut deck = Deck::new(life, Shelf::new(&plan.songs));
     let (mut frame, mut number) = (0, 0);
     let mut pieces = Vec::new();
@@ -38,6 +39,8 @@ fn busy(plan: &Plan, life: &Life, dice: &mut Dice, often: f64) -> (Vec<Piece>, V
         let mut late = dice.between(0.000_02, 0.000_4);
         if dice.chance(often / 1000.0) {
             late = dice.between(0.5, 6.0) * BLOCK;
+            let from = life.at + moment(frame) as f64 / 1e9;
+            stood.push((from, from + late));
         }
         let left_out = (late / BLOCK) as u64 * PIECE as u64;
         let now = moment(frame) + (late * 1e9) as u64;
@@ -51,17 +54,24 @@ fn busy(plan: &Plan, life: &Life, dice: &mut Dice, often: f64) -> (Vec<Piece>, V
         frame += PIECE as u64;
         number += PIECE as u64;
     }
-    (pieces, holes)
+    (pieces, holes, stood)
 }
 
+/// On a computer of which nobody has seen that it stood still.
 fn compare(plan: &Plan, pieces: &[Piece]) -> Sent {
+    compare_on(plan, pieces, &[])
+}
+
+/// `stood` says when a processor stood still, in seconds of the set.
+fn compare_on(plan: &Plan, pieces: &[Piece], stood: &[(f64, f64)]) -> Sent {
     let players = Players::new(plan);
+    stood.iter().for_each(|(from, to)| players.stood(*from, *to));
     players.starts(Channel::A, 1, plan.lives[0][0].at - 0.1);
     for (number, at, sound) in pieces {
         players.piece(Channel::A, 1, *number, sound, *at);
     }
     let mut all = players.finish().unwrap();
-    assert_eq!(all.len(), 1);
+    // Whatever no life can have sent comes first.
     all.remove(0)
 }
 
@@ -83,12 +93,12 @@ fn a_busy_computer_explains_what_it_did() {
     let (mut holes, mut gave_up, mut wrong) = (0, 0, 0);
     for seed in 0..16 {
         let plan = plan(seed, 40.0);
-        let (pieces, left_out) = busy(&plan, &plan.lives[0][0], &mut Dice::new(seed), 4.0);
+        let (pieces, left_out, stood) = busy(&plan, &plan.lives[0][0], &mut Dice::new(seed), 4.0);
         // A cable was out twice, so not everything has reached the mixer.
         let cable =
             |number: u64| [400, 5000].iter().any(|piece| (*piece..*piece + 90).contains(&(number / PIECE as u64)));
         let pieces: Vec<Piece> = pieces.into_iter().filter(|(number, ..)| !cable(*number)).collect();
-        let sent = compare(&plan, &pieces);
+        let sent = compare_on(&plan, &pieces, &stood);
         if !sent.is_right() {
             let gone = |holes: &[(u64, u64)]| holes.iter().map(|(_, count)| count).sum::<u64>();
             println!(
@@ -100,7 +110,7 @@ fn a_busy_computer_explains_what_it_did() {
                 sent.first
             );
         }
-        wrong += usize::from(!sent.is_right());
+        wrong += usize::from(sent.right() == Some(false));
         println!(
             "seed {seed}: {} holes, {:.0} s guessed, moved {:?}",
             sent.holes.len(),
@@ -215,13 +225,15 @@ fn a_hand_that_was_read_too_late_is_found_out() {
             vec![step(0.5, Do::Play), step(5.0, Do::Scratch(6.0, 200.0, 2.0)), step(13.0, Do::Edge(4.0, 90.0, 1.5))];
         let mut dice = Dice::of(seed, "hands");
         let mut deck = Deck::new(life, Shelf::new(&plan.songs));
-        let mut slept = (0, 0);
+        let (mut slept, mut stood, life_at) = ((0, 0), Vec::new(), life.at);
         let mut pieces = Vec::new();
         for number in 0..20 * u64::from(RATE) / PIECE as u64 {
             let frame = number * PIECE as u64;
             let now = moment(frame) + 20_000;
             if slept.1 == 0 && dice.chance(0.003) {
                 slept = (now.saturating_sub((dice.between(0.0, 6.0) * 1e6) as u64), 1 + dice.below(3));
+                let at = |time| life_at + time as f64 / 1e9;
+                stood.push((at(slept.0), at(moment(frame + ((slept.1 - 1) * PIECE) as u64) + 20_000)));
             }
             if slept.1 > 0 {
                 deck.hands_until(slept.0);
@@ -231,21 +243,23 @@ fn a_hand_that_was_read_too_late_is_found_out() {
             deck.piece(now, &mut sound);
             pieces.push((frame, plan.lives[0][0].at + now as f64 / 1e9 + 0.0001, sound));
         }
-        let sent = compare(&plan, &pieces);
+        let sent = compare_on(&plan, &pieces, &stood);
         println!(
             "seed {seed}: {} times, {:.0} s guessed, {:?} {:?}",
-            sent.late_hands,
+            sent.late_hands.len(),
             sent.guessed.get(),
             sent.moved,
             sent.first
         );
         assert!(sent.is_right() && sent.same == sent.frames, "seed {seed}: {sent:?}");
-        late += sent.late_hands;
+        late += sent.late_hands.len();
+        // When nothing was seen from outside, it is a fault of the player.
+        assert_eq!(compare(&plan, &pieces).right(), Some(sent.late_hands.is_empty()), "seed {seed}");
         // A number that no hand can have made is still found, in the middle of the same scratch.
         let wrong = 8 * u64::from(RATE) / PIECE as u64;
         let number = &mut pieces[wrong as usize].2[100][0];
         *number = f32::from_bits(number.to_bits() ^ 1);
-        let first = compare(&plan, &pieces).first.map(|other| other.frame);
+        let first = compare_on(&plan, &pieces, &stood).first.map(|other| other.frame);
         assert_eq!(first, Some(wrong * PIECE as u64 + 100), "seed {seed}");
     }
     assert!(late > 5, "{late}");
