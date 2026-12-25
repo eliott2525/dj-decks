@@ -19,6 +19,8 @@ const ABOUT: i64 = 20_000;
 const LITTLE: i64 = 100;
 /// A request without a reply is given up after this.
 const NO_REPLY: u64 = 100_000;
+/// The clock of a board goes round after 71.6 minutes. Half of that is the most that two messages can tell apart.
+const HALF_ROUND: u32 = u32::MAX / 2;
 
 /// A message of one kind of board.
 pub(crate) trait Said: Copy + PartialEq {
@@ -205,6 +207,7 @@ impl<M: Said> Listener<M> {
                 return None;
             }
         };
+        let since = now.saturating_sub(link.heard);
         (link.heard, link.bad, link.silent) = (now, false, false);
         self.counts.messages += 1;
         let head = message.head();
@@ -217,8 +220,12 @@ impl<M: Said> Listener<M> {
         let before = board.last;
         let old = before.head();
         let passed = head.time.wrapping_sub(old.time);
-        if head.boot != old.boot || passed > u32::MAX / 2 {
-            self.let_all_go(now, Away::Restarted, hear);
+        // Or the player didn't read for so long that the clock can have gone round, and then a new message looks old. For the
+        // board nothing has happened.
+        let half = u64::from(HALF_ROUND);
+        if head.boot != old.boot || u64::from(passed) > half || since.saturating_sub(passed.into()) > half {
+            let away = if head.boot == old.boot && since > half { Away::Silent } else { Away::Restarted };
+            self.let_all_go(now, away, hear);
             self.begin(now, message);
             return None;
         }

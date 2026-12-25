@@ -389,6 +389,25 @@ fn a_slider_that_was_closed_while_the_program_was_frozen_is_never_heard() {
     }
 }
 
+/// The board counts microseconds, and its clock goes round after 71.6 minutes. Whatever that makes of a long stop, the music is
+/// soon back, and a slider that was closed meanwhile isn't heard.
+#[test]
+fn after_a_stop_of_an_hour_or_two_the_music_is_soon_back() {
+    for seed in 0..4 {
+        for minutes in [30, 40, 70, 71, 73, 80, 100, 110, 150] {
+            let mut world = World::playing(seed);
+            world.freeze(minutes * 60_000);
+            let after = world.until_heard(1000);
+            assert!(after <= 400, "{after} ms after {minutes} minutes");
+            world.freeze(minutes * 30_000);
+            world.board.turn(Knob::SliderA, 0);
+            world.freeze(minutes * 30_000);
+            world.is_silent(1500, "the slider was closed while the program stood still");
+            assert_eq!(world.opened_with, Some(0.0), "{minutes} minutes");
+        }
+    }
+}
+
 /// The slider was on its slow way up when the program stood still. Nobody hears the rest of that way, so it is left out.
 #[test]
 fn the_mixer_opens_only_when_every_control_is_at_its_knob() {
