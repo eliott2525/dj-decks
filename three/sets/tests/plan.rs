@@ -3,7 +3,7 @@
 use deck_sets::plan::count::{KINDS, MOMENTS, count};
 use deck_sets::plan::follow::Event;
 use deck_sets::plan::world::{World, apart, silences};
-use deck_sets::plan::{Do, Failure, Plan, Trouble, What, Who};
+use deck_sets::plan::{Do, Failure, Plan, Step, Trouble, What, Who};
 use mixer_core::{Channel, Control};
 use std::collections::{BTreeMap, HashSet};
 use std::sync::Mutex;
@@ -420,5 +420,27 @@ fn planted_mistakes_are_found() {
         late.for_each(|t| t.value = 0.0);
     };
     says(&closed, "for no reason");
+    // The deck of the first song is A or B, and it plays 30 s later.
+    let load = |p: &mut Plan| {
+        for (n, on) in Channel::ALL.into_iter().enumerate() {
+            let song = p.songs.iter().position(|song| song.on == on).unwrap();
+            let life = &mut p.lives[n][0];
+            let next = life.steps.partition_point(|step| step.at < 30.0);
+            life.steps.insert(next, Step { at: 30.0, what: Do::Load(song) });
+        }
+    };
+    says(&load, "while the room hears");
+    let strange =
+        |p: &mut Plan| p.lives[0][0].steps[0].what = Do::Load(p.songs.iter().position(|s| s.on == Channel::B).unwrap());
+    says(&strange, "from the stick of the other one");
+    says(&|p| p.lives[1][0].until += 1.0, "for no reason");
+    let at = plan.turns[300].at;
+    says(&|p| p.turns[300..600].iter_mut().for_each(|t| t.at = at), "more than 256 turns");
+    // Whatever is pressed then, the player stands still, or its stick is gone.
+    let fails = |what: What| {
+        move |p: &mut Plan| p.failures.insert(0, Failure { at: 0.0, lasts: 900.0, what, moment: String::new() })
+    };
+    says(&fails(What::Freeze(Who::Player(Channel::A))), "stands still and gets");
+    says(&fails(What::Stick(Channel::B)), "without its stick");
     says(&|p| p.songs[3].bpm *= 1.0002, "ms apart");
 }
