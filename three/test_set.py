@@ -30,7 +30,8 @@ WHOLE = "The set came to its end, and no program ended or stood still by itself"
 
 
 def evening(plan, mixer_says=True):
-    """The events of a set that went as it should. Two failures may only be at the same time when one of them is `hands`."""
+    """The events of a set that went as it should. Two failures may only be at the same time when one of them is `hands` or
+    concerns the mixer."""
     end = plan["seconds"]
     events = [{"at": 0, "what": "set"}, {"at": -2.0, "what": "starts", "who": "mixer", "life": 1}]
     for who, lives in plan["lives"].items():
@@ -38,7 +39,7 @@ def evening(plan, mixer_says=True):
             events.append({"at": life["at"] - 0.1, "what": "starts", "who": who, "life": number})
             how = "end" if life["until"] == end else "crash"
             events.append({"at": life["until"], "what": "ends", "who": who, "life": number, "how": how, "code": 0 if how == "end" else -9})
-    connections, losses = {"A": 1, "B": 1}, 0
+    connections, losses, mixer = {"A": 1, "B": 1}, 0, 1
     at = 0.2
     failures = plan["failures"]
     for number, one in enumerate(failures):
@@ -51,6 +52,14 @@ def evening(plan, mixer_says=True):
         states, says, card = {"A": "playing", "B": "playing"}, [], "running"
         for number, one in enumerate(failures):
             begin, over = one["at"], one["at"] + one["lasts"]
+            if one["who"] == "mixer":
+                if one["what"] == "crash" and at >= over and number not in done:
+                    # The new one has counted nothing yet.
+                    events += [{"at": begin + 0.01, "what": "ends", "who": "mixer", "life": mixer, "how": "crash", "code": -9},
+                               {"at": over, "what": "starts", "who": "mixer", "life": mixer + 1}]
+                    mixer, connections, losses = mixer + 1, {"A": 1, "B": 1}, 0
+                    done.add(number)
+                continue
             if one["what"] in ("crash", "freeze", "cable") and begin + 0.1 <= at < over + 0.05:
                 states[one["who"]] = "stopped"
                 other = "B" if one["who"] == "A" else "A"
@@ -65,12 +74,12 @@ def evening(plan, mixer_says=True):
         players = [{"state": states[who], "stops": connections[who] - 1, "connections": connections[who], "jumps": 0} for who in "AB"]
         look = {"open": True, "card": card, "losses": losses, "late": 0, "left_out": 0, "closed": 0, "not_saved": 0,
                 "players": players, "says": says if mixer_says else []}
-        # Nobody asks the mixer while the hands are away.
-        if not any(one["what"] == "hands" and one["at"] <= at < one["at"] + one["lasts"] + 0.02 for one in failures):
-            events.append({"at": round(at, 3), "what": "seen", "life": 1, "look": look})
+        # Nobody asks the mixer while the hands are away, and it answers nobody while it is away itself.
+        if not any((one["what"] == "hands" or one["who"] == "mixer") and one["at"] <= at < one["at"] + one["lasts"] + 0.02 for one in failures):
+            events.append({"at": round(at, 3), "what": "seen", "life": mixer, "look": look})
         at += 0.05
     events += [{"at": one["at"] + one["lasts"] + 0.01, "what": "told", "number": 2} for one in failures if one["what"] == "hands"]
-    events.append({"at": end + 0.1, "what": "ends", "who": "mixer", "life": 1, "how": "end", "code": 0})
+    events.append({"at": end + 0.1, "what": "ends", "who": "mixer", "life": mixer, "how": "end", "code": 0})
     events.append({"at": end + 0.1, "what": "end", "whole": True})
     return sorted(events, key=lambda event: event["at"])
 
@@ -257,6 +266,37 @@ class Verdicts(unittest.TestCase):
         for event in self.seen(events, 18, 41):
             event["look"]["players"][B]["stops"] += 1
         self.assertWrong(self.GAP, events, plan=plan)
+
+    def test_a_mixer_that_is_away_when_the_hands_come_back(self):
+        # It has nothing to say about a cable then, and nobody can know any more whether a short one was out.
+        for at, lasts, unseen in [(9, 9, False), (9, 1, True)]:
+            for kind, since, away in [("crash", 9.6, 1), ("freeze", 13.5, 3), ("crash", 13, 3.5)]:
+                hands, cable = small.failure(8, "hands", None, 6), small.failure(at, "cable", "A", lasts)
+                plan = small.plan(SONGS, 40, hands, cable, small.failure(since, kind, "mixer", away), small.failure(30, "cable", "B"))
+                events = evening(plan)
+                for event in self.seen(events, since, at + lasts):
+                    event["look"]["says"] = ["Player A hasn't come yet."] if kind == "crash" else event["look"]["says"]
+                found = wrong(plan, events)
+                self.assertNotIn("The mixer says what is missing", found, (at, kind))
+                if unseen and since + away > 15:
+                    self.assertNotIn("Every planned failure really happened", found, (at, kind))
+        # Alone, it still has to say it as soon as somebody asks again.
+        plan = small.plan(SONGS, 40, small.failure(8, "hands", None, 6), small.failure(9, "cable", "A", 9))
+        self.assertWrong("The mixer says what is missing", evening(plan, mixer_says=False), plan=plan)
+
+    def test_what_a_player_did_while_nobody_could_ask_is_counted(self):
+        # One failure explains one gap and one new connection of its own player, and no more.
+        for kind, who, count, more, right in [
+            ("cable", "A", "stops", 0, True), ("cable", "A", "stops", 1, False), ("cable", "A", "connections", 5, False),
+            ("cable", "A", "jumps", 1, False), ("freeze", "A", "connections", 1, False),
+            ("card_stalls", None, "stops", 1, True), ("card_stalls", None, "connections", 1, False),
+            ("freeze", "mixer", "jumps", 1, True), ("freeze", "mixer", "jumps", 2, False),
+        ]:
+            plan = small.plan(SONGS, 40, small.failure(10, "hands", None, 8), small.failure(12, kind, who, 1), small.failure(30, "cable", "B"))
+            events = evening(plan)
+            for event in self.seen(events, 18, 41):
+                event["look"]["players"][0][count] += more
+            self.assertEqual(self.GAP not in wrong(plan, events), right, (kind, who, count, more))
 
     def test_a_computer_that_was_busy(self):
         plan = small.plan(SONGS, 20, small.failure(10, "busy", None, 2))

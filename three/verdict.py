@@ -40,6 +40,17 @@ SHARE = 0.5
 # mixer/program/src/desk.rs. The card can have been away for a little less than the hands know, so this is a bit shorter.
 ASKS_AGAIN = 0.095
 
+# So much one failure adds at most to what the mixer counts of a player: its gaps, lost pieces and new connections. Measured in
+# the real sets, 132 failures that were alone. What fails at one player adds nothing to the other one.
+ADDS = {
+    "crash": {"stops": 1, "connections": 1},
+    "cable": {"stops": 1, "connections": 1},
+    "freeze": {"stops": 1},
+    "card": {"stops": 1},
+    "card_stalls": {"stops": 1},
+}
+A_FROZEN_MIXER_ADDS = {"stops": 2, "jumps": 1}
+
 # What is missing when no player is: the card itself, and the outputs that the mixer keeps closed.
 CARD = "card"
 
@@ -210,6 +221,13 @@ class Evening:
         away = [one for one in self.failures if one.kind == "hands" and one.begins is not None]
         return next((self._until(one) for one in away if one.begins <= at < self._until(one)), at)
 
+    def _asked(self, since, seconds):
+        """When somebody could ask the mixer for so long in all since this moment."""
+        until = since + seconds
+        while (more := since + seconds + self._unasked(since, until)) > until + 1e-6:
+            until = more
+        return until
+
     def _beside(self, one, since, until):
         """Other failures in this time that can hide what this one does, or do the same."""
         return [
@@ -222,6 +240,10 @@ class Evening:
     def _proof(self, one):
         """Whether a failure happened that only the mixer can see."""
         first, after = self.before(one.begins), self.between(one.begins, self._asks(self._until(one)) + BACK)
+        if not after and one.kind in ("cable", "card", "card_stalls"):
+            # Nobody could ask, and then the mixer itself was away. When it comes back it has forgotten all of it.
+            one.proof = None
+            return
         changed = lambda count: any(at["life"] != first["life"] or count(at["look"]) != count(first["look"]) for at in after)
         if one.kind == "cable" and first:
             player = "AB".index(one.who)
@@ -319,6 +341,19 @@ class Evening:
             return "planned"
         return None
 
+
+    def adds(self, who, count, since, until):
+        """How much the failures of the plan can have added to this count of a player in this time."""
+        most = 0
+        for one in self.failures:
+            if one.begins is not None and one.begins - 0.01 <= until and since <= self._until(one) + BACK:
+                if one.kind == "busy":
+                    return float("inf")
+                if one.who == "mixer":
+                    most += A_FROZEN_MIXER_ADDS.get(count, 0)
+                elif one.who in (who, None):
+                    most += ADDS.get(one.kind, {}).get(count, 0)
+        return most
 
     def slowed(self, who, since, until):
         """Why this player can have been late in this time: `planned`, `busy` or None. A cable that is out is no reason."""
@@ -436,8 +471,15 @@ def _surprises(evening):
         for who, one, two in zip("AB", before["look"]["players"], after["look"]["players"]):
             for count, text in [("stops", "had a gap"), ("jumps", "lost pieces on the way"), ("connections", "connected again")]:
                 # It was at some moment between the two looks, and they are far apart when nobody could ask.
-                if two[count] > one[count] and (reason := evening.reason(after["at"], who, before["at"])) != "planned":
-                    found.append((after["at"], f"player {who} {text}", reason))
+                more, since, until = two[count] - one[count], before["at"], after["at"]
+                if more <= 0:
+                    continue
+                reason = evening.reason(until, who, since)
+                if reason == "planned" and evening._unasked(since, until) and more > evening.adds(who, count, since, until):
+                    # Nobody saw them one by one, so they are counted: the plan explains only so many.
+                    reason, text = "busy" if evening.late_pieces(since, until) else None, f"{text}, {more} times"
+                if reason != "planned":
+                    found.append((until, f"player {who} {text}", reason))
         for count, text in [("losses", "the card was gone"), ("left_out", "the card got no block"), ("late", "a block came too late")]:
             if after["look"][count] > before["look"][count]:
                 reason = evening.lost_a_block(after["at"])
@@ -533,7 +575,7 @@ def judge(plan, events, samples=None, reports=None):
     mute, slowest, heard = [], 0.0, 0
     for one in evening.failures:
         lasted = evening._until(one) - one.sure - evening._unasked(one.sure, evening._until(one)) if one.proof and one.sure is not None else 0
-        beside = evening._beside(one, one.begins - BACK, one.begins + SAYS) if one.sentence() and lasted > SAYS else ()
+        beside = evening._beside(one, one.begins - BACK, evening._asked(one.begins, SAYS)) if one.sentence() and lasted > SAYS else ()
         if one.sentence() and lasted > SAYS and all(other.kind == "hands" for other in beside):
             if one.said_after is None or one.said_after > SAYS:
                 needed = lasted if one.said_after is None else one.said_after
