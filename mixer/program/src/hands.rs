@@ -6,9 +6,11 @@
 //!
 //! - `turn NAME VALUE` moves one control, such as `turn Slider(A) 0.5`. The names are those of [`Control`];
 //! - `pull A` ends the connection of a player;
+//! - `card out` takes the pretend card away, and its driver says so. `card stalls` does it without a word. `card in` brings
+//!   it back;
 //! - `look N` is answered with one line of JSON, in which `answer` is N.
 
-use crate::card::Told;
+use crate::card::{OUT, STALLED, THERE, Told};
 use crate::clock::Clock;
 use crate::input::Line;
 use mixer_core::Control;
@@ -177,12 +179,22 @@ impl Hands {
                 }
                 Ok(None)
             }
+            ["card", what] => {
+                let card = match *what {
+                    "in" => THERE,
+                    "out" => OUT,
+                    "stalls" => STALLED,
+                    _ => return Err("the card can be in, out or stalls".into()),
+                };
+                self.told.card.store(card, Ordering::Relaxed);
+                Ok(None)
+            }
             ["look", number] => {
                 let number: u64 = number.parse().map_err(|_| "look needs a number")?;
                 let now = self.clock.now();
                 Ok(Some(self.json(number, &self.shared.look(watch, now), now)))
             }
-            _ => Err("it can be turn, ready, pull or look".into()),
+            _ => Err("it can be turn, ready, pull, card or look".into()),
         }
     }
 
