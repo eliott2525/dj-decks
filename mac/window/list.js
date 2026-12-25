@@ -126,7 +126,20 @@ app.part('list', () => {
   // Where the hand was in each playlist, for when it comes back.
   const places = new Map()
 
-  function take(want, answer) {
+  // The places that the owner has taken out, until the program has said so: {open, items}. Their rows go at once, so the
+  // next press is about the next song, however fast the hand is. `newest` is the last answer, with these places in it.
+  const leaving = new Set()
+  let newest = null
+  function withoutLeaving({ open }, answer) {
+    const gone = new Set([...leaving].flatMap(one => one.open === open ? one.items : []))
+    if (!answer.items || !gone.size) return answer
+    const left = answer.items.map((_, n) => n).filter(n => !gone.has(answer.items[n]))
+    return { ids: left.map(n => answer.ids[n]), items: left.map(n => answer.items[n]) }
+  }
+
+  function take(want, all) {
+    newest = all
+    const answer = withoutLeaving(want, all)
     const before = shown, was = names, name = names[lead], held = names[anchor], from = lead, top = list.scrollTop
     const same = before && ['open', 'words', 'by', 'down', 'check'].every(what => before[what] === want[what])
     if (before && !before.words && !before.check && !same) places.set(before.open, { name, top, touched })
@@ -135,7 +148,7 @@ app.part('list', () => {
     const only = want.check && found.map((id, n) => n).filter(n => doubted(found[n]))
     ids = only ? only.map(n => found[n]) : found
     items = only && answer.items ? only.map(n => answer.items[n]) : answer.items
-    numbers = own() && items && (want.words || want.by || want.check) ? new Map(app.playlist().items.map((item, n) => [item, n + 1])) : null
+    numbers = own() && items && (want.words || want.by || want.check) ? new Map(withoutLeaving(want, app.playlist()).items.map((item, n) => [item, n + 1])) : null
     // The numbers of the places take their width from the bars.
     numbered = !own() || !items ? 0 : app.playlist().ids.length > 999 ? 2 : 1
     list.classList.toggle('own', numbered > 0)
@@ -447,7 +460,8 @@ app.part('list', () => {
     const all = name === undefined ? [] : !chosen.has(name) || chosen.size === 1 ? [n] : names.flatMap((name, n) => chosen.has(name) ? [n] : [])
     const songs = all.map(n => ids[n])
     return {
-      ids: songs, items: own() && items ? all.map(n => items[n]) : null, from: app.open,
+      // While another list is still on its way, the hand is on the one that is shown.
+      ids: songs, items: items ? all.map(n => items[n]) : null, from: shown?.open,
       label: songs.length === 1 ? app.songs.get(songs[0])?.title ?? 'Unknown song' : amount(songs.length),
     }
   }
@@ -689,7 +703,7 @@ app.part('list', () => {
       for (const deck of only === null ? [] : app.view === 'one' ? [0] : [0, 1]) {
         first.push({ name: 'Load on deck ' + 'AB'[deck], run() { load(deck, only) } })
       }
-      if (held.items) first.push({ name: `Take out of “${app.playlist().name}”`, run() { remove(held) } })
+      if (held.items) first.push({ name: `Take out of “${app.playlist(held.from)?.name}”`, run() { remove(held) } })
       if (held.ids.length === 1 && app.about && app.songs.has(held.ids[0])) first.push({ name: 'About this song', run() { app.about(held.ids[0]) } })
       if (first.length) rows.unshift(...first, null)
     }
@@ -740,12 +754,18 @@ app.part('list', () => {
   }
 
   function remove(held) {
-    const id = held.from
+    const id = held.from, going = { open: id, items: held.items }
+    leaving.add(going)
+    take(shown, newest)
     // What another command took out meanwhile is no longer in the way.
     app.change('playlistRemove', () => {
       const there = new Set(app.playlist(id)?.items), left = held.items.filter(item => there.has(item))
       return left.length && { id, items: left }
-    }).catch(() => {})
+    }).then(() => leaving.delete(going), () => {
+      // They are still in the playlist, so they come back.
+      leaving.delete(going)
+      if (shown.open === id) take(shown, newest)
+    })
   }
 
   // `before` is worked out from the newest answer, because the hand can be faster than the program.
@@ -922,7 +942,7 @@ app.part('list', () => {
       if (!event.repeat) afterAnswer(() => choice(cells.get(lead)?.add ?? list, hand()))
     } else if (key === 'Enter') { if (!event.repeat) afterAnswer(id => load(free(), id)) }
     else if (key === ' ' && shift) { if (!event.repeat) afterAnswer(id => listen(id)) }
-    else if (['Backspace', 'Delete'].includes(key) && own() && items && ids.length) {
+    else if (['Backspace', 'Delete'].includes(key) && items && ids.length) {
       if (!event.repeat && !reveal()) remove(hand())
     } else if (key === 'Escape') {
       if (heard()) quiet()

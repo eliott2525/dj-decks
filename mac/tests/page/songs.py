@@ -17,6 +17,13 @@ def titles(page, most=8):
         .map(one => one.querySelector('b').textContent)''', most)
 
 
+def ids_of(page, most):
+    """The songs of the first rows, as the page shows them."""
+    return page.evaluate("""most => [...document.querySelectorAll('#sheet > [role=option]:not([hidden])')]
+        .sort((a, b) => a.getAttribute('aria-posinset') - b.getAttribute('aria-posinset')).slice(0, most)
+        .map(one => one.cell.id)""", most)
+
+
 def chosen(page):
     """The places of the chosen rows, as far as they are on the screen."""
     return page.evaluate('''() => [...document.querySelectorAll('#sheet > [aria-selected=true]:not([hidden])')]
@@ -543,6 +550,82 @@ def test_songs_leave_a_playlist_and_the_next_one_is_chosen(page):
         page.keyboard.press('Backspace')
     quiet(page)
     assert len(asked(page, 'playlistRemove')) == sent
+
+
+def test_songs_leave_faster_than_the_answers(page):
+    open_list(page, 'Closing', 12)
+    before = playlist(page, 'Closing')
+    page.evaluate('pretend.slow = 400')
+    row(page, 2).click(position={'x': 200, 'y': 20})
+    sent = len(asked(page, 'playlistRemove'))
+    for _ in range(3):
+        page.keyboard.press('Backspace')
+    # Each press is about the next song, and the rows are gone before the first answer.
+    assert ids_of(page, 9) == before[:2] + before[5:] and chosen(page) == [2]
+    assert playlist(page, 'Closing') == before
+    page.wait_for_timeout(1500)
+    assert playlist(page, 'Closing') == before[:2] + before[5:] and ids_of(page, 9) == before[:2] + before[5:]
+    assert len(asked(page, 'playlistRemove')) == sent + 3
+    # In another order too, and a move right behind it.
+    left = playlist(page, 'Closing')
+    order(page, 'BPM')
+    until(page, 'document.querySelector("#listSort").textContent === "BPM ↑"')
+    page.wait_for_timeout(600)
+    sorted_ids = ids_of(page, 9)
+    assert sorted_ids != left and sorted(sorted_ids) == sorted(left)
+    row(page, 0).click(position={'x': 200, 'y': 20})
+    page.keyboard.press('Backspace')
+    page.keyboard.press('Backspace')
+    assert ids_of(page, 7) == sorted_ids[2:]
+    # The numbers of the places close up as well.
+    assert sorted(page.evaluate('[...document.querySelectorAll(".row:not([hidden]) .place")].map(one => +one.textContent)')) == [1, 2, 3, 4, 5, 6, 7]
+    page.wait_for_timeout(1500)
+    left = [one for one in left if one not in sorted_ids[:2]]
+    assert playlist(page, 'Closing') == left and ids_of(page, 7) == sorted_ids[2:]
+    order(page, 'Playlist order')
+    row(page, 0).click(position={'x': 200, 'y': 20})
+    page.keyboard.press('Backspace')
+    page.keyboard.press('Alt+ArrowDown')
+    page.wait_for_timeout(1300)
+    assert playlist(page, 'Closing') == [left[2], left[1], *left[3:]] == ids_of(page, 6)
+
+
+def test_songs_that_could_not_leave_come_back(page):
+    open_list(page, 'Closing', 12)
+    before = playlist(page, 'Closing')
+    page.evaluate("""() => {
+      pretend.slow = 200
+      pretend.answers.playlistRemove = () => { throw Error('The disk is full.') }
+    }""")
+    row(page, 0).click(position={'x': 200, 'y': 20})
+    page.keyboard.press('Backspace')
+    page.keyboard.press('Backspace')
+    assert ids_of(page, 10) == before[2:]
+    expect(page.locator('#say')).to_contain_text('The disk is full.')
+    until(page, 'document.querySelectorAll(".row:not([hidden])").length === 12')
+    assert ids_of(page, 12) == before == playlist(page, 'Closing')
+
+
+@opens(before="""program => {
+  const search = program.answers.search
+  program.answers.search = async args => {
+    if (args.playlist) await new Promise(done => setTimeout(done, program.late ?? 0))
+    return search(args)
+  }
+}""")
+def test_the_key_takes_out_what_the_hand_sees(page):
+    # Another playlist is open, and its songs are still on their way. The numbers of the places are the same in both.
+    open_list(page, 'Closing', 12)
+    order(page, 'BPM')
+    open_list(page, 'Warm-up', 40)
+    before, other = playlist(page, 'Warm-up'), playlist(page, 'Closing')
+    seen = ids_of(page, 1)[0]
+    page.evaluate('pretend.late = 500')
+    page.evaluate("""() => app.browse(app.playlists.find(one => one.name === 'Closing').key)""")
+    page.locator('#list').press('Backspace')
+    assert ids_of(page, 1)[0] != seen
+    quiet(page)
+    assert playlist(page, 'Closing') == other and playlist(page, 'Warm-up') == [one for one in before if one != seen]
 
 
 def test_a_song_that_is_there_twice(page):
