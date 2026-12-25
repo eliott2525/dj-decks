@@ -23,6 +23,8 @@ pub enum Way {
     DelayGrows,
     /// The mixer believes that every player has the clock of its card, and looks at no moment.
     NotCorrected,
+    /// A player that was away for longer than 0.3 s isn't let in again.
+    StaysAway,
 }
 
 #[derive(Debug, Clone)]
@@ -30,6 +32,8 @@ pub struct Wrong {
     way: Way,
     late: Vec<Frame>,
     at: usize,
+    /// When the last piece came, and whether the player was away.
+    last: Option<(Nanos, bool)>,
     /// The first moment, and the frames since then.
     since: Option<(Nanos, u64)>,
 }
@@ -37,7 +41,7 @@ pub struct Wrong {
 impl Wrong {
     pub fn new(way: Way) -> Wrong {
         let late = if let Way::Late(_, frames) = way { vec![[0.0; 2]; frames] } else { Vec::new() };
-        Wrong { way, late, at: 0, since: None }
+        Wrong { way, late, at: 0, last: None, since: None }
     }
 
     /// Changes what a mixer has made of `sound`.
@@ -57,7 +61,7 @@ impl Wrong {
                 Way::EarsIntoRoom(loud) => (0..2).for_each(|i| out[i] += out[i + 2] * loud),
                 Way::PastCue(loud) => (0..2).for_each(|i| out[i + 2] += both[i] * loud),
                 Way::Louder(loud) => out.iter_mut().for_each(|x| *x *= loud),
-                Way::DelayGrows | Way::NotCorrected => (),
+                Way::DelayGrows | Way::NotCorrected | Way::StaysAway => (),
             }
         }
     }
@@ -71,6 +75,12 @@ impl Wrong {
                 let (first, count) = self.since.unwrap_or((now, 0));
                 self.since = Some((first, count + frames as u64));
                 first + count * 1_000_000_000 / u64::from(RATE)
+            }
+            Way::StaysAway => {
+                let away = self.last.is_some_and(|(last, away)| away || now.saturating_sub(last) > 300_000_000);
+                self.last = Some((now, away));
+                // Pieces that seem to be a second old say nothing about where the player is now, so nothing begins.
+                if away { now.saturating_sub(1_000_000_000) } else { now }
             }
             _ => now,
         }

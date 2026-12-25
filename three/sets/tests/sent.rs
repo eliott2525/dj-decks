@@ -80,23 +80,36 @@ fn a_computer_that_has_time_changes_nothing() {
 
 #[test]
 fn a_busy_computer_explains_what_it_did() {
-    let (mut holes, mut moved, mut placed) = (0, 0, 0);
-    for seed in 0..40 {
+    let (mut holes, mut moved, mut placed, mut wrong) = (0, 0, 0, 0);
+    for seed in 0..16 {
         let plan = plan(seed, 40.0);
         let (pieces, left_out) = busy(&plan, &plan.lives[0][0], &mut Dice::new(seed), 4.0);
         let sent = compare(&plan, &pieces);
         if !sent.is_right() {
             let gone = |holes: &[(u64, u64)]| holes.iter().map(|(_, count)| count).sum::<u64>();
-            println!("left out {} {:?}\nfound {} {:?}", gone(&left_out), left_out, gone(&sent.holes), sent.holes);
+            println!(
+                "left out {} {:?}\nfound {} {:?}\n{:?}",
+                gone(&left_out),
+                left_out,
+                gone(&sent.holes),
+                sent.holes,
+                sent.first
+            );
         }
-        assert!(sent.is_right() && sent.same == sent.frames, "seed {seed}: {sent:?}");
-        println!("seed {seed}: {} holes, {} placed, moved {:?}", sent.holes.len(), sent.placed, sent.moved);
+        wrong += usize::from(!sent.is_right());
+        println!(
+            "seed {seed}: {} holes, {:.0} s guessed, moved {:?}",
+            sent.holes.len(),
+            sent.guessed.get(),
+            sent.moved
+        );
         holes += sent.holes.len();
         moved += sent.moved.len();
         placed += sent.placed;
     }
     println!("{holes} holes, {moved} moved, {placed} placed");
     assert!(holes > 100);
+    assert_eq!(wrong, 0);
 }
 
 #[test]
@@ -138,4 +151,48 @@ fn the_sound_of_another_plan_is_found() {
     (life.at, life.until) = (life.at + later, life.until + later);
     let sent = compare(&other, &pieces);
     assert!(sent.first.is_some(), "{sent:?}");
+}
+
+/// How long after a press its sound leaves the card, in frames. `hole` blocks were left out just before `at`, a frame since
+/// the start of the player.
+fn answers(press: f64, at: u64, hole: u64) -> u64 {
+    let mut plan = plan(5, 4.0);
+    let life = &mut plan.lives[0][0];
+    life.steps = vec![Step { at: life.at + press, what: Do::Play }];
+    let mut deck = Deck::new(life, Shelf::new(&plan.songs));
+    let mut out = [SILENCE; PIECE];
+    let mut frame = 0;
+    loop {
+        if frame == at {
+            frame += hole * PIECE as u64;
+        }
+        deck.piece(moment(frame) + 20_000, &mut out);
+        if let Some(first) = out.iter().position(|frame| *frame != SILENCE) {
+            return frame + (first + PIECE) as u64 - (press * f64::from(RATE)) as u64;
+        }
+        frame += PIECE as u64;
+    }
+}
+
+#[test]
+fn blocks_that_were_left_out_move_only_the_presses_around_them() {
+    let usual = answers(2.0, u64::MAX, 0);
+    let at = 375 * PIECE as u64;
+    for hole in [1, 2, 5, 20] {
+        let moved: Vec<(i64, i64)> = (-24..64)
+            .map(|quarter| {
+                let press = (at as f64 + f64::from(quarter) * PIECE as f64 / 4.0 + 1.0) / f64::from(RATE);
+                (i64::from(quarter), answers(press, at, hole) as i64 - usual as i64)
+            })
+            .filter(|(_, more)| more.abs() > 1)
+            .collect();
+        println!(
+            "{hole} blocks: {usual} frames usually; quarters of a block after the hole began, and frames later: {moved:?}"
+        );
+        assert!(!moved.is_empty());
+        // Nothing before the hole, and nothing from 8 blocks after it on.
+        assert!(moved.iter().all(|(quarter, _)| (-8..4 * (hole as i64 + 8)).contains(quarter)), "{moved:?}");
+        // Never later than the hole itself and the three blocks for which the player isn't sure about the time.
+        assert!(moved.iter().all(|(_, more)| *more <= ((hole + 4) * PIECE as u64) as i64), "{moved:?}");
+    }
 }

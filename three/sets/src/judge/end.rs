@@ -19,6 +19,13 @@ const MEAN: f64 = 3.0;
 /// The longest time until everything is back, in seconds.
 const BACK: f64 = 1.0;
 
+/// The players say goodbye a little before the end of the set.
+const ENDS: Nanos = 100_000_000;
+/// How far around a moment at which the computer stood still its effect can be seen, in seconds. After that the delay comes
+/// back by a thousandth, and until then the card or a player may have left out a piece of 256 frames, which is 5.3 ms.
+const STOOD: f64 = 0.3;
+const LEFT_OUT: f64 = 0.0054;
+
 /// What a failure can be the reason of.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Of {
@@ -83,11 +90,43 @@ impl Judge {
         })
     }
 
+    /// From when on this silence has no reason any more. The failures may follow each other, but a silence that goes on after
+    /// the last of them is a player that never came back.
+    fn without_reason(&self, gap: &Gap) -> Option<f64> {
+        let (mut from, to) = (seconds(gap.from), seconds(gap.to));
+        // The failures are in no order here, so it looks again as long as one of them explains more.
+        loop {
+            let these = self.failures.iter().filter(|one| explains(one.what, Of::Silence(gap.channel)));
+            let now = these.filter(|one| one.at - BEFORE <= from).map(|one| one.at + one.lasts + AFTER);
+            let until = now.fold(from, f64::max);
+            if until >= to {
+                return None;
+            }
+            if until == from {
+                if self.stood_still(from, to) && to - from < STOOD {
+                    return None;
+                }
+                return Some(from);
+            }
+            from = until;
+        }
+    }
+
+    /// Whether the computer had no time around then.
+    fn stood_still(&self, from: f64, to: f64) -> bool {
+        self.stood.iter().any(|(begun, ended)| to >= begun - STOOD && from <= ended + STOOD)
+    }
+
     /// The events without a reason, and how many had one.
     fn events(&self, events: &[Event], of: impl Fn(Option<Channel>) -> Of) -> (Found, usize) {
         let mut found = Found::default();
         for event in events {
-            if !self.is_explained(event.from, event.now, of(event.channel)) {
+            let of = of(event.channel);
+            let over = matches!(of, Of::Loss(_)) && self.until.is_some_and(|until| event.now + ENDS >= until);
+            // A short standstill costs two pieces of 256 at most, and nothing that a hand does.
+            let stood =
+                of != Of::Hands && event.size <= 512.0 && self.stood_still(seconds(event.from), seconds(event.now));
+            if !over && !stood && !self.is_explained(event.from, event.now, of) {
                 found.add(event.now, || event.what.clone());
             }
         }
@@ -98,8 +137,11 @@ impl Judge {
     /// The set is over.
     pub fn finish(mut self) -> Verdict {
         self.mixer_ends(self.end);
-        // What is silent at the very end stays silent, because the set is over.
-        self.gaps_now = [None; 3];
+        // Who is still silent has never come back. After the end of the players that is as it should be.
+        let until = self.until.unwrap_or(self.end).saturating_sub(ENDS);
+        self.gaps.extend(std::mem::take(&mut self.gaps_now).into_iter().flatten().filter(|gap| gap.frames > 0));
+        self.gaps.retain(|gap| gap.from < until);
+        self.gaps.iter_mut().for_each(|gap| gap.to = gap.to.min(until));
         let copies = std::mem::replace(&mut self.copies, super::Copies::start(self.rate, None, false)).finish();
         let rate = self.rate;
         let time = |frames| hours(frames, rate);
@@ -149,9 +191,11 @@ impl Judge {
         let mut found = Found::default();
         let mut silent = 0;
         for gap in &self.gaps {
-            if !self.is_explained(gap.from, gap.to, Of::Silence(gap.channel)) {
+            if let Some(since) = self.without_reason(gap) {
                 let who = gap.channel.map_or("the room".into(), |c| format!("{c:?}"));
-                found.add(gap.from, || format!("{who} for {:.1} ms", self.long(gap) * 1000.0));
+                let all = since == seconds(gap.from);
+                let long = if all { self.long(gap) } else { seconds(gap.to) - since } * 1000.0;
+                found.add((since * 1e9) as Nanos, || format!("{who} for {long:.1} ms"));
             } else if gap.channel.is_none() {
                 silent += gap.frames;
             }
@@ -217,7 +261,13 @@ impl Judge {
     /// Whether nothing has moved the delay of this player lately.
     fn is_calm(&self, c: Channel, second: usize) -> bool {
         let started = self.says_new(c, second);
+        let moment = second as f64;
+        let stood = self.stood.iter().any(|(from, to)| {
+            let back = to + 1000.0 * (to - from).max(LEFT_OUT) + 2.0;
+            moment + 1.0 >= *from && moment <= back
+        });
         !started
+            && !stood
             && !self.failures.iter().any(|failure| {
                 let ends = (failure.at + failure.lasts) as usize + LEARNS;
                 explains(failure.what, Of::Loss(c)) && (failure.at as usize..=ends).contains(&second)
@@ -334,7 +384,9 @@ impl Judge {
             Some(0.0)
         } else {
             let after = self.sounds.iter().find(|(now, sounds)| seconds(*now) >= ends && is_back(sounds));
-            after.map(|(now, _)| seconds(*now) - ends)
+            // Never is as long as the set still lasts.
+            Some(after.map_or(seconds(self.until.unwrap_or(self.end)), |(now, _)| seconds(*now)) - ends)
+                .filter(|back| *back >= 0.0)
         };
         // When the next failure comes before everything is back, that one decides.
         let again = |other: &Failure| {
@@ -379,5 +431,85 @@ impl Judge {
             .filter(|c| player.is_none_or(|player| player == *c))
             .filter_map(|c| Some(mean(c, ends + 5.0, ends + 15.0)? - mean(c, failure.at - 10.0, failure.at.floor())?));
         moved.reduce(|worst, one| if one.abs() > worst.abs() { one } else { worst })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use mixer_live::Blocks;
+
+    const S: Nanos = 1_000_000_000;
+
+    fn wrong(tell: impl FnOnce(&mut Judge)) -> bool {
+        let mut judge = Judge::new(48_000, Blocks { piece: 256, card: 128, late: 480 });
+        judge.end = 100 * S;
+        judge.plays_until(100 * S);
+        tell(&mut judge);
+        let these = [check::SILENCE, check::WAITS, check::STOPS];
+        judge.finish().checks.iter().any(|one| these.contains(&one.what) && !one.right)
+    }
+
+    fn silent(from: Nanos, to: Nanos) -> impl FnOnce(&mut Judge) {
+        let frames = (to - from) * 48 / 1_000_000;
+        move |judge| judge.gaps.push(Gap { channel: Some(Channel::A), from, to, frames })
+    }
+
+    fn later(frames: f64) -> impl FnOnce(&mut Judge) {
+        let (from, now, channel) = (39 * S, 41 * S, Some(Channel::A));
+        move |judge| judge.waits.push(Event { from, now, channel, size: frames, what: "later".into() })
+    }
+
+    fn cable(at: f64, lasts: f64) -> Failure {
+        Failure { at, lasts, what: What::Cable(Channel::A), moment: "any".into() }
+    }
+
+    /// A failure excuses the silence until a second after it, and no longer. The next one may go on with that.
+    #[test]
+    fn a_silence_that_outlasts_its_reason_is_found() {
+        assert!(wrong(silent(10 * S, 11 * S)));
+        for (to, is_wrong) in [(16, false), (17, true), (60, true)] {
+            let found = wrong(|judge| {
+                judge.failure(&cable(10.0, 5.5));
+                silent(10 * S, to * S)(judge);
+            });
+            assert_eq!(found, is_wrong, "until {to}");
+        }
+        let two = |judge: &mut Judge| {
+            judge.failure(&cable(16.0, 3.0));
+            judge.failure(&cable(10.0, 5.5));
+            silent(10 * S, 19 * S)(judge);
+        };
+        assert!(!wrong(two));
+    }
+
+    /// The players end with the set. One that ends before has stopped too early.
+    #[test]
+    fn the_end_of_the_set_needs_no_reason() {
+        let ends = |now| {
+            move |judge: &mut Judge| {
+                let what = "has ended".into();
+                judge.stops.push(Event { from: now, now, channel: Some(Channel::A), size: 0.0, what });
+            }
+        };
+        assert!(!wrong(ends(99_980_000_000)) && wrong(ends(99_800_000_000)));
+        assert!(!wrong(silent(99_980_000_000, 105 * S)) && wrong(silent(98 * S, 105 * S)));
+    }
+
+    /// A computer that stood still for some milliseconds costs a block or a piece, and nothing longer.
+    #[test]
+    fn a_short_standstill_excuses_little() {
+        let stood = |tell: fn(&mut Judge)| {
+            wrong(|judge| {
+                judge.stood(40 * S, 40 * S + 4_000_000);
+                tell(judge);
+            })
+        };
+        assert!(!stood(|judge| silent(40 * S, 40 * S + 2_700_000)(judge)));
+        assert!(
+            stood(|judge| silent(40 * S, 41 * S)(judge)) && stood(|judge| silent(50 * S, 50 * S + 2_700_000)(judge))
+        );
+        assert!(!stood(|judge| later(256.0)(judge)) && stood(|judge| later(5_000.0)(judge)));
+        assert!(wrong(later(256.0)));
     }
 }

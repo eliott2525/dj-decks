@@ -162,7 +162,7 @@ fn room(plan: &Plan, found: &mut Vec<String>) {
     let mut silent_since: Option<f64> = Some(0.0);
     let mut apart_since: Option<f64> = None;
     let mut last_look = 0.0;
-    let mut check_silence = |from: f64, to: f64, found: &mut Vec<String>| {
+    let check_silence = |from: f64, to: f64, found: &mut Vec<String>| {
         let lasts = to - from;
         // The beginning, the end, and a sound that is only between two buttons.
         if from == 0.0 && to < 6.0 || to >= plan.seconds - 0.06 && lasts < 12.0 || lasts < 0.02 {

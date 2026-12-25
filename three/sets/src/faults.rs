@@ -27,7 +27,7 @@ pub enum Fault {
 
 impl Fault {
     /// Every one, with its name and the check that has to find it.
-    pub const ALL: [(&str, Fault, &str); 16] = [
+    pub const ALL: [(&str, Fault, &str); 17] = [
         ("a leak of -120 dB through a closed slider", Fault::Inside(Way::PastTheSlider(1e-6)), check::LEAK),
         ("the same, 3.9 s late", Fault::Inside(Way::Late(1e-6, 187_200)), check::LEAK),
         ("the headphones in the room at -100 dB", Fault::Inside(Way::EarsIntoRoom(1e-5)), check::EARS),
@@ -44,6 +44,7 @@ impl Fault {
         ("a gap of 3 ms", Fault::Gap, check::BITS),
         ("memory that grows", Fault::MemoryGrows, check::MEMORY),
         ("a mixer that is too loud behind its limiter", Fault::Inside(Way::Louder(1.2)), check::LOUD),
+        ("a player that is never heard again after a failure", Fault::Inside(Way::StaysAway), check::SILENCE),
     ];
 
     /// The way inside the mixer that it has.

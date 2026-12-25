@@ -20,7 +20,13 @@ fn look() {
         next = world.now + 1.0;
         let deck = |n: usize| {
             world.decks[n].as_ref().map_or("gone".into(), |d| {
-                format!("{} beat {:.4} at {:.4} {}", if d.sounds() { "plays" } else { "still" }, d.beat(), d.place, d.heard_bpm())
+                format!(
+                    "{} beat {:.4} at {:.4} {}",
+                    if d.sounds() { "plays" } else { "still" },
+                    d.beat(),
+                    d.place,
+                    d.heard_bpm()
+                )
             })
         };
         println!("{:.4}  {:<60} {:<60} {event:?}", world.now, deck(0), deck(1));

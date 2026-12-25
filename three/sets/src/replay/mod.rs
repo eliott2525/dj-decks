@@ -278,6 +278,12 @@ impl std::fmt::Display for Found {
                 sent.holes.len(),
                 sent.placed
             )?;
+            if let Some(at) = sent.gave_up {
+                writeln!(
+                    f,
+                    "    after {at:.3} s nobody compared it: the computer was too slow to find out what it did"
+                )?;
+            }
             for (step, later) in &sent.moved {
                 writeln!(f, "    {:?} at {:.3} s counted {later} frames later than it should", step.what, step.at)?;
             }
@@ -327,7 +333,8 @@ impl Found {
         json!({
             "right": self.is_right(), "lives": self.lives.iter().map(life).collect::<Vec<_>>(), "judge": judge,
             "players": self.sent.iter().map(|sent| json!({
-                "who": format!("{:?}", sent.channel), "life": sent.life, "right": sent.is_right(), "unknown": sent.unknown,
+                "who": format!("{:?}", sent.channel), "life": sent.life, "right": sent.is_right(), "unknown": sent.unknown, "gave_up": sent.gave_up,
+                "guessed": sent.guessed.get(),
                 "frames": sent.frames, "same": sent.same, "earlier": sent.earlier, "holes": sent.holes, "placed": sent.placed,
                 "moved": sent.moved.iter().map(|(step, later)| json!([step.at, format!("{:?}", step.what), later])).collect::<Vec<_>>(),
                 "first": sent.first.as_ref().map(|other| json!({ "frame": other.frame, "at": other.at })),
