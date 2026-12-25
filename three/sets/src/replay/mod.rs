@@ -180,7 +180,8 @@ fn the_plan(words: &[String], kept: &Value) -> Result<Plan, String> {
         return Err(format!("a plan doesn't know '{}'", others.join(" ")));
     }
     let Value::Object(ours) = plan.json()? else { return Err("the plan is empty".into()) };
-    match ours.iter().find(|(name, value)| kept[name] != **value) {
+    // The diary is only for people, and it says the same in better words from time to time.
+    match ours.iter().find(|(name, value)| *name != "diary" && kept[name] != **value) {
         None => Ok(plan),
         Some((name, _)) => Err(format!("'{}' isn't the plan of this set: its {name} are others", words.join(" "))),
     }
@@ -266,11 +267,12 @@ impl std::fmt::Display for Found {
             writeln!(
                 f,
                 "{} of {} frames are the calculated ones in every bit. Each press counts {} frames earlier. {} times it left \
-                 something out, {left_out} frames in all",
+                 something out, {left_out} frames in all, and {} presses said better where",
                 sent.same,
                 sent.frames,
                 sent.earlier,
-                sent.holes.len()
+                sent.holes.len(),
+                sent.placed
             )?;
             for (step, later) in &sent.moved {
                 writeln!(f, "    {:?} at {:.3} s counted {later} frames later than it should", step.what, step.at)?;
@@ -322,7 +324,7 @@ impl Found {
             "right": self.is_right(), "lives": self.lives.iter().map(life).collect::<Vec<_>>(), "judge": judge,
             "players": self.sent.iter().map(|sent| json!({
                 "who": format!("{:?}", sent.channel), "life": sent.life, "right": sent.is_right(), "unknown": sent.unknown,
-                "frames": sent.frames, "same": sent.same, "earlier": sent.earlier, "holes": sent.holes,
+                "frames": sent.frames, "same": sent.same, "earlier": sent.earlier, "holes": sent.holes, "placed": sent.placed,
                 "moved": sent.moved.iter().map(|(step, later)| json!([step.at, format!("{:?}", step.what), later])).collect::<Vec<_>>(),
                 "first": sent.first.as_ref().map(|other| json!({ "frame": other.frame, "at": other.at })),
             })).collect::<Vec<_>>(),
