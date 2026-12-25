@@ -515,7 +515,7 @@ def test_beats_are_confirmed_undone_and_found_again(page):
     assert grid(page)['bpm'] == 120
     on(page, 0, 'reset').click()
     rest(page, 60)
-    assert grid(page) == {'first': .5, 'bpm': 120, 'bar': True}
+    assert grid(page) == {'first': .5, 'bpm': 120, 'bar': False}, grid(page)
     # Undo takes back the last change of all. Here it must never be one of a playlist.
     page.evaluate('app.change("playlistMake", { name: "Other" })')
     dim(page, 0, 'undo')

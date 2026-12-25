@@ -80,12 +80,10 @@ app.part('deck', () => {
     }
   }
 
-  // After a press with the mouse, the arrow keys stay with the list. But whoever takes a deck has finished typing.
-  function keep(event) {
-    if (typing(event.target)) return
-    event.preventDefault()
-    if (typing(document.activeElement)) document.activeElement.blur()
-  }
+  // After a press with the mouse, the arrow keys stay with the list.
+  function keep(event) { if (!typing(event.target)) event.preventDefault() }
+  // Whoever takes a deck has finished typing. It comes before the press itself, which can open a field.
+  function finish(event) { if (!typing(event.target) && typing(document.activeElement)) document.activeElement.blur() }
 
   /* ---------- beat lines ---------- */
 
@@ -107,6 +105,7 @@ app.part('deck', () => {
     const piece = (kind, html) => {
       const element = app.piece(kind, deck, html)
       element.addEventListener('mousedown', keep)
+      element.addEventListener('pointerdown', finish, true)
       element.addEventListener('pointerdown', () => { app.active = deck })
       return element
     }
@@ -148,6 +147,7 @@ app.part('deck', () => {
       <p>${button('lock', 'Key lock', 'The key stays when the tempo changes (K)', 'Key lock', 'aria-pressed="false"')}${button('quantize', 'Quantize', 'Cue points and loops go to the nearest beat (Q)', 'Quantize', 'aria-pressed="true"')}</p>
     </div>`, document.body)
     panel.addEventListener('mousedown', keep)
+    panel.addEventListener('pointerdown', finish, true)
     panel.addEventListener('pointerdown', () => { app.active = deck })
 
     const key = Object.fromEntries([hands, tools, panel].flatMap(box => [...box.querySelectorAll('[data-do]')])
@@ -457,7 +457,7 @@ app.part('deck', () => {
 
     const shownBpm = () => { const grid = lines(); return grid ? String(+grid.bpm.toFixed(2)) : '' }
     typed.onfocus = () => { typed.select(); draw() }
-    typed.oninput = draw
+    typed.oninput = () => { told = ''; draw() }
     typed.onblur = draw
     typed.onkeydown = event => {
       if (event.isComposing || !['Enter', 'Escape'].includes(event.key)) return
@@ -487,20 +487,26 @@ app.part('deck', () => {
 
     /* ---------- loading ---------- */
 
-    const receive = {
-      over() {
-        const playing = !!app.decks[deck]?.busy
-        back.classList.toggle('over', !playing)
-        if (playing) complain(`Deck ${name} is playing. Pause it to load a song.`)
-        return !playing
-      },
-      leave: () => back.classList.remove('over'),
-      drop: load => app.load(deck, load.ids[0]),
+    // The big waveform is a part of the deck for the hand that brings a song. The hand comes to one of the two before it
+    // leaves the other.
+    const under = new Set()
+    for (const place of [back, document.querySelector('#decks .big.' + 'ab'[deck])]) {
+      const show = () => back.classList.toggle('over', under.size > 0)
+      if (place) app.receive(place, {
+        over() {
+          const playing = !!app.decks[deck]?.busy
+          if (playing) complain(`Deck ${name} is playing. Pause it to load a song.`)
+          else under.add(place)
+          show()
+          return !playing
+        },
+        leave() {
+          under.delete(place)
+          show()
+        },
+        drop: load => app.load(deck, load.ids[0]),
+      })
     }
-    app.receive(back, receive)
-    // The big waveform is a part of the deck for the hand that brings a song.
-    const big = document.querySelector('#decks .big.' + 'ab'[deck])
-    if (big) app.receive(big, receive)
 
     const want = () => app.covers.want('deck' + deck, [coming(), app.decks[deck]?.id].filter(Boolean))
 
