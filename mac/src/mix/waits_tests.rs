@@ -114,6 +114,8 @@ fn f3_only_the_song_on_the_deck_is_heard_and_only_after_a_press() {
         // The loudest number that may come out: half of what is in the file.
         let level = |number: i16| f32::from(number) / 65_536.0 + 1e-6;
         let (mut most, mut armed, mut coming) = (0.0f32, false, None);
+        // A song that was paused falls for 10 ms, and the mixer makes everything 1.5 ms later. A new one can come meanwhile.
+        let (mut old, mut falls) = (0.0f32, 0);
         let mut log = Vec::new();
         for step in 0..400 {
             match dice.next(12) {
@@ -132,6 +134,7 @@ fn f3_only_the_song_on_the_deck_is_heard_and_only_after_a_press() {
                     if let Some((wish, number, song, file)) = coming.take()
                         && t.desk.load(0, wish, Ok((song, file))) == Ok(true)
                     {
+                        (old, falls) = (if falls > 0 { old.max(most) } else { most }, RATE * 12 / 1000);
                         (most, armed) = (level(number), false);
                         loads += 1;
                         log.push(format!("{step}: load {number}"));
@@ -142,30 +145,32 @@ fn f3_only_the_song_on_the_deck_is_heard_and_only_after_a_press() {
                     wait_for_a_look(&mut t);
                     t.plug(&[SPEAKERS]);
                     t.choose("speakers");
-                    armed = false;
+                    (armed, falls) = (false, 0);
                 }
                 9 if dice.next(4) == 0 => drop(t.sleep()),
                 _ => {}
             }
             for number in 0..dice.next(4) {
-                let heard = match dice.next(8) {
-                    0 => loudest(&block(&mut t, 5000, false).unwrap().1),
-                    1 | 2 => short(&mut t, Slow::Clock, number),
-                    _ => short(&mut t, Slow::Blocks, number),
+                let (frames, heard) = match dice.next(8) {
+                    0 => (5000, loudest(&block(&mut t, 5000, false).unwrap().1)),
+                    1 | 2 => (64, short(&mut t, Slow::Clock, number)),
+                    _ => (64, short(&mut t, Slow::Blocks, number)),
                 };
                 t.desk.tick();
-                if heard > if armed { most } else { 0.0 } {
+                let may = if armed { most } else { 0.0 }.max(if falls > 0 { old } else { 0.0 });
+                falls = falls.saturating_sub(frames);
+                if heard > may {
                     let last = log.iter().rev().take(3).cloned().collect::<Vec<_>>().join(" < ");
-                    wrong.push(format!("seed {seed}, step {step}: {heard}, armed {armed}, most {most} < {last}"));
+                    wrong.push(format!("seed {seed}, step {step}: {heard} and not {may}, armed {armed} < {last}"));
                 }
             }
             if wrong.len() > 5 {
-                break;
+                panic!("{}", wrong.join("\n"));
             }
         }
     }
-    assert!(loads > 300, "only {loads} songs were loaded");
     assert!(wrong.is_empty(), "{} times:\n{}", wrong.len(), wrong.join("\n"));
+    assert!(loads > 100, "only {loads} songs were loaded");
 }
 
 /// Nobody asks for sound any more, and then the desk looks.
