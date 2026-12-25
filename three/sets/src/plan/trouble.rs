@@ -197,7 +197,35 @@ impl Fate {
     }
 
     fn add(&mut self, broken: &[Failure], at: f64, lasts: f64, what: What, moment: &str) -> bool {
-        let (at, lasts) = (tidy(at), tidy(lasts.min(self.seconds - at)));
+        let (at, mut lasts) = (tidy(at), lasts);
+        let known = || broken.iter().chain(&self.queue);
+        let over = |what: What| known().filter(|f| f.what == what).map(|f| f.at + f.lasts).fold(0.0, f64::max);
+        match what {
+            // Without its stick a player can't start again.
+            What::Crash(Who::Player(on)) => {
+                let stick = over(What::Stick(on));
+                if stick > at + lasts - 1.0 {
+                    lasts = stick + 1.0 - at;
+                }
+                if lasts > 90.0 && stick > at {
+                    return false;
+                }
+            }
+            What::Stick(on) if over(What::Crash(Who::Player(on))) > at => return false,
+            _ => {}
+        }
+        if part(what) < 2 {
+            // Two players that are both gone for minutes would only be a long silence.
+            let on = if part(what) == 0 { Channel::B } else { Channel::A };
+            let other = known().filter(|f| part(f.what) == place(on)).map(|f| f.at + f.lasts).fold(0.0, f64::max);
+            if other > at + 15.0 && lasts > 15.0 {
+                lasts = self.dice.between(1.0, 8.0);
+                if over(What::Stick(super::world::other(on))) > at {
+                    return false;
+                }
+            }
+        }
+        let lasts = tidy(lasts.min(self.seconds - at));
         if lasts <= 0.0 || !self.fits(broken, at, lasts, what) {
             return false;
         }

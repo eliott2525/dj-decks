@@ -27,8 +27,8 @@ seconds since the set began. The first line gives that moment on the clock of th
 | `fails` | Just before something fails | `failure`: its place in the `failures` of the plan, from 0. `kind` and `who`: as in the plan. `planned`: when it should have failed. `lasts`: how long it should last |
 | `failed` | As soon as it has surely happened | `failure`, and `proof`: true when it was seen from outside, false when it didn't happen, null when nobody could see it |
 | `mends` | Just before it is repaired | `failure` |
-| `mended` | As soon as it surely is | `failure`. A program that is started again needs some more time after that |
-| `seen` | When the mixer has answered `look`: when something has changed, and once a second | `life`, and its whole answer in `look`: `mixer/program/src/hands.rs`, `json` |
+| `mended` | As soon as it surely is | `failure`. A program that is started again needs some more time after that. `used` for `busy`: how many seconds of all processors the other programs got |
+| `seen` | When the mixer has answered `look`: when something has changed, once a second, and just after each failure and repair | `life`, and its whole answer in `look`: `mixer/program/src/hands.rs`, `json` |
 | `stands` | When a processor of the computer did nothing for a program that wanted to run | `cpu`, and `late`: for how many seconds. `at` is when it went on |
 | `wrong` | When this program sees that something can't go on | `why`, in words. The set ends early then |
 | `end` | The last line | `whole`: false when the set was stopped early |
@@ -65,6 +65,8 @@ LEAD = 0.1
 BEFORE = 2.0
 # A program that doesn't answer or send for so long, although nothing is wrong with it, is stuck.
 STUCK = 5.0
+# So long after it was chosen, a song is surely read, and the one before is forgotten.
+SETTLED = 15.0
 # How much room there is for logs, on a disk that is easily filled.
 LOGS = 4 << 20
 
@@ -151,6 +153,7 @@ class Set:
             os.mkdir(os.path.join(folder, name), 0o700)
         for who in "AB":
             self.over_cable(who)
+        self.sizes = self._sizes()
         self.logs = Logs(folder, mount, plan)
         self.programs = {who: Program(who) for who in ("mixer", "A", "B")}
         self.lives = dict.fromkeys(self.programs, 0)
@@ -164,11 +167,32 @@ class Set:
         self.busy = []
         self.why = None
 
+    def _sizes(self):
+        """How much memory each song needs on a deck: its file has two bytes for each number, and the deck has four."""
+        sizes = {}
+        for who, stick in self.sticks.items():
+            songs = [song["name"] for song in self.plan["songs"] if song["on"] == who]
+            music = os.path.join(stick, "DECKS/MUSIC")
+            sizes.update(zip(songs, (2 * os.path.getsize(os.path.join(music, file)) for file in sorted(os.listdir(music)))))
+        return sizes
+
+    def _song(self, who, at):
+        """The song that is on this deck, and since when it should be there."""
+        life = max((life for life in self.plan["lives"][who] if life["at"] - LEAD <= at), key=lambda life: life["at"], default=None)
+        if life is None:
+            return None, at
+        found = life["first"], life["at"]
+        for line in life["script"].splitlines():
+            when, _, action = line.strip().partition(" ")
+            if action.startswith("load ") and life["at"] + float(when) <= at:
+                found = action[5:].strip(), life["at"] + float(when)
+        return found
+
     # Programs.
 
     def _start(self, who, command, log, **more):
         self.lives[who] += 1
-        out = os.open(log, os.O_WRONLY | os.O_CREAT | os.O_APPEND)
+        out = os.open(log, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
         # The mixer ends when its input ends. A player reads none.
         given = subprocess.PIPE if who == "mixer" else subprocess.DEVNULL
         self.log("starts", who=who, life=self.lives[who], **more)
@@ -184,7 +208,7 @@ class Set:
         ends = [one["at"] for one in self.plan["failures"] if (one["what"], one["who"]) == ("crash", "mixer")]
         until = min([at for at in ends if at > since], default=self.plan["seconds"])
         command = [MIXER, "--at", self.at, "--rate", RATE, "--block", BLOCK, "--piece", PIECE, "--late", LATE]
-        command += ["--drift", self.drift, *(["--save", keep] if self.save else [])]
+        command += [*(["--drift", self.drift] if self.drift else []), *(["--save", keep] if self.save else [])]
         self._start("mixer", command, self.logs.path(f"{name}.txt", since, until), folder=name)
         self.hands.mixer_starts(self.lives["mixer"])
 
@@ -203,6 +227,8 @@ class Set:
         self._start(who, command, path(".txt"), planned=life["at"])
 
     def ended(self, who, how):
+        if self.programs[who].process.stdin:
+            self.programs[who].process.stdin.close()
         self.running.discard(who)
         self.frozen.discard(who)
         self.log("ends", who=who, life=self.lives[who], how=how, code=self.programs[who].process.returncode)
@@ -276,10 +302,12 @@ class Set:
         self.busy = [subprocess.Popen(work) for _ in range(2 * len(os.sched_getaffinity(0)))]
 
     def over_busy(self, _):
+        used = sum((watch.look(one.pid) or {"cpu": 0})["cpu"] for one in self.busy)
         for one in self.busy:
             one.kill()
             one.wait()
         self.busy = []
+        return {"used": round(used, 2)}
 
     def fail(self, number):
         one = self.plan["failures"][number]
@@ -288,6 +316,7 @@ class Set:
         again = self._same(kind, who)
         self.active[number] = one
         self.log("failed", failure=number, proof=False if again else getattr(self, f"fail_{kind}")(who))
+        self.hands.something_happened()
 
     def mend(self, number):
         one = self.plan["failures"][number]
@@ -295,10 +324,10 @@ class Set:
         if kind != "crash":
             self.log("mends", failure=number)
         del self.active[number]
-        if not self._same(kind, who):
-            getattr(self, f"over_{kind}")(who)
+        more = {} if self._same(kind, who) else getattr(self, f"over_{kind}")(who) or {}
         if kind != "crash":
-            self.log("mended", failure=number)
+            self.log("mended", failure=number, **more)
+        self.hands.something_happened()
         self.repaired = self.log.now()
 
     def _same(self, kind, who):
@@ -388,7 +417,10 @@ class Set:
                 self.log("wrong", why=self.why)
             self.over.set()
             self.hands.stop()
+            for one in threads:
+                one.join(5)
             self.log("end", whole=self.why is None)
+            self.log.file.close()
 
     def _finish(self):
         """The scripts of both players are over, so they write their reports and end. Then the mixer ends."""
@@ -415,24 +447,59 @@ class Set:
         with open(os.path.join(self.folder, "samples.jsonl"), "w", buffering=1) as file:
             while not self.over.wait(1):
                 for who in list(self.running):
-                    seen = watch.look(self.programs[who].process.pid)
-                    if seen:
-                        file.write(json.dumps({"at": round(self.log.now(), 3), "who": who, "life": self.lives[who], **seen}) + "\n")
+                    seen, at = watch.look(self.programs[who].process.pid), self.log.now()
+                    if not seen:
+                        continue
+                    more = {"at": round(at, 3), "who": who, "life": self.lives[who]}
+                    if who != "mixer":
+                        song, since = self._song(who, at)
+                        # Until it is read, two songs share the memory.
+                        more["song"] = self.sizes.get(song) if at - since > SETTLED else None
+                    file.write(json.dumps({**more, **seen}) + "\n")
 
     def _computer(self):
         out, into = os.pipe()
         command = [sys.executable, os.path.join(HERE, "watch.py")]
         pulses = [subprocess.Popen([*command, str(cpu)], stdout=into) for cpu in os.sched_getaffinity(0)]
         os.close(into)
+
+        def stop():
+            self.over.wait()
+            for one in pulses:
+                one.kill()
+                one.wait()
+
+        threading.Thread(target=stop, daemon=True).start()
         with open(out) as lines:
             for line in lines:
-                if self.over.is_set():
-                    break
                 one = json.loads(line)
                 self.log("stands", at=one["at"] - self.log.zero, cpu=one["cpu"], late=one["late"])
-        for one in pulses:
-            one.kill()
-            one.wait()
+
+
+class Replay:
+    """`sets replay`, which plays everything again that the mixer has kept, and compares every number that the card got. It
+    reads behind the programs while they run and gives the room on the disk back, or it begins when they have ended."""
+
+    def __init__(self, folder, follow):
+        self.command = [SETS, "replay", folder, "--json"]
+        self.follow = follow
+        self.program = self._start("--follow") if follow else None
+
+    def _start(self, *more):
+        # Everything else is more urgent.
+        return subprocess.Popen(["nice", "-n", "19", *self.command, *more], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+
+    def checks(self, busy):
+        """What it has found. `busy` when the computer stood still at moments that matter: the numbers must be the same even
+        then, but no gap says anything about the programs."""
+        if not self.follow:
+            self.program = self._start()
+        said, _ = self.program.communicate()
+        try:
+            found = json.loads(said)
+        except ValueError:
+            return [verdict.Check("Everything could be played again", False, " ".join(said.split())[-500:] or f"it ended with {self.program.returncode}")]
+        return verdict.replayed(found, busy)
 
 
 def reports(one):
@@ -459,10 +526,9 @@ def last_words(one):
                     print(f"\n{name[:-4]} wrote at last:\n  " + "\n  ".join(lines))
 
 
-def build(with_plan):
+def build():
     cargo = ["cargo", "build", "--locked", "--release"]
-    work = [([*cargo, "-p", "deck-play", "--bins"], f"{ROOT}/engine"), ([*cargo, "-p", "mixer-program"], f"{ROOT}/mixer")]
-    for command, folder in [*work, *([(cargo, f"{HERE}/sets")] if with_plan else [])]:
+    for command, folder in [([*cargo, "-p", "deck-play", "--bins"], f"{ROOT}/engine"), ([*cargo, "-p", "mixer-program"], f"{ROOT}/mixer"), (cargo, f"{HERE}/sets")]:
         subprocess.run(command, cwd=folder, check=True)
 
 
@@ -471,16 +537,21 @@ def main():
     parser.add_argument("words", nargs="*", help="what `sets plan` understands: seed=7 minutes=120 trouble=random:6")
     parser.add_argument("--plan", help="takes a plan from a file. Then it needs --sticks too")
     parser.add_argument("--sticks", help="takes the sticks from a folder with stick-A and stick-B in it")
+    parser.add_argument("--build", action="store_true", help="only builds the programs")
     parser.add_argument("--no-build", action="store_true", help="takes the programs that were built before")
     parser.add_argument("--mount", action="store_true", help="puts the logs on a small disk of their own that can be filled. Needs root or sudo")
     parser.add_argument("--no-save", action="store_true", help="the mixer keeps nothing of what goes in and out")
+    parser.add_argument("--no-replay", action="store_true", help="doesn't play again what the mixer has kept")
     parser.add_argument("--keep", help="keeps everything in a new folder. That is 5.4 GB for each hour")
     parser.add_argument("--json", help="writes the results as JSON")
     options = parser.parse_args()
+    if options.build:
+        build()
+        return 0
     if bool(options.plan) != bool(options.sticks) or bool(options.plan) == bool(options.words):
         parser.error("it needs either the words of a plan, or --plan and --sticks")
     if not options.no_build:
-        build(with_plan=not options.plan)
+        build()
     if options.keep:
         os.makedirs(options.keep, 0o700)
     for one in (signal.SIGTERM, signal.SIGHUP):
@@ -499,6 +570,7 @@ def main():
             json.dump(plan, file)
         one = Set(plan, folder, sticks, options.mount, not options.no_save)
         print(f"The set begins. It lasts {verdict.clock(plan['seconds'])}, and {len(plan['failures'])} things fail in it.", flush=True)
+        replay = None if options.no_save or options.no_replay else Replay(folder, follow=not options.keep)
         whole = one.play()
         if not whole:
             last_words(one)
@@ -507,6 +579,9 @@ def main():
         if options.mount and options.keep:
             shutil.copytree(one.logs.folder, os.path.join(folder, "kept"))
         failures, checks = verdict.judge(plan, one.log.events, samples, reports(one))
+        if replay:
+            print("Now everything is played again.", flush=True)
+            checks += replay.checks(busy=any(check.right is None for check in checks))
         print("\n" + verdict.table(failures) + "\n")
         for check in checks:
             word = "?" if check.right is None else "yes" if check.right else "NO"

@@ -26,6 +26,8 @@ class Hands(threading.Thread):
         self.places = {}
         self.card = "in"
         self.life = 0
+        # The last life whose clock was found, and when an answer was last written down.
+        self.clocked, self.written = 0, -math.inf
         self.away = False
         self.over = False
         self.socket = None
@@ -67,6 +69,10 @@ class Hands(threading.Thread):
             self.life, self.view, self.view_at = life, None, None
 
         return self._ask(new)
+
+    def something_happened(self):
+        """Writes the next answer down, also when there is no news in it. So one sees how it was just after this moment."""
+        self.written = -math.inf
 
     def stop(self):
         def last():
@@ -157,7 +163,8 @@ class Hands(threading.Thread):
         self.answers += 1
         if self.best is None or took < self.best[0]:
             self.best = took, asked + took / 2 - view["now"] / 1e9
-        if self.answers == ANSWERS:
+        if self.answers == ANSWERS and self.clocked != self.life:
+            self.clocked = self.life
             self.log("clock", life=self.life, start=self.best[1], within=round(self.best[0] / 2, 6))
         before = self.view
         self.view, self.view_at = view, now
