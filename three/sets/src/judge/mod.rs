@@ -74,6 +74,8 @@ pub struct Recovery {
     pub back: Option<f64>,
     /// How long the room was silent in one go although something should have been heard.
     pub gap: f64,
+    /// All of the room's silence that belongs to this failure. Each silence counts once: for the last failure before it.
+    pub lost: f64,
     /// How much longer a sound waits afterwards than before, in frames.
     pub delay: Option<f64>,
 }
@@ -97,7 +99,7 @@ impl Verdict {
     /// One line for each failure.
     pub fn table(&self) -> String {
         let mut text = String::from(
-            "when          lasts  what                     said after  back after  room silent  delay moved\n",
+            "when          lasts  what                     said after  back after  room silent    room lost  delay moved\n",
         );
         let ms = |time: Option<f64>| time.map_or("-".into(), |time| format!("{:.0} ms", time * 1000.0));
         for one in &self.failures {
@@ -105,12 +107,13 @@ impl Verdict {
             let delay = one.delay.map_or("-".into(), |frames| format!("{frames:+.1} frames"));
             let _ = writeln!(
                 text,
-                "{when} {:7.3}  {:23}  {:>10}  {:>10}  {:>11}  {delay:>11}",
+                "{when} {:7.3}  {:23}  {:>10}  {:>10}  {:>11}  {:>11}  {delay:>11}",
                 one.failure.lasts,
                 format!("{:?}", one.failure.what),
                 ms(one.said),
                 ms(one.back),
                 ms(Some(one.gap)),
+                ms(Some(one.lost)),
             );
         }
         text
@@ -521,7 +524,11 @@ impl Judge {
                 if seen.loud && seen.missing == 0 && life.shut == 0 && clear && !wet && slider > 0.1 && main > 0.1 {
                     let hears = |since: Option<Hand>| since.is_none_or(|hand| now > hand.since + HAND);
                     if hears(self.hands[at(Control::Slider(c))]) && hears(self.hands[at(Control::Main)]) {
-                        let peak = out.chunks_exact(OUTS).fold(0.0_f32, |peak, x| peak.max(x[0].abs()).max(x[1].abs()));
+                        let peak = out
+                            .as_chunks::<OUTS>()
+                            .0
+                            .iter()
+                            .fold(0.0_f32, |peak, x| peak.max(x[0].abs()).max(x[1].abs()));
                         if peak < 1e-9 && !made.stale {
                             self.unheard.add(now, || {
                                 format!("{c:?} sends, its slider is at {slider}, and the room has {peak:e}")

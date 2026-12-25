@@ -19,6 +19,9 @@ const MEAN: f64 = 3.0;
 /// The longest time until everything is back, in seconds.
 const BACK: f64 = 1.0;
 
+/// A silence at the very end of the set needs no reason when it is this short, in seconds.
+const ENDS: f64 = 25.0;
+
 /// What a failure can be the reason of.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Of {
@@ -83,6 +86,25 @@ impl Judge {
         })
     }
 
+    /// From when on this silence has no reason any more. The failures may follow each other, but a silence that goes on after
+    /// the last of them is a player that never came back.
+    fn without_reason(&self, gap: &Gap) -> Option<f64> {
+        let (mut from, to) = (seconds(gap.from), seconds(gap.to));
+        // The failures are in no order here, so it looks again as long as one of them explains more.
+        loop {
+            let these = self.failures.iter().filter(|one| explains(one.what, Of::Silence(gap.channel)));
+            let now = these.filter(|one| one.at - BEFORE <= from).map(|one| one.at + one.lasts + AFTER);
+            let until = now.fold(from, f64::max);
+            if until >= to {
+                return None;
+            }
+            if until == from {
+                return Some(from);
+            }
+            from = until;
+        }
+    }
+
     /// The events without a reason, and how many had one.
     fn events(&self, events: &[Event], of: impl Fn(Option<Channel>) -> Of) -> (Found, usize) {
         let mut found = Found::default();
@@ -98,8 +120,12 @@ impl Judge {
     /// The set is over.
     pub fn finish(mut self) -> Verdict {
         self.mixer_ends(self.end);
-        // What is silent at the very end stays silent, because the set is over.
-        self.gaps_now = [None; 3];
+        // The players may end a little before the mixer. But one that is silent for longer has never come back.
+        for gap in std::mem::take(&mut self.gaps_now).into_iter().flatten() {
+            if self.long(&gap) > ENDS {
+                self.gaps.push(gap);
+            }
+        }
         let copies = std::mem::replace(&mut self.copies, super::Copies::start(self.rate, None, false)).finish();
         let rate = self.rate;
         let time = |frames| hours(frames, rate);
@@ -149,9 +175,11 @@ impl Judge {
         let mut found = Found::default();
         let mut silent = 0;
         for gap in &self.gaps {
-            if !self.is_explained(gap.from, gap.to, Of::Silence(gap.channel)) {
+            if let Some(since) = self.without_reason(gap) {
                 let who = gap.channel.map_or("the room".into(), |c| format!("{c:?}"));
-                found.add(gap.from, || format!("{who} for {:.1} ms", self.long(gap) * 1000.0));
+                let all = since == seconds(gap.from);
+                let long = if all { self.long(gap) } else { seconds(gap.to) - since } * 1000.0;
+                found.add((since * 1e9) as Nanos, || format!("{who} for {long:.1} ms"));
             } else if gap.channel.is_none() {
                 silent += gap.frames;
             }
@@ -168,7 +196,12 @@ impl Judge {
         found.first.extend(self.old_hands.first.iter().take(3).cloned());
         checks.push(found.check(check::HANDS, format!("within 0.25 s, and {reason} times later with a reason")));
 
-        let failures: Vec<Recovery> = self.failures.iter().map(|failure| self.recovery(failure)).collect();
+        let mut failures: Vec<Recovery> = self.failures.iter().map(|failure| self.recovery(failure)).collect();
+        for gap in self.gaps.iter().filter(|gap| gap.channel.is_none()) {
+            if let Some(place) = self.whose(gap) {
+                failures[place].lost += self.long(gap);
+            }
+        }
         let slow: Vec<&Recovery> = failures.iter().filter(|one| one.back.is_some_and(|back| back > BACK)).collect();
         let slowest = failures.iter().filter_map(|one| one.back).fold(0.0, f64::max);
         checks.push(Check {
@@ -184,6 +217,25 @@ impl Judge {
         });
         checks.extend(self.look_at_memory());
         Verdict { checks, failures }
+    }
+
+    /// The failure to which a silence belongs: of all that explain it, the last one that had begun by then.
+    fn whose(&self, gap: &Gap) -> Option<usize> {
+        let explains = |failure: &Failure| {
+            explains(failure.what, Of::Silence(gap.channel))
+                && seconds(gap.to) >= failure.at - BEFORE
+                && seconds(gap.from) <= failure.at + failure.lasts + AFTER
+        };
+        let begun = |failure: &Failure| failure.at <= seconds(gap.from) + BEFORE;
+        let these = self.failures.iter().enumerate().filter(|(_, failure)| explains(failure));
+        let later = |(_, one): &(usize, &Failure), (_, two): &(usize, &Failure)| {
+            begun(one).cmp(&begun(two)).then(if begun(one) {
+                one.at.total_cmp(&two.at)
+            } else {
+                two.at.total_cmp(&one.at)
+            })
+        };
+        these.max_by(later).map(|(place, _)| place)
     }
 
     fn long(&self, gap: &Gap) -> f64 {
@@ -310,7 +362,8 @@ impl Judge {
             Some(0.0)
         } else {
             let after = self.sounds.iter().find(|(now, sounds)| seconds(*now) >= ends && is_back(sounds));
-            after.map(|(now, _)| seconds(*now) - ends)
+            // Never is as long as the set still lasts.
+            Some(after.map_or(seconds(self.end), |(now, _)| seconds(*now)) - ends).filter(|back| *back >= 0.0)
         };
         // When the next failure comes before everything is back, that one decides.
         let again = |other: &Failure| {
@@ -327,6 +380,7 @@ impl Judge {
             said,
             back: back.filter(|_| alone),
             gap,
+            lost: 0.0,
             delay: self.delay_moved(failure, player),
         }
     }

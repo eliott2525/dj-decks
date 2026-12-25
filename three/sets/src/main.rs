@@ -12,6 +12,7 @@ fn main() -> ExitCode {
         "same" => same::word(rest),
         "replay" => replay::word(rest),
         "evening" => evening::word::run(rest),
+        "table" => evening::table::run(rest),
         _ => Err(format!(
             "sets plan [seed=7] [minutes=120] [trouble=random:6] [json]\n\
              sets stick [seed=7] [minutes=120] [trouble=random:6] FOLDER-A FOLDER-B\n\

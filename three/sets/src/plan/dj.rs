@@ -388,6 +388,16 @@ impl Dj {
         let next = other(main);
         let left = self.world.deck(main).map_or(0.0, |deck| deck.left());
         let ending = self.seconds - now < 75.0;
+        // The set may have become too fast or too slow for the song that waits there.
+        let far = |song: usize, bpm: f64| percent(bpm, self.songs[song].bpm).abs() > 7.9;
+        if let (Some(deck), Some(room)) = (self.world.deck(next), self.world.deck(main))
+            && self.ready[place(next)] != Ready::Nothing
+            && far(deck.song, room.heard_bpm())
+            && self.can_load(next)
+            && self.loaded(next).len() < MOST_SONGS
+        {
+            self.ready[place(next)] = Ready::Nothing;
+        }
         let ready = self.ready[place(next)];
         // Whether the other deck can become the next one at all.
         let helps = self.can_use(next) && (ready != Ready::Nothing || self.can_load(next));
@@ -442,7 +452,12 @@ impl Dj {
     pub fn choose(&mut self, on: Channel) -> usize {
         let loaded = self.loaded(on);
         if loaded.len() >= MOST_SONGS {
-            return loaded[self.dice.below(5)];
+            // Not one of the last ones, and one that can be brought to this speed, if there is one.
+            let old = &loaded[..loaded.len() - 3];
+            let far = |song: usize| percent(self.bpm, self.songs[song].bpm).abs();
+            let fits: Vec<usize> = old.iter().copied().filter(|song| far(*song) < 7.0).collect();
+            let nearest = old.iter().copied().min_by(|a, b| far(*a).total_cmp(&far(*b))).unwrap_or(0);
+            return if fits.is_empty() { nearest } else { fits[self.dice.below(fits.len())] };
         }
         // A song that waits may be too slow or too fast by now.
         let bpm = self.bpm;

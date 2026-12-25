@@ -12,6 +12,9 @@ use std::sync::Arc;
 use std::time::Instant;
 
 pub const HELP: &str = "\
+sets table FILE...
+  Puts together what 'sets evening ... --table' has printed for many sets: how long each kind of failure was heard.
+
 sets evening [seed=1] [minutes=5] [trouble=worst] [often=60] [only=freeze:mixer] [fault=N] [sets=1] [--table] [--quick]
   Plays sets in which the hands and the failures do anything at any moment, with a calculated noise in place of music.
   With trouble=none, random:6, worst, crash:a and so on, it is the set of a DJ, with songs and with the real players.

@@ -251,7 +251,7 @@ impl Dj {
     /// Gives `on` the speed that `main` has.
     fn same_speed(&mut self, c: &mut Chunk, at: f64, main: Channel, on: Channel) {
         if let (Some(a), Some(b)) = (c.then.deck(main), c.then.deck(on)) {
-            let tempo = percent(a.heard_bpm(), b.bpm);
+            let tempo = percent(a.heard_bpm(), b.bpm).clamp(-8.0, 8.0);
             if b.tempo != tempo {
                 c.press(at, on, Do::Tempo(tempo), &self.songs);
             }
@@ -534,7 +534,7 @@ impl Dj {
         c.note(load, Act::Ready(on, Ready::Loaded));
         c.moment(load + self.dice.between(0.0, 0.6), Moment::Loading, on);
         c.say(load, format!("Only {} is left: loads {} while the echo rings", name(on), self.songs[song].name));
-        c.press(load + 0.5, on, Do::Tempo(percent(self.bpm, self.songs[song].bpm)), &self.songs);
+        c.press(load + 0.5, on, Do::Tempo(percent(self.bpm, self.songs[song].bpm).clamp(-8.0, 8.0)), &self.songs);
         c.turn(load + 0.6, Control::Echo(on), 0.0);
         let play = load + self.dice.between(1.3, 2.2);
         c.hand(&mut self.dice, play - 0.3, 0.2, Control::Slider(on), 1.0);
