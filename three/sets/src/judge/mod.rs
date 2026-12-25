@@ -351,7 +351,7 @@ const STOOD_STILL: Nanos = 100_000_000;
 const LOST_CARD: Nanos = 200_000_000;
 /// A player sends a piece every 5 ms. After so long without one, something must have failed.
 const AWAY: Nanos = 100_000_000;
-/// Somebody looks at what the mixer says at least twenty times a second. After so long, nobody did.
+/// Somebody looks at what the mixer says at least twenty times a second. After so long, perhaps nobody did.
 const UNSEEN: Nanos = 200_000_000;
 /// So many frames may the first delay of a sound be from its line (rule 103). It is calculated, so nothing makes it vary.
 const BEGINS: f64 = 5.0;

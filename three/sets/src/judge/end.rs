@@ -568,10 +568,12 @@ impl Judge {
     }
 
     /// The times in which nobody looked at what the mixer says, because the hands were away. In a real set they are the only
-    /// ones who ask.
+    /// ones who ask. They write down once a second what stays the same, so the time before they went doesn't count.
     fn unseen(&self) -> impl Iterator<Item = (f64, f64)> {
-        self.unseen.iter().map(|(from, until)| (seconds(*from), seconds(*until))).filter(|(from, until)| {
-            self.failures.iter().any(|one| one.what == What::Hands && one.at < *until && one.at + one.lasts > *from)
+        let away = self.failures.iter().filter(|one| one.what == What::Hands).map(|one| (one.at, one.at + one.lasts));
+        away.flat_map(|(gone, back)| {
+            let unseen = self.unseen.iter().map(|(from, until)| (seconds(*from), seconds(*until)));
+            unseen.map(move |(from, until)| (from.max(gone), until.min(back))).filter(|(from, until)| from < until)
         })
     }
 
@@ -876,6 +878,10 @@ mod tests {
         // When it goes on, the mixer has to say it to the hands.
         assert!(fine(true, 20.0, 9.0, &[(1.0, 18.0, Playing), (26.0, 29.0, Stopped), (29.1, 40.0, Playing)]));
         assert!(!fine(true, 20.0, 9.0, &[(1.0, 18.0, Playing), (26.0, 40.0, Playing)]));
+        // They had 0.95 s before they went. What stays the same is only written down once a second.
+        let once: Vec<_> = (1..18).chain(26..40).map(|at| (f64::from(at), f64::from(at) + 0.01, Playing)).collect();
+        assert!(!fine(true, 17.05, 4.0, &once));
+        assert!(fine(true, 17.9, 4.0, &once));
         // Hands that are there, and a gap for which nobody was away, excuse nothing.
         assert!(!fine(true, 20.0, 3.0, &[(1.0, 40.0, Playing)]));
         assert!(!fine(false, 20.0, 3.0, &[(1.0, 18.0, Playing), (26.0, 40.0, Playing)]));
