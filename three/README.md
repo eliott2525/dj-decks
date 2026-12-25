@@ -159,7 +159,9 @@ Six faults were planted to see whether the demonstration finds them, and it foun
 ## Limits
 
 - **No real cable, card, stick or box.** All three programs share one computer. When that stops, everything stops. Two boxes each have their own clock, their own supply and a real cable, and nothing of that was tried.
-- **What a calculated set can't show:** a real sound card and its driver, a processor that is too slow, and two threads that do something at the very same moment. Its cable, card and hands are written again, so it is wrong where those copies are wrong. How it sounds is judged by nobody.
+- **What a calculated set can't show:** a real sound card and its driver, a processor that is too slow, and two threads that do something at the very same moment. Its cable, card and hands are written again, so it is wrong where those copies are wrong.
+- **EQ, filter, effects and limiter are only compared with the mixer's own code.** With the knobs in the middle and no effect, a second calculation follows [the rules](../mixer/SPEC.md) without that code: the volume, the sides, the delay and the sum are right to one millionth. That was a fifth of the time. A mistake in an effect that is the same in both isn't found here, only by [the measurements of the mixer](../mixer/SPEC.md#how-we-measure).
+- **How it sounds is judged by nobody.** The checks look for silence, gaps, leaks and wrong numbers.
 - **What a failure hides:** a mistake that only comes together with a planned failure and is over within a second can be taken for a part of that failure. The sound of the other player is compared all the time, also then.
 - **After a crash, a player starts at the beginning of its track,** paused. It doesn't know where it was.
 - **A player that is frozen keeps its input.** A second one that is started in its place has to wait until the frozen one is ended.
