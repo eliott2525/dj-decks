@@ -19,6 +19,7 @@
 //! cargo test -p mixer-program --test long                               # some minutes of calculated time
 //! LONG_MINUTES=60 cargo test -p mixer-program --test long random -- --nocapture    # for an hour of real time
 //! LONG_SEED=1234 cargo test -p mixer-program --test long random -- --nocapture     # one evening again
+//! LONG_LOST=1 LONG_MINUTES=5 ...    # only those that lose messages right beside a hang or a standstill
 //! LONG_FROM=1 LONG_STEP=4 LONG_MINUTES=5 ...    # every fourth number, which are the ones with the clicks
 //! ```
 #![cfg(unix)]
@@ -343,6 +344,7 @@ fn number(name: &str) -> Option<u64> {
 /// Evenings from this number on, as many as there are or for as long as somebody wants.
 fn many(first: u64, count: u64, minutes: Option<u64>) -> Sums {
     let (next, sums, start) = (AtomicU64::new(first), Mutex::new((Sums::new(), Vec::new())), Instant::now());
+    let lost = number("LONG_LOST").is_some();
     let (threads, step) = (number("LONG_THREADS").unwrap_or(2), number("LONG_STEP").unwrap_or(1).max(1));
     std::thread::scope(|s| {
         for _ in 0..threads {
@@ -353,6 +355,9 @@ fn many(first: u64, count: u64, minutes: Option<u64>) -> Sums {
                         minutes.map_or(seed >= first + count * step, |m| start.elapsed() > Duration::from_secs(m * 60));
                     if over || sums.lock().is_ok_and(|sums| sums.1.len() > 10) {
                         return;
+                    }
+                    if lost && !Plan::new(seed, kind(seed), false).loses_at_a_stop() {
+                        continue;
                     }
                     let (one, found) = evening(seed, kind(seed), Wrong::Nothing, None);
                     let mut sums = sums.lock().expect("no thread died with it");

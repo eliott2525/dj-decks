@@ -358,6 +358,15 @@ impl Plan {
         plan
     }
 
+    /// Whether messages are lost within 100 ms of a hang or a standstill. Then old news and new ones come close together.
+    pub fn loses_at_a_stop(&self) -> bool {
+        let of = |is: fn(What) -> bool| self.failures.iter().filter(move |f| is(f.what));
+        of(|what| what == What::Lost).any(|lost| {
+            of(|what| what.stops() || what == What::Hangs)
+                .any(|f| lost.at < f.at + f.long + 100 * MS && f.at < lost.at + lost.long + 100 * MS)
+        })
+    }
+
     /// When the silence before this moment has to begin. While the program stands still or waits for its board, the mixer
     /// forgets nothing, so that time comes on top.
     fn quiet_from(&self, opens: u64) -> u64 {
