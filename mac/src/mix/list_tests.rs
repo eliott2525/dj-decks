@@ -329,7 +329,9 @@ fn script(seed: u64) {
                 assert!(a.is_finite() && a.abs() < 0.8907);
             }
         }
-        twins.each_mut().map(|t| t.desk.tick());
+        for t in &mut twins {
+            t.desk.tick();
+        }
     }
     // A test of nothing would pass too.
     assert!(heard > 0 || seed > 0, "nobody listened");
