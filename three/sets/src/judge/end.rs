@@ -567,8 +567,16 @@ impl Judge {
         matches!(other, What::Crash(Who::Mixer) | What::Freeze(Who::Mixer)) || of_card(other) && !of_card(what)
     }
 
-    /// From when on the mixer can say something about this failure. That is when it begins, or when the mixer and its card
-    /// are there again.
+    /// The times in which nobody looked at what the mixer says, because the hands were away. In a real set they are the only
+    /// ones who ask.
+    fn unseen(&self) -> impl Iterator<Item = (f64, f64)> {
+        self.unseen.iter().map(|(from, until)| (seconds(*from), seconds(*until))).filter(|(from, until)| {
+            self.failures.iter().any(|one| one.what == What::Hands && one.at < *until && one.at + one.lasts > *from)
+        })
+    }
+
+    /// From when on somebody can hear what the mixer says about this failure. That is when it begins, or when the mixer, its
+    /// card and the hands are there again.
     fn can_say(&self, failure: &Failure) -> f64 {
         let mut from = failure.at;
         while let Some(until) = self
@@ -576,6 +584,7 @@ impl Judge {
             .iter()
             .filter(|other| Self::hides(other.what, failure.what) && other.at <= from && from < other.at + other.lasts)
             .map(|other| other.at + other.lasts)
+            .chain(self.unseen().filter(|(gone, back)| *gone < from + SAID && from < *back).map(|(_, back)| back))
             .reduce(f64::max)
         {
             from = until;
@@ -838,6 +847,38 @@ mod tests {
         assert!(named(0.3, &[(1.0, State::Playing)]) && named(3.0, &[(1.0, State::Stopped)]));
         // Nobody looked at what the mixer says.
         assert!(named(3.0, &[]));
+    }
+
+    /// While the hands are away, nobody asks the mixer. What it would have said counts from the moment when they are back.
+    #[test]
+    fn what_nobody_could_hear_is_no_mistake() {
+        let looks = |judge: &mut Judge, states: &[(f64, f64, State)]| {
+            for (from, until, state) in states {
+                for at in (0..).map(|i| from + f64::from(i) * 0.05).take_while(|at| at < until) {
+                    judge.looks((at * 1e9) as Nanos, Card::Running, [*state, State::Playing]);
+                }
+            }
+        };
+        use State::{Playing, Stopped};
+        let hands = |judge: &mut Judge| judge.failure(&Failure { what: What::Hands, ..cable(18.0, 8.0) });
+        let fine = |away: bool, at: f64, lasts: f64, states: &[(f64, f64, State)]| {
+            !wrong(|judge| {
+                if away {
+                    hands(judge);
+                }
+                judge.failure(&cable(at, lasts));
+                looks(judge, states);
+            })
+        };
+        // It comes and goes while they are away, and it began just before they went.
+        assert!(fine(true, 20.0, 3.0, &[(1.0, 18.0, Playing), (26.0, 40.0, Playing)]));
+        assert!(fine(true, 17.9, 3.0, &[(1.0, 18.0, Playing), (26.0, 40.0, Playing)]));
+        // When it goes on, the mixer has to say it to the hands.
+        assert!(fine(true, 20.0, 9.0, &[(1.0, 18.0, Playing), (26.0, 29.0, Stopped), (29.1, 40.0, Playing)]));
+        assert!(!fine(true, 20.0, 9.0, &[(1.0, 18.0, Playing), (26.0, 40.0, Playing)]));
+        // Hands that are there, and a gap for which nobody was away, excuse nothing.
+        assert!(!fine(true, 20.0, 3.0, &[(1.0, 40.0, Playing)]));
+        assert!(!fine(false, 20.0, 3.0, &[(1.0, 18.0, Playing), (26.0, 40.0, Playing)]));
     }
 
     /// What the other player lost is measured beside each failure, but not what a failure of its own takes away.
