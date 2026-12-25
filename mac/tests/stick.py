@@ -251,9 +251,12 @@ class Decks(Window):
         await expect(self.sheet.locator('footer p')).not_to_have_text('Looking…')
 
     async def copy(self):
-        """Begins it, and closes the dialog: the hands need the window."""
+        """Begins it, and closes the dialog: the hands need the window. A small copy can be ready already, and then the
+        dialog has other buttons."""
         await self.panel.get_by_role('button', name=re.compile('^(Copy .* songs?|Update)$')).click()
-        await self.press('Close')
+        await expect(self.panel).to_be_hidden()
+        await self.page.keyboard.press('Escape')
+        await expect(self.sheet).to_be_hidden()
 
     async def press(self, name):
         await self.sheet.get_by_role('button', name=name, exact=True).click()
