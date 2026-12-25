@@ -327,9 +327,10 @@ jobs:
     timeout-minutes: 30
     outputs:
       export: ${{ steps.export.outcome }}
-    # These machines are scarce. One at a time.
+    # These machines are scarce, so the parts take one at a time. Only one can wait: a newer one cancels it. The joined app
+    # has a place of its own, so that a part and the whole never cancel each other.
     concurrency:
-      group: export-mac
+      group: export-mac${{ startsWith(github.ref, 'refs/heads/export-check/mac/team') && '-team' || '' }}
       cancel-in-progress: false
     steps:
       - uses: actions/checkout@v5
