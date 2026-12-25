@@ -1,5 +1,5 @@
 //! Headphones in the speakers. Deck A has a silent song. Deck B is loud, cued, and its fader is never opened. So on
-//! outputs 1 and 2 every number that isn't 0 is the headphones mix.
+//! outputs 1 and 2 every number that isn't 0 is the headphones mix. The songs of the list are loud too.
 use super::*;
 
 const NAMES: [&str; 6] = ["ears", "boxes", "four", "eight", "twin 1", "twin 2"];
@@ -27,9 +27,10 @@ fn plugs(dice: &mut Dice) -> Vec<Socket> {
 
 /// Two hands, cables and a lid, while the card asks for sound as fast as it can. Gives what was wrong, and how many blocks
 /// were heard and how many of them had the headphones mix where it was allowed.
-fn hammer(seed: u64, steps: usize, broken: bool) -> (Vec<String>, u64, u64) {
+fn hammer(seed: u64, steps: usize, broken: bool) -> (Vec<String>, [u64; 3]) {
     let wrong = Arc::new(Mutex::new(Vec::new()));
     let counts = Arc::new([AtomicU64::new(0), AtomicU64::new(0)]);
+    let mut listened = 0;
     let listener: Listener = {
         let (wrong, counts) = (wrong.clone(), counts.clone());
         Arc::new(move |card, out| {
@@ -57,7 +58,7 @@ fn hammer(seed: u64, steps: usize, broken: bool) -> (Vec<String>, u64, u64) {
     for step in 0..steps {
         let value = dice.next(1000) as f64 / 1000.0;
         let deck = dice.next(2);
-        let what = dice.next(100);
+        let what = dice.next(112);
         let before = rack.running();
         let done = match what {
             0..=19 => ask(&mut desk, "mixPress", json!({"deck": deck, "press": "play"})),
@@ -73,6 +74,19 @@ fn hammer(seed: u64, steps: usize, broken: bool) -> (Vec<String>, u64, u64) {
                 let control = ["gain", "low", "mid", "high", "blend", "phones", "main", "cue"][dice.next(8)];
                 ask(&mut desk, "mixTurn", json!({"control": control, "deck": deck, "value": value}))
             }
+            100..=105 => {
+                let name = ["filter", "echo", "reverb", "echoAmount", "echoBeats", "reverbAmount", "reverbLength"]
+                    [dice.next(7)];
+                let value = if matches!(name, "echo" | "reverb") { value.round() } else { value };
+                ask(&mut desk, "mixTurn", json!({"control": name, "deck": deck, "value": value}))
+            }
+            106..=110 => {
+                let song = sound("s", 1.0, noise(step as u32));
+                let done = desk.listen().and_then(|wish| desk.hear(wish, value / 2.0, Ok(song)));
+                listened += u64::from(done == Ok(true));
+                done.map(Value::Bool)
+            }
+            111 => ask(&mut desk, "mixHush", json!({})),
             // Fader B stays closed.
             44..=45 => ask(&mut desk, "mixTurn", json!({"control": "fader", "deck": 0, "value": value})),
             46..=69 => {
@@ -134,7 +148,7 @@ fn hammer(seed: u64, steps: usize, broken: bool) -> (Vec<String>, u64, u64) {
     drop(desk);
     let last = log.iter().rev().take(6).rev().cloned().collect::<Vec<_>>().join(" | ");
     let wrong = wrong.lock().unwrap().iter().take(3).map(|w| format!("seed {seed}: {w} after {last}")).collect();
-    (wrong, counts[0].load(Ordering::Relaxed), counts[1].load(Ordering::Relaxed))
+    (wrong, [counts[0].load(Ordering::Relaxed), counts[1].load(Ordering::Relaxed), listened])
 }
 
 /// The hands repeat, and how they meet the callback doesn't: two threads never do the same twice.
@@ -147,11 +161,14 @@ fn a1_a_cued_deck_never_reaches_a_shared_output_while_the_card_runs() {
             (0..4).map(|n| scope.spawn(move || part(n).map(|seed| hammer(seed, 1500, false)).collect::<Vec<_>>()));
         work.collect::<Vec<_>>().into_iter().flat_map(|one| one.join().unwrap()).collect()
     });
-    let wrong: Vec<_> = told.iter().flat_map(|(wrong, ..)| wrong.clone()).collect();
-    let (blocks, heard) = told.iter().fold((0, 0), |(a, b), (_, x, y)| (a + x, b + y));
-    println!("{all} evenings, {blocks} blocks, {heard} of them with the headphones mix where the owner had allowed it");
+    let wrong: Vec<_> = told.iter().flat_map(|(wrong, _)| wrong.clone()).collect();
+    let [blocks, heard, listened] = [0, 1, 2].map(|n| told.iter().map(|(_, counts)| counts[n]).sum::<u64>());
+    println!(
+        "{all} evenings, {blocks} blocks, {heard} of them with the headphones mix where the owner had allowed it. \
+         {listened} songs of the list were in the headphones"
+    );
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
-    assert!(heard > 100, "nothing was there to be heard: {heard} of {blocks}");
+    assert!(heard > 100 && listened > 50, "nothing was there to be heard: {heard} of {blocks}, {listened}");
 }
 
 /// The same, with a hand that breaks the rule. When this doesn't see it, the one above proves nothing.

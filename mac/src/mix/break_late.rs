@@ -25,12 +25,12 @@ fn d1_no_memory_and_no_system_call_in_the_callback() {
         })
         .collect();
     let mut dice = Dice(4);
-    let (mut loads, mut presses) = (0, 0);
+    let (mut loads, mut presses, mut listened) = (0, 0, 0);
     for _ in 0..seeds(1) * 6_000 {
         let deck = dice.next(2);
         let value = dice.next(1001) as f64 / 1000.0;
         let press = |press: &str, value: Value| ("mixPress", json!({"deck": deck, "press": press, "value": value}));
-        let (op, args) = match dice.next(40) {
+        let (op, args) = match dice.next(48) {
             0 => {
                 if desk.wish(deck, None).is_ok() {
                     let file = deck_decode::open(&paths[dice.next(4)]).unwrap();
@@ -53,6 +53,26 @@ fn d1_no_memory_and_no_system_call_in_the_callback() {
             2 => {
                 rack.running().unwrap().sleeps.store(true, Ordering::Release);
                 continue;
+            }
+            40..=41 => {
+                let song = Song {
+                    id: "s".into(),
+                    title: String::new(),
+                    artist: String::new(),
+                    seconds: 120.0,
+                    grid: grid(128.0, 0.4),
+                };
+                let file = deck_decode::open(&paths[dice.next(4)]).unwrap();
+                listened +=
+                    u64::from(desk.listen().and_then(|wish| desk.hear(wish, value, Ok((song, file)))) == Ok(true));
+                continue;
+            }
+            42 => ("mixHush", json!({})),
+            43..=47 => {
+                let name = ["filter", "echo", "reverb", "echoAmount", "echoBeats", "reverbAmount", "reverbLength"]
+                    [dice.next(7)];
+                let value = if matches!(name, "echo" | "reverb") { value.round() } else { value };
+                ("mixTurn", json!({"control": name, "deck": deck, "value": value}))
             }
             3..=9 => press("play", Value::Null),
             10..=11 => press("cueDown", Value::Null),
@@ -80,7 +100,7 @@ fn d1_no_memory_and_no_system_call_in_the_callback() {
     drop(desk);
     paths.iter().for_each(|path| fs::remove_file(path).unwrap());
     let blocks = blocks.load(Ordering::Relaxed);
-    println!("{blocks} blocks, {loads} loads, {presses} presses and turns, {late} late");
+    println!("{blocks} blocks, {loads} loads, {presses} presses and turns, {listened} songs of the list, {late} late");
     assert!(blocks > 5_000 && loads > 5 && presses > 3_000, "{blocks} {loads} {presses}");
 }
 
@@ -138,6 +158,24 @@ fn work(load: &Load) -> [f64; 3] {
     }
     best.sort_by(f64::total_cmp);
     [best[750], best[1485], best[1499]]
+}
+
+const EFFECTS: [&str; 5] = ["filter", "echoAmount", "echoBeats", "reverbAmount", "reverbLength"];
+
+fn effects(t: &mut Trial) {
+    for deck in 0..2 {
+        t.turn("filter", deck, 0.4);
+        t.turn("echo", deck, 1.0);
+        t.turn("reverb", deck, 1.0);
+    }
+    both(t, "tempo", json!(0.06));
+    both(t, "play", Value::Null);
+}
+
+fn everything(t: &mut Trial) {
+    effects(t);
+    let wish = t.desk.listen().unwrap();
+    t.desk.hear(wish, 0.0, Ok(sound("s", 20.0, noise(5)))).unwrap();
 }
 
 #[test]
@@ -211,6 +249,19 @@ fn d2_what_makes_a_block_slow() {
             },
             ..LOAD
         },
+        Load { what: "filter, echo and reverb on both", before: effects, ..LOAD },
+        Load {
+            what: "the same, and their knobs move",
+            before: effects,
+            each: |t, n| {
+                for (at, control) in EFFECTS.into_iter().enumerate() {
+                    (0..2).for_each(|deck| t.turn(control, deck, ((n + at) as f64 / 9.0).sin().abs()));
+                }
+            },
+            ..LOAD
+        },
+        Load { what: "the same, and a song of the list", before: everything, ..LOAD },
+        Load { what: "the same, blocks of 64", before: everything, frames: 64, ..LOAD },
     ];
     println!("{:<40}{:>8}{:>8}{:>8}   % of the time of a block", "", "half", "99%", "slowest");
     let mut most = 0.0f64;

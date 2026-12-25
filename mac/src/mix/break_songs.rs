@@ -140,6 +140,12 @@ impl Evening {
         number
     }
 
+    fn listen(&mut self, found: Result<(Source, Song), String>, start: Option<f64>) -> u64 {
+        let (number, request) = self.request("mixHear", json!({"start": start}));
+        let _ = self.asks.send(Ask::Song(request, found));
+        number
+    }
+
     fn answer(&self, number: u64) -> Result<Value, String> {
         let start = std::time::Instant::now();
         loop {
@@ -273,6 +279,67 @@ fn b2_play_right_after_a_load_never_starts_the_old_song() {
     let heard = loudest(&t.run(0.2)[0]);
     let loaded = t.desk.load(0, wish, Ok(new));
     assert!(heard == 0.0 && loaded == Ok(true), "{heard} of the old song, and then the load says {loaded:?}");
+}
+
+/// Somebody runs down the list with their headphones on, while deck A plays into the room. Only the last song may stay in
+/// the ears, and the room never hears any of them.
+#[test]
+fn b6_the_last_song_of_the_list_is_in_the_headphones_and_none_in_the_room() {
+    let shelf = Shelf::new(&[60.0, 90.0, 45.0, 70.0, 50.0, 120.0]);
+    let (mut listens, mut heard, mut replaced) = (0, 0, 0);
+    for seed in 0..seeds(3) {
+        let mut dice = Dice(800 + seed);
+        let mut evening = Evening::new();
+        for round in 0..12 {
+            // Another song in the room each time.
+            let room = dice.next(6);
+            let load = evening.load(0, shelf.found(room));
+            assert_eq!(evening.answer(load), Ok(Value::Bool(true)), "seed {seed}, round {round}");
+            let play = evening.press(0, "play");
+            evening.answer(play).unwrap();
+            let mut last = None;
+            let mut asked = Vec::new();
+            for _ in 0..1 + dice.next(10) {
+                if dice.next(5) == 0 {
+                    asked.push((evening.ask("mixHush", json!({})), None));
+                    last = None;
+                } else {
+                    let song = dice.next(6);
+                    let start = [None, Some(0.0), Some(20.5), Some(30.0)][dice.next(4)];
+                    asked.push((evening.listen(shelf.found(song), start), Some(song)));
+                    last = Some(song);
+                    listens += 1;
+                }
+                if dice.next(3) == 0 {
+                    evening.rack.pass(0.03);
+                }
+            }
+            for (number, song) in asked {
+                let answer = evening.answer(number).unwrap();
+                replaced += u64::from(song.is_some() && answer == false);
+            }
+            assert_eq!(evening.heard(0), Some(room), "seed {seed}, round {round}: the room");
+            assert_eq!(evening.heard(1), last, "seed {seed}, round {round}: the headphones");
+            heard += u64::from(last.is_some());
+            let number = evening.ask("mixState", json!({}));
+            let state = evening.answer(number).unwrap();
+            assert_eq!(state["hear"]["speed"], last.map_or(Value::Null, |_| json!(1.0)), "seed {seed}, round {round}");
+            // The deck stops, and the song in the headphones goes on.
+            for press in ["cueDown", "cueUp"] {
+                let number = evening.press(0, press);
+                evening.answer(number).unwrap();
+            }
+            assert_eq!(
+                (evening.heard(0), evening.heard(1)),
+                (None, last),
+                "seed {seed}, round {round}: deck A stopped"
+            );
+            let number = evening.ask("mixHush", json!({}));
+            evening.answer(number).unwrap();
+            assert_eq!((evening.heard(0), evening.heard(1)), (None, None), "seed {seed}, round {round}: all stopped");
+        }
+    }
+    println!("{listens} songs of the list, {replaced} replaced by the next one, {heard} stayed in the headphones");
 }
 
 /// Another program writes into the file while it is read: a tag editor that moves the sound, or a download that starts

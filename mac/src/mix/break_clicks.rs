@@ -65,6 +65,15 @@ fn steps(speed: f64) -> Vec<Step> {
         ("low", vec![-1.0, 0.0, 1.0, -1.0, 1.0, 0.0]),
         ("mid", vec![-1.0, 0.0, 1.0, 0.0]),
         ("high", vec![-1.0, 0.0, 1.0, 0.0]),
+        ("filter", vec![-1.0, 0.0, 1.0, -1.0, 0.0]),
+        ("echo", vec![1.0]),
+        ("echoAmount", vec![0.0, 1.0, 0.5]),
+        ("echoBeats", vec![0.0625, 4.0, 0.5]),
+        ("echo", vec![0.0]),
+        ("reverb", vec![1.0]),
+        ("reverbAmount", vec![0.0, 1.0, 0.5]),
+        ("reverbLength", vec![0.0, 1.0, 0.5]),
+        ("reverb", vec![0.0]),
     ] {
         all.extend(
             ends.into_iter()
@@ -201,8 +210,26 @@ fn hands(seed: u64) -> (f64, String) {
                 21 => presses("bend", json!((value - 0.5) * 0.1)),
                 22 => presses("bend", json!(0.0)),
                 23..=29 => {
-                    let control = ["fader", "low", "mid", "high", "cue", "blend", "main"][dice.next(7)];
-                    let value = if matches!(control, "low" | "mid" | "high") { value * 1.4 - 1.0 } else { value };
+                    let control = [
+                        "fader",
+                        "low",
+                        "mid",
+                        "high",
+                        "cue",
+                        "blend",
+                        "main",
+                        "echo",
+                        "reverb",
+                        "echoAmount",
+                        "echoBeats",
+                        "reverbAmount",
+                        "reverbLength",
+                    ][dice.next(13)];
+                    let value = match control {
+                        "low" | "mid" | "high" => value * 1.4 - 1.0,
+                        "echo" | "reverb" => value.round(),
+                        _ => value,
+                    };
                     ("mixTurn", json!({"control": control, "deck": deck, "value": value}))
                 }
                 _ => ("mixListen", t.said(["room", "phones", "split"][dice.next(3)])),
@@ -230,22 +257,43 @@ fn hands(seed: u64) -> (f64, String) {
 #[test]
 fn c3_a_hand_on_a_control_is_no_staircase() {
     let mut lines = Vec::new();
-    for control in ["fader", "main", "gain", "low", "mid", "high", "blend", "phones", "cue"] {
+    for control in [
+        "fader",
+        "main",
+        "gain",
+        "low",
+        "mid",
+        "high",
+        "blend",
+        "phones",
+        "cue",
+        "filter",
+        "echoAmount",
+        "reverbAmount",
+        "reverbLength",
+    ] {
         for way in [0.05, 0.3, 1.0f64] {
             let mut t = note(0.03, true);
+            t.turn("echo", 0, f64::from(control == "echoAmount"));
+            t.turn("reverb", 0, f64::from(control.starts_with("reverb")));
             if matches!(control, "blend" | "phones" | "cue") {
                 t.turn("cue", 0, 1.0);
                 t.hear("phones");
             }
+            let pictures = (way * 60.0).round() as usize;
+            let place = |picture: usize| {
+                let place = 1.0 - (picture as f64 / pictures as f64 - 1.0).abs();
+                match control {
+                    "blend" => place,
+                    "gain" | "low" | "mid" | "high" | "filter" => -place,
+                    _ => 1.0 - place,
+                }
+            };
+            t.turn(control, 0, place(0));
             t.run(0.3);
             let mut heard = Vec::new();
-            let pictures = (way * 60.0).round() as usize;
             for picture in 0..=2 * pictures {
-                let place = 1.0 - (picture as f64 / pictures as f64 - 1.0).abs();
-                let place =
-                    if matches!(control, "blend" | "gain" | "low" | "mid" | "high") { place } else { 1.0 - place };
-                let place = if matches!(control, "gain" | "low" | "mid" | "high") { -place } else { place };
-                t.turn(control, 0, place);
+                t.turn(control, 0, place(picture));
                 heard.extend(t.run(1.0 / 60.0).swap_remove(0));
             }
             lines.push((click(&heard, 48_000).0, format!("{control} in {way} s")));
