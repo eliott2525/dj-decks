@@ -498,7 +498,7 @@ CROWDED = """() => {
   if (box(document.getElementById('screens')).right > innerWidth) wrong.push('The screens leave the window')
   // What the output plays must be read in full.
   const how = document.querySelector('#output em'), output = box(document.getElementById('output'))
-  if (how.scrollWidth > how.clientWidth || box(how).right > output.right || box(how).left < output.left) wrong.push('What the output plays is cut')
+  if (how.scrollWidth > how.clientWidth || box(how.nextElementSibling).right > output.right - 2 || box(how).left < output.left) wrong.push('What the output plays is cut')
   // And which effects are on, in every window that a Mac has unless its screen is smaller.
   const on = document.querySelector('[aria-controls=effects] span')
   if (innerWidth >= 1180 && on.scrollWidth > on.clientWidth) wrong.push('Which effects are on is cut')

@@ -37,7 +37,7 @@
 #effects .close { margin-left: auto; background: none; box-shadow: none } #effects .close:hover { background: var(--up) }
 
 /* Up to here, everything that can be on at once needs the shorter sliders. */
-@media (max-width: 1360px) { #sound { gap: 9px } #sound .way { gap: 6px } #sound .way .slide { width: 58px } }
+@media (max-width: 1360px) { #sound { gap: 9px } #sound .way { gap: 6px } #sound .way .slide { width: 58px } #sound > .opens, #output { padding: 0 8px } #output { gap: 6px } }
 @media (max-width: 1280px) {
   #effects { gap: 8px } #effects .fx { gap: 8px } #effects .slide { width: 62px } #effects .split { margin: 0 }
 }
