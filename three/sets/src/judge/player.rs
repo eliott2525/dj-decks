@@ -199,7 +199,10 @@ impl Player {
                 }
             }
             // Without a new piece for that long, there is nothing any more that could be heard.
-            seen.loud = since < line && self.is_loud(exists - line, n);
+            // On a busy computer the place that is read can be some milliseconds from where it should be. How far it may be is
+            // asked elsewhere, so here the sound has to be loud at both places.
+            let there = !(playing && was) || self.is_loud(from, n);
+            seen.loud = since < line && self.is_loud(exists - line, n) && there;
         }
         seen
     }

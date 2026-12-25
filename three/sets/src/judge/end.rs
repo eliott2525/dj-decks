@@ -16,11 +16,16 @@ const LEARNS: usize = 30;
 /// How far the delay may be from its line, in frames: in one block, and on average over a minute of the set.
 const FAR: f32 = 240.0;
 const MEAN: f64 = 3.0;
+/// In a set of so many seconds there must have been something to look at.
+const LONG_SET: f64 = 1800.0;
 /// The longest time until everything is back, in seconds.
 const BACK: f64 = 1.0;
 
 /// The players say goodbye a little before the end of the set.
 const ENDS: Nanos = 100_000_000;
+/// With so many frames less in reserve than there should be, a player can bear only half of what it usually can.
+const SHORTER: f64 = 240.0;
+const REFILLS: Nanos = 20_000_000_000;
 /// A computer with other programs lets a thread wait for 2 or 3 ms more than once a second. So that excuses very little: a
 /// silence of three blocks of the card, right beside it. The mixer is asked fifty times a second for how long it waited.
 const SHORT: f64 = 0.0081;
@@ -129,7 +134,10 @@ impl Judge {
             let of = of(event.channel);
             let over = matches!(of, Of::Loss(_)) && self.until.is_some_and(|until| event.now + ENDS >= until);
             // A short standstill costs two pieces of 256 at most, and nothing that a hand does.
-            if over || self.is_explained(event.from, event.now, of) {
+            // When a player came back a little too late, its reserve needs up to 20 s until it is full again. Until then, less
+            // than 10 ms are enough for a fade.
+            let begun = event.from.saturating_sub(if event.short > SHORTER { REFILLS } else { 0 });
+            if over || self.is_explained(begun, event.now, of) {
                 continue;
             }
             let (from, now) = (seconds(event.from), seconds(event.now));
@@ -323,13 +331,21 @@ impl Judge {
                 }
             }
         }
-        [
+        let mut checks = [
             mean.check(
                 check::DELAY,
                 format!("{most:.2} frames away at most, on average over each of {minutes} minutes"),
             ),
             far.check(check::RESERVE, format!("{worst:.0} frames away at most in one block")),
-        ]
+        ];
+        // In a short set with many failures there may be no calm half minute. A long one that has none says nothing.
+        if minutes == 0 && mean.count + far.count == 0 {
+            for check in &mut checks {
+                check.measured = "NOT LOOKED AT, because it was never calm for half a minute".into();
+                check.right = seconds(self.end) < LONG_SET;
+            }
+        }
+        checks
     }
 
     fn look_at_memory(&self) -> Option<Check> {
@@ -469,7 +485,7 @@ mod tests {
 
     fn later(frames: f64) -> impl FnOnce(&mut Judge) {
         let (from, now, channel) = (39 * S, 41 * S, Some(Channel::A));
-        move |judge| judge.waits.push(Event { from, now, channel, size: frames, what: "later".into() })
+        move |judge| judge.waits.push(Event { from, now, channel, size: frames, short: 0.0, what: "later".into() })
     }
 
     fn cable(at: f64, lasts: f64) -> Failure {
@@ -501,7 +517,7 @@ mod tests {
         let ends = |now| {
             move |judge: &mut Judge| {
                 let what = "has ended".into();
-                judge.stops.push(Event { from: now, now, channel: Some(Channel::A), size: 0.0, what });
+                judge.stops.push(Event { from: now, now, channel: Some(Channel::A), size: 0.0, short: 0.0, what });
             }
         };
         assert!(!wrong(ends(99_980_000_000)) && wrong(ends(99_800_000_000)));
@@ -523,5 +539,18 @@ mod tests {
         assert!(stood(2, &|judge| silent(40 * S, 40 * S + 20 * MS)(judge)), "too long");
         assert!(!stood(4, &|judge| later(256.0)(judge)));
         assert!(stood(3, &|judge| later(256.0)(judge)) && stood(4, &|judge| later(5_000.0)(judge)));
+    }
+
+    /// A sound that fades 5 s after a freeze has its reason only when the reserve is still short because of it.
+    #[test]
+    fn a_short_reserve_explains_a_fade_and_a_full_one_doesnt() {
+        for (short, now, is_wrong) in [(300.0, 25, false), (10.0, 25, true), (300.0, 45, true)] {
+            let found = wrong(|judge| {
+                judge.failure(&cable(20.0, 0.01));
+                let (now, channel) = (now * S, Some(Channel::A));
+                judge.stops.push(Event { from: now, now, channel, size: 0.0, short, what: "fades".into() });
+            });
+            assert_eq!(found, is_wrong, "{short} frames short at {now} s");
+        }
     }
 }
