@@ -31,7 +31,7 @@ seconds since the set began. The first line gives that moment on the clock of th
 | `mended` | As soon as it surely is | `failure`. A program that is started again needs some more time after that. `used` for `busy`: how many seconds of all processors the other programs got |
 | `seen` | When the mixer has answered `look`: when something has changed, once a second, and just after each failure and repair | `life`, and its whole answer in `look`: `mixer/program/src/hands.rs`, `json` |
 | `stands` | When a processor of the computer did nothing for a program that wanted to run | `late`: for how many seconds. `at` is when it went on. `cpu` when a small process of our own had to wait there, and null when it was a thread of the mixer |
-| `waits` | The same for a thread of one player, and it excuses nobody else | `who`, `late` |
+| `waits` | When a thread of a player had to wait for a processor since somebody last looked, up to 0.02 s before. It excuses nobody else | `who`, `late` |
 | `wrong` | When this program sees that something can't go on | `why`, in words. The set ends early then |
 | `end` | The last line | `whole`: false when the set was stopped early |
 
@@ -80,6 +80,8 @@ FROZEN = 4.5
 ROOM = 1 << 30
 # How often it looks for how long the programs had to wait.
 LOOKS = 0.02
+# A hand on the wheel has 1 ms to spare. So a player that waits for longer than this can read it too late.
+WAITED = 0.0008
 # How often it says that it still plays.
 SAYS = 600
 # How much room there is for logs, on a disk that is easily filled.
@@ -507,11 +509,10 @@ class Set:
         while not self.over.wait(LOOKS):
             for who, waits in list(self.waits.items()):
                 late = waits.longest()
-                if late > watch.LATE:
-                    if who == "mixer":
-                        self.log("stands", cpu=None, late=round(late, 5))
-                    else:
-                        self.log("waits", who=who, late=round(late, 5))
+                if who == "mixer" and late > watch.LATE:
+                    self.log("stands", cpu=None, late=round(late, 5))
+                elif who != "mixer" and late > WAITED:
+                    self.log("waits", who=who, late=round(late, 5))
 
     def _computer(self):
         out, into = os.pipe()
