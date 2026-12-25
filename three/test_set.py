@@ -444,8 +444,8 @@ class Verdicts(unittest.TestCase):
         for change in ({"missing_frames": 3}, {"memory": {"allocations": 1}}, {"sound": {"broken": 1}}, {"card_errors": {"xruns": 0, "other": 1}}):
             self.assertIs(self.ended(plan, ("B", 1, 1), **change)[self.ENDED].right, False, change)
         late = lambda **change: {**self.REPORT["late"], **change}
-        # Presses that count too late have a reason only when somebody was slow in this life.
-        slow, code = late(presses=2, stood_still_ms=12.5), ("B", 1, 1)
+        # Its sound can only have stood still when somebody was slow in this life.
+        slow, code = late(stood_still_ms=12.5), ("B", 1, 1)
         self.assertIs(self.ended(plan, code, late=slow)[self.ENDED].right, False)
         self.assertIsNone(self.ended(plan, code, late=slow, stands=[(30.0, 0.006)])[self.ENDED].right)
         self.assertEqual(self.ended(small.plan(SONGS, 60, small.failure(20, "freeze", "B")), code, late=slow), {})
@@ -458,9 +458,48 @@ class Verdicts(unittest.TestCase):
         for waits in [], [(21.1, "B", 0.0009)], [(21.1, "A", 0.0012)], [(19.0, "B", 0.0012)]:
             self.assertIs(press(*waits), False, waits)
         self.assertIs(self.ended(plan, ("B", 2, 1), late=slow, waits=[(21.1, "B", 0.0012)])[self.ENDED].right, False)
+        # One of the two has a reason. The other one still needs its own.
+        both = self.ended(plan, ("B", 2, 1), late=late(presses=1, stood_still_ms=12.5), waits=[(21.1, "B", 0.0012)])[self.ENDED]
+        self.assertIs(both.right, False)
+        self.assertIn("12.5 ms", both.measured)
         plan = small.plan(SONGS, 60)
         # It counts more late blocks than it lists.
         self.assertIn("7 more late blocks", self.ended(plan, code, late=late(blocks=7))[self.ENDED].measured)
+
+    def test_a_wait_excuses_only_the_presses_that_fall_into_it(self):
+        plan = small.plan(SONGS, 60)
+        plan["lives"]["B"][0]["script"] = "0.05 play\n10 bend 1\n10.001 bend 0\n20 bend 1\n30 scratch 1 80 2\n60 end\n"
+        frozen = {**plan, "failures": [small.failure(19.5, "freeze", "B")]}
+
+        def right(waits=(), stands=(), plan=plan, **counts):
+            waits = [(at, "B", late) for at, late in waits]
+            found = self.ended(plan, ("B", 1, 1), late={**self.REPORT["late"], **counts}, waits=waits, stands=stands)
+            return found[self.ENDED].right if self.ENDED in found else True
+
+        short, long = 0.0012, 0.003
+        for expected, cases in {
+            None: [
+                {"waits": [(20.1, short)], "presses": 1}, {"stands": [(20.1, long)], "presses": 1},
+                {"waits": [(10.1, short)], "presses": 2},
+                # The script began 0.3 s after its program, for both of them.
+                {"waits": [(10.35, short), (20.33, short)], "presses": 3},
+                {"waits": [(30.5, long)], "hands": 4}, {"waits": [(20.1, short), (30.5, long)], "presses": 1, "hands": 4},
+            ],
+            False: [
+                # Many at once, after one short wait.
+                {"waits": [(20.1, short)], "presses": 2}, {"waits": [(20.1, short)], "presses": 5000}, {"waits": [(30.5, long)], "hands": 5},
+                {"waits": [(30.5, short)], "hands": 100_000}, {"stands": [(30.5, long)], "hands": 100_000},
+                # Nobody pressed anything just then, or it was the other hand.
+                {"waits": [(25.0, long)], "presses": 1}, {"waits": [(35.0, long)], "hands": 1}, {"waits": [(20.1, long)], "hands": 1},
+                {"waits": [(30.5, long)], "presses": 1}, {"waits": [(20.1, short)], "presses": 1, "hands": 1},
+                # The script can't have begun at two moments.
+                {"waits": [(10.45, short), (20.1, short)], "presses": 3},
+                {"plan": frozen, "presses": 2}, {"plan": frozen, "hands": 1},
+            ],
+            True: [{"plan": frozen, "presses": 1}],
+        }.items():
+            for case in cases:
+                self.assertIs(right(**case), expected, case)
 
     def test_blocks_that_were_late(self):
         what, plan = "The players had every block ready in time", small.plan(SONGS, 60, small.failure(10, "freeze", "B"), small.failure(20, "cable", "B"))

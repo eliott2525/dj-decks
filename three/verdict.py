@@ -6,10 +6,12 @@ everything there again, and was anything missing that nobody had planned? Whethe
 of `sets replay`."""
 
 import bisect
+import itertools
 import math
 import re
 from collections import namedtuple
 
+import look
 import watch
 
 Check = namedtuple("Check", "what right measured")
@@ -60,8 +62,10 @@ MINUTES, MISSED = 4, 40
 # One block of the card that the mixer has counted without a plan: when, what, and why: `busy`, `unseen` or None. It was after the
 # moment `since`, and so many `blocks` at once. `known` says that the mixer itself knows the reason.
 Lost = namedtuple("Lost", "at what reason since blocks known")
-# A press or a hand has so much to spare, in seconds: the 1 ms in rule 2 of `engine/SPEC.md`.
-TO_SPARE = 0.001
+# A press or a hand has so much to spare, in seconds: the 1 ms in rule 2 of `engine/SPEC.md`. The script of a player begins at most
+# so long after its program, and a hand on the wheel moves once in so much time.
+TO_SPARE, BEGINS, MOVES = 0.001, 0.5, 0.001
+WHEEL = ("scratch", "edge")
 
 # What is missing when no player is: the card itself, and the outputs that the mixer keeps closed.
 CARD = "card"
@@ -350,9 +354,9 @@ class Evening:
                 if before["life"] != after["life"]:
                     continue
                 if life != after["life"]:
-                    life, most = after["life"], self._own(before["look"])
+                    life, most = after["life"], look.own(before["look"])
                 # Whether the mixer itself can be the reason. It never counts the reason later than the block.
-                known, most = self._own(after["look"]) <= most, max(most, self._own(after["look"]))
+                known, most = look.own(after["look"]) <= most, max(most, look.own(after["look"]))
                 since = self.counted_since(before, after)
                 for count, text in [("left_out", "the card got no block"), ("late", "a block came too late")]:
                     more = after["look"][count] - before["look"][count]
@@ -365,12 +369,6 @@ class Evening:
             few = len(unseen) <= most and all(more == 1 for more in unseen)
             self._blocks = [one._replace(reason=one.reason or ("unseen" if few else None)) for one in found]
         return self._blocks
-
-    @staticmethod
-    def _own(look):
-        """How many blocks weren't ready although the computer had woken up the thread of the card in time. Older recordings don't
-        have the number, so it may be every one of them."""
-        return look["left_out"] + look["late"] - look.get("overslept", 0)
 
     def reason(self, at, what, since=None):
         """Why this can be missing at this moment, or since that one: `planned`, `busy` when the computer had no time, or None.
@@ -417,10 +415,23 @@ class Evening:
             return "busy"
         return "busy" if any(since - AROUND <= at <= until + AROUND and late >= STOOD_BLOCK for at, late in self.waits[who]) else None
 
-    def presses_late(self, who, life):
-        """Whether a press or a hand can have come late in this life because of the computer. That needs less than a late block."""
-        since, until = self.ran[who, life]
-        return any(since <= at <= until and late >= TO_SPARE for at, late in self.waits[who]) or self.stood(since, until) >= STOOD_BLOCK
+    def pressed_late(self, who, life, presses, hands):
+        """Why so many presses and movements of a hand came late in this life: `planned`, `busy` or None. That needs less than a late
+        block. But each time that was lost explains only what falls into it."""
+        begun, over = self.ran[who, life]
+        # From when to when, and how much of that was lost. A wait is somewhere in the time since the last question.
+        own = [(at - late - JUST_BEFORE, at, late) for at, late in self.waits[who] if begun <= at <= over and late >= TO_SPARE]
+        own += [(at - late, at, late) for at, late in self.stands if begun <= at <= over and late >= STOOD_BLOCK]
+        planned = [(one.begins, back := self._until(one) + BACK, back - one.begins) for one in self.failures
+                   if (one.kind == "busy" or (one.kind, one.who) == ("freeze", who)) and one.begins is not None]
+        steps = [line.split() for line in self.plan["lives"][who][life - 1]["script"].splitlines()]
+        pressed = sorted(begun + float(at) for at, what, *_ in steps if what not in (*WHEEL, "end"))
+        moved = [(begun + float(at), begun + float(at) + float(rest[0])) for at, what, *rest in steps if what in WHEEL]
+        for reason, lost in [("planned", planned), ("busy", planned + own)]:
+            most = sum(1 + int(min(late, off - on) / MOVES) for since, until, late in lost for on, off in moved if since - BEGINS <= off and on <= until)
+            if presses <= _fall_into(pressed, lost) and hands <= most:
+                return reason
+        return None
 
     def was_full(self, who, life):
         """Whether the disk was full when this life of a player came to its end and wrote its report."""
@@ -429,8 +440,24 @@ class Evening:
         return any(one.kind == "disk" and one.begins is not None and one.begins <= until and self._until(one) >= since for one in self.failures)
 
 
+def _fall_into(presses, lost):
+    """How many of these presses fall into one of these times, at most. When its script really began, a player doesn't say, only that
+    it is the same for all of them. So every beginning is tried."""
+    edges, times = [], []
+    for since, until, _ in sorted(lost):
+        if times and since <= times[-1][1]:
+            since, before = times.pop()
+            until = max(until, before)
+        times.append((since, until))
+    for since, until in times:
+        for press in presses[bisect.bisect_left(presses, since - BEGINS) : bisect.bisect_right(presses, until)]:
+            edges += [(max(since - press, 0.0), 0, 1), (min(until - press, BEGINS), 1, -1)]
+    return max(itertools.accumulate(step for _, _, step in sorted(edges)), default=0)
+
+
 # What a player can say in its report beside its late blocks, and what it means. For the first ones somebody has to be slow.
-SLOW = [("/late/presses", "presses came late"), ("/late/hands", "movements of a hand came late"), ("/late/stood_still_ms", "ms its sound stood still")]
+PRESSES = [("/late/presses", "presses came late"), ("/late/hands", "movements of a hand came late")]
+SLOW = [("/late/stood_still_ms", "ms its sound stood still")]
 NEVER = [("/missing_frames", "missing frames"), ("/memory/allocations", "times memory was reserved in its sound"), ("/sound/broken", "numbers that aren't numbers"),
          ("/card_errors/xruns", "times its card had no sound"), ("/card_errors/other", "other errors of its card")]
 
@@ -475,17 +502,19 @@ def _endings(evening, reports):
         for one in report["late"]["events"]:
             begun = since + one["at"]
             late.append((begun, f"player {who} had {one['blocks']} late blocks", evening.slowed(who, begun, begun, begun + one.get("took_us", 0.0) / 1e6)))
+        counts = [_said(report, place) for place, _ in PRESSES]
+        presses = [f"{count:,} {what}" for count, (_, what) in zip(counts, PRESSES) if count]
         slows = [f"{count:,} {what}" for place, what in SLOW if (count := _said(report, place))]
         # It lists only so many of them with their moment.
         if (count := report["late"]["blocks"] - sum(one["blocks"] for one in report["late"]["events"])) > 0:
             slows.append(f"{count:,} more late blocks")
         nevers = [f"{count:,} {what}" for place, what in NEVER if (count := _said(report, place))]
         odd += [f"{life_of}: {what}" for what in nevers]
-        if reason is None and not _said(report, "/late/stood_still_ms") and not report["late"]["blocks"] and evening.presses_late(who, life):
-            reason = "busy"
+        if presses:
+            slow.append((end["at"], f"{life_of}: {', '.join(presses)}", evening.pressed_late(who, life, *counts)))
         if slows:
             slow.append((end["at"], f"{life_of}: {', '.join(slows)}", reason))
-        if code == 1 and not (slows or nevers or report["late"]["blocks"]):
+        if code == 1 and not (presses or slows or nevers or report["late"]["blocks"]):
             odd.append(f"{life_of} ended with 1, and its report doesn't say why")
         if code == 0 and nevers:
             odd.append(f"{life_of} ended with 0 all the same")

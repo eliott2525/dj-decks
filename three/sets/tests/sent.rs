@@ -344,7 +344,6 @@ fn a_hand_that_was_read_too_late_is_found_out_when_the_piece_before_came_late() 
     assert!(found > 5, "{found}");
 }
 
-/// The mixer was started later than the player, so the first pieces never came.
 /// `three/set.py` lets the script of a player that will crash go on, so a hand that is on the wheel then stays there. The player
 /// lives for some milliseconds longer than planned.
 #[test]
@@ -368,6 +367,7 @@ fn a_hand_that_is_on_the_wheel_when_the_player_crashes_stays_there() {
     assert!(sent.is_right() && sent.same == sent.arrived, "{sent:?}");
 }
 
+/// The mixer was started later than the player, so the first pieces never came.
 #[test]
 fn a_life_without_its_beginning_is_compared_when_that_can_be_done() {
     for seed in 0..4 {
