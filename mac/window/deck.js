@@ -143,8 +143,8 @@ app.part('deck', () => {
       <button class="fact bpm" aria-haspopup="dialog" aria-expanded="false" title="Tempo (T)"><b></b><small>BPM</small></button>
       <button class="fact key" aria-pressed="false" aria-label="Key lock, deck ${name}"><b></b><small><svg class="icon small" viewBox="0 0 22 22" aria-hidden="true" hidden><path d="M5.5 10.5h11v8h-11zM8 10.5v-3a3 3 0 0 1 6 0v3"/></svg>key</small></button>
       <div class="time"><b></b><small></small></div>`)
-    const choose = (what, label, words) => `<div class="entry"><div class="grow">${label}<p>${words}</p></div>
-      <button class="switch" data-do="${what}" role="switch" aria-checked="false" aria-label="${label}, deck ${name}"></button></div>`
+    const choose = (what, label, letter, words) => `<div class="entry"><div class="grow">${label}<p>${words}</p></div>
+      <button class="switch" data-do="${what}" role="switch" aria-checked="false" aria-label="${label}, deck ${name}" title="${label} (${letter})"></button></div>`
     const panel = app.element(`<div class="pop pace" role="dialog" aria-label="Tempo of deck ${name}" hidden>
       <div class="entry"><h2>Tempo</h2><span class="far"></span><b></b></div>
       <div class="entry"><button data-do="less" aria-label="0.1% slower" title="0.1% slower. With ⌥ 0.01%">−</button>
@@ -152,8 +152,8 @@ app.part('deck', () => {
         <button data-do="more" aria-label="0.1% faster" title="0.1% faster. With ⌥ 0.01%">+</button></div>
       <div class="entry ends"><small></small><small class="far"></small></div>
       <div class="entry"><button data-do="zero" title="The tempo of the song"></button><small class="far">⌥ for small steps</small></div><hr>
-      ${choose('quantize', 'Quantize', 'Cue and loops land on the beat lines (Q)')}
-      ${choose('lock', 'Key lock', 'The key stays when the tempo changes (K)')}
+      ${choose('quantize', 'Quantize', 'Q', 'Cue and loops land on the beat lines')}
+      ${choose('lock', 'Key lock', 'K', 'The key stays at every tempo')}
     </div>`, document.body)
     panel.addEventListener('mousedown', keep)
     panel.addEventListener('pointerdown', finish, true)
