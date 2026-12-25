@@ -10,6 +10,7 @@ import tempfile
 import threading
 import time
 import unittest
+from types import SimpleNamespace
 
 sys.dont_write_bytecode = True
 
@@ -201,6 +202,7 @@ class Verdicts(unittest.TestCase):
         self.assertEqual([both(odd).right, both(odd, busy=True).right], [False, None])
         self.assertIn("A, life 2: first 1:03.0", both(odd).measured)
         self.assertIsNone(both({**player, "gave_up": 70.0}).right)
+        self.assertIn("3 times a hand on the wheel", both({**player, "late_hands": 3}).measured)
         with open(os.path.join(os.path.dirname(SETS), "../../src/judge/mod.rs")) as file:
             text = file.read()
         self.assertEqual([name for name in verdict.NEEDS_TIME if f'"{name}"' not in text], [], "the judge says something else now")
@@ -262,6 +264,36 @@ class Growth(unittest.TestCase):
 
 
 @unittest.skipUnless(os.path.exists(SETS), "needs `set.py --build`")
+class Looks(unittest.TestCase):
+    """When a set can't go on. Nothing is started for these."""
+
+    def looks(self, *seen):
+        """What a set says when these states of player A are seen: (second, state). It was last repaired at 10 s."""
+        with tempfile.TemporaryDirectory() as folder:
+            for who in "AB":
+                os.makedirs(os.path.join(folder, f"stick-{who}/DECKS/MUSIC"))
+            one = Set(small.plan(SONGS, 60), folder, folder)
+        still = SimpleNamespace(process=SimpleNamespace(poll=lambda: None))
+        one.running, one.programs = {"A", "B", "mixer"}, {"A": still, "B": still, "mixer": still}
+        one.log, one.hands = SimpleNamespace(), SimpleNamespace(problem=None)
+        one.moved, one.heard, one.repaired = (None, 0.0), {"A": 0.0, "B": 0.0}, 10.0
+        for number, (at, state) in enumerate(seen):
+            one.log.now = lambda at=at: at
+            one.hands.view, one.hands.view_at = {"blocks": number, "players": [{"state": state}, {"state": "playing"}]}, at
+            if why := one.look():
+                return why
+        return None
+
+    def test_a_player_that_is_away_for_one_moment(self):
+        # Exactly when the time after a repair is over, so nobody had looked at the player before.
+        self.assertIsNone(self.looks((14.9, "playing"), (15.1, "coming"), (15.2, "playing")))
+
+    def test_a_player_that_stays_away(self):
+        self.assertIsNone(self.looks((14.9, "playing"), (15.1, "coming"), (19.8, "coming")))
+        self.assertIn("Nothing comes from player A", self.looks((14.9, "playing"), (15.1, "coming"), (20.0, "coming")))
+        self.assertIn("Nothing comes from player A", self.looks((10.1, "coming"), (14.9, "coming"), (15.1, "coming")))
+
+
 class Sets(unittest.TestCase):
     """The real programs."""
 

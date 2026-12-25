@@ -385,8 +385,11 @@ def replayed(found, busy):
         open_ones = [one for one in players if one.get("unknown") or one.get("gave_up") is not None]
         same = f"{sum(one['same'] for one in players):,} frames of {len(players)} lives"
         same += f". Not compared to the end: {', '.join(f'{one['who']}, life {one['life']}' for one in open_ones)}" if open_ones else ""
+        # Many of these on a computer that never stood still would be a fault, so they are always told.
+        late = sum(one.get("late_hands", 0) for one in players)
+        told = f". {late} times a hand on the wheel was read more than 1 ms late" if late else ""
         right = (None if busy else False) if odd else None if open_ones else True
-        checks.append(Check("Each player sent exactly what the calculated one plays", right, text or same))
+        checks.append(Check("Each player sent exactly what the calculated one plays", right, (text or same) + told))
     return checks
 
 

@@ -374,19 +374,22 @@ class Set:
             return problem
         # What fails now. A player that is away for an hour excuses nobody else.
         failing = {one["who"] or one["what"] for one in self.active.values() if one["what"] not in ("stick", "disk")}
+        view, at = self.hands.view, self.hands.view_at
+        if view is not None:
+            # Also while something fails. Else a player that is away for one moment after a long failure counts as gone.
+            if view["blocks"] != self.moved[0]:
+                self.moved = view["blocks"], self.log.now()
+            for who, player in zip("AB", view["players"]):
+                if player["state"] == "playing" or who not in self.running or who in failing:
+                    self.heard[who] = self.log.now()
         if self.log.now() - self.repaired < STUCK or failing - {"A", "B"}:
             return None
-        view, at = self.hands.view, self.hands.view_at
         if view is None or self.log.now() - at > STUCK:
             return "The mixer doesn't answer any more"
-        if view["blocks"] != self.moved[0]:
-            self.moved = view["blocks"], self.log.now()
-        elif self.log.now() - self.moved[1] > STUCK:
+        if self.log.now() - max(self.moved[1], self.repaired) > STUCK:
             return "The mixer makes no sound any more"
-        for who, player in zip("AB", view["players"]):
-            if player["state"] == "playing" or who not in self.running or who in failing:
-                self.heard[who] = self.log.now()
-            elif self.log.now() - max(self.heard[who], self.repaired) > STUCK:
+        for who in "AB":
+            if self.log.now() - max(self.heard[who], self.repaired) > STUCK:
                 return f"Nothing comes from player {who} any more"
         return None
 
