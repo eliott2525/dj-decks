@@ -237,7 +237,8 @@ fn g6_another_output_begins_with_the_knobs_where_they_are() {
 }
 
 /// Low notes, so that any step in the sound is a fault of the program. A hand needs 50 ms from one end to the other, and the
-/// page sends where it is 60 times in a second. Also counts the memory.
+/// page sends where it is 60 times in a second. On the filter it needs 200 ms: any filter makes a sound of its own when its
+/// edge runs faster than that, and the tests of the mixer measure how much (rule 35). Also counts the memory.
 #[test]
 fn g7_no_hand_on_the_effects_clicks() {
     let mut worst = Vec::new();
@@ -273,7 +274,8 @@ fn g7_no_hand_on_the_effects_clicks() {
                     "echoBeats" => 0.125,
                     _ => 0.5,
                 });
-                *place += (to - *place).clamp(-1.0 / 3.0, 1.0 / 3.0);
+                let far = if name == "filter" { 1.0 / 12.0 } else { 1.0 / 3.0 };
+                *place += (to - *place).clamp(-far, far);
                 let value = match name {
                     "filter" => *place * 2.0 - 1.0,
                     "echoBeats" => *place * 4.0,
