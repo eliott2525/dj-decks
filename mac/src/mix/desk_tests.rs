@@ -1017,6 +1017,9 @@ mod pull_the_cable;
 #[path = "waits_tests.rs"]
 mod waits;
 
+#[path = "effects_tests.rs"]
+mod effects;
+
 /// The outputs of the Mac, with a pretend CoreAudio below them.
 #[cfg(target_os = "linux")]
 #[path = "sound_tests.rs"]
