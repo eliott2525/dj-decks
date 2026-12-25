@@ -14,6 +14,7 @@
 @container (max-height: 330px) { .chan .turns { grid-template-columns: 30px 30px; gap: 5px 6px } .chan .turns .knob { width: 29px; height: 29px } }
 
 /* The top bar */
+#sound { min-width: 0; color: var(--ink) }
 #sound .way { position: relative; display: flex; align-items: center; gap: 8px; flex: none; color: var(--soft) } #sound .way small { font-size: 12px }
 /* Only while the limiter works, and where it moves nothing */
 #sound .way .limits { position: absolute; right: 0; bottom: -7px; padding: 1px 4px; border-radius: 4px; background: var(--on); color: #fff; font-size: 10px; font-weight: 600; line-height: 12px }
