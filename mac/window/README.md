@@ -72,7 +72,7 @@ A part makes its own elements, in its own place, and never touches those of anot
 
 The core says by itself that the decks don't answer, that a song didn't load and that a change wasn't saved. No other part repeats it.
 
-`load` and `loaded`: a song was asked for, and it is on the deck or didn't come. Both give the same `{deck, id, error}`.
+`loading` (deck): a song was asked for, or it is there, or it didn't come. `app.loading[deck]` is its id meanwhile, and `app.refused[deck]` says why it didn't come.
 
 ## Agreed, and not in the program yet
 

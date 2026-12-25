@@ -23,6 +23,8 @@ const app = (() => {
     state: null, decks: [null, null],
     // The song that is on its way to each deck, by id.
     loading: [null, null],
+    // Why the last song that was wanted didn't come, for each deck.
+    refused: [null, null],
     // The decks don't answer, so what the window shows of them can be old.
     stale: false,
     // Why the library couldn't be read, or null.
@@ -325,23 +327,23 @@ const app = (() => {
   app.load = async (deck, id) => {
     const wish = ++wishes[deck], newest = () => wish === wishes[deck]
     app.active = deck
-    // The same object comes twice: when the song is wanted, and when it is there or didn't come, with the error.
-    const news = { deck, id, error: null }
     app.loading[deck] = id
-    app.tell('load', news)
+    app.refused[deck] = null
+    app.tell('loading', deck)
     try {
       if (!app.state?.open) await app.call('mixOpen')
       if (newest()) await app.call('mixLoad', { deck, id })
     } catch (error) {
-      news.error = error.message
       // The hand has chosen another song meanwhile. A deck that plays says so by itself, about any song.
       const title = app.songs.get(id)?.title ?? 'This song'
+      if (newest()) app.refused[deck] = error.message
       if (newest()) app.say(app.decks[deck]?.busy ? error.message : title + ': ' + error.message)
     }
     // Whoever hears that it is there finds it in `app.decks`.
     await app.ask()
-    if (newest()) app.loading[deck] = null
-    app.tell('loaded', news)
+    if (!newest()) return
+    app.loading[deck] = null
+    app.tell('loading', deck)
   }
 
   // A short listen to a song of the list, from `start` or from its first beat. `app.hearing` is {id, time} meanwhile.
