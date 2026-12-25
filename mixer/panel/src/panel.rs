@@ -1,7 +1,7 @@
 //! Everything on the panel together.
 
 use crate::effect::Effect;
-use crate::hand::{Hand, Kind};
+use crate::hand::{HAND_MS, Hand, Kind, VOLUME_MS};
 use crate::lights::{held, level};
 use crate::say::{Say, Says};
 use crate::{Marks, Micros};
@@ -40,6 +40,10 @@ fn kind(knob: Knob) -> Kind {
     }
 }
 
+fn fastest(knob: Knob) -> f64 {
+    if matches!(knob, Knob::FilterA | Knob::FilterB | Knob::Amount) { HAND_MS } else { VOLUME_MS }
+}
+
 /// The first of the mixer's controls that a knob moves. [`Knob::Amount`] moves both effects, so that the one that rings out
 /// follows the knob too.
 fn control(knob: Knob) -> Control {
@@ -69,7 +73,7 @@ impl Panel {
     pub fn new(marks: Marks) -> Self {
         Self {
             marks,
-            hands: Knob::ALL.map(|knob| Hand::new(control(knob).range(), kind(knob))),
+            hands: Knob::ALL.map(|knob| Hand::new(control(knob).range(), kind(knob), fastest(knob))),
             cues: [false; 2],
             effect: Effect::new(),
             down: 0,
@@ -118,7 +122,12 @@ impl Panel {
             News::Moved { knob, place, at } => {
                 if std::mem::replace(&mut self.blind, false) {
                     self.saw = Some(at);
-                    self.says.add(Say::Sees { walks: 0 });
+                    // The board names only the knobs that moved meanwhile. All others stand where they stood.
+                    let mut walks = 0;
+                    for (knob, hand) in Knob::ALL.into_iter().zip(&mut self.hands) {
+                        walks |= u16::from(hand.seen_again()) << knob.number();
+                    }
+                    self.says.add(Say::Sees { walks });
                 }
                 if self.saw == Some(at) {
                     let walk = self.found(knob, place);
