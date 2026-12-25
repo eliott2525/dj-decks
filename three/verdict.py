@@ -740,6 +740,11 @@ def _sent(evening, players):
     return checks
 
 
+def _on_this_clock(text, later):
+    """What the judge says, with the moments of the set as everything else here tells them. Its own clock is so much ahead."""
+    return re.sub(r"\b(\d+):(\d\d):(\d\d\.\d+)", lambda when: clock(int(when[1]) * 3600 + int(when[2]) * 60 + float(when[3]) - later), text)
+
+
 def replayed(found, evening):
     """The checks of `sets replay ... --json`. It has heard the same evening, and calculated every number again."""
     checks, lives = [], found["lives"]
@@ -751,7 +756,8 @@ def replayed(found, evening):
         excused = one["right"] is False and _excused(evening, one, judge.get("later", 0))
         # In a short set with many failures it can't look at everything. That is no yes.
         blind = one["right"] and one["measured"].startswith("NOT LOOKED AT")
-        checks.append(Check(f"The judge: {one['what']}", None if excused or blind else one["right"], one["measured"] + (", when the computer stood still" if excused else "")))
+        measured = _on_this_clock(one["measured"], judge.get("later", 0)) + (", when the computer stood still" if excused else "")
+        checks.append(Check(f"The judge: {one['what']}", None if excused or blind else one["right"], measured))
     if players := found.get("players"):
         checks += _sent(evening, players)
     # It can find something that belongs to none of these.

@@ -454,6 +454,8 @@ class Verdicts(unittest.TestCase):
         self.assertIsNone(self.replayed(both, one(gap)).right)
         self.assertIsNone(self.replayed((), {**one(gap), "right": True, "measured": "NOT LOOKED AT, because it was never calm"}).right)
         self.assertIsNone(self.replayed(both, one(gap, at=[25.1, 35.0], lasts=[0.0, 0.0])).right)
+        # Its clock is 3 s ahead here, and everybody else tells the time of the set.
+        self.assertTrue(self.replayed(both, one(gap)).measured.startswith("2 times, at 0:25.0 A; at 0:35.0 B"))
         for stands, judge in [
             ([], one(gap)), (both[:1], one(gap)), ([(55.0, 0.5)], one(gap)), ([(25.0, 0.003), (35.0, 0.003)], one(gap)),
             # A wrong number needs no time.
