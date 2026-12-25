@@ -10,14 +10,53 @@
 extern void decks_interrupt(void);
 extern void decks_request(const char *json, const char *selectedFolder);
 
+// The page of the window. It knows whether the hand is down in it, and whether it heard what the hand did last.
+@interface DecksPage : MusicView
+@property BOOL held, heard;
+@end
+@implementation DecksPage
+- (void)mouseDown:(NSEvent *)event {
+    self.held = self.heard = YES;
+    [super mouseDown:event];
+}
+- (void)mouseDragged:(NSEvent *)event {
+    self.heard = YES;
+    [super mouseDragged:event];
+}
+- (void)mouseUp:(NSEvent *)event {
+    self.held = NO;
+    self.heard = YES;
+    [super mouseUp:event];
+}
+@end
+
+// The toolbar of macOS lies over the top of the page. It hands on a press there, but what follows only for as long as the
+// hand stays over it. A volume would stop below it, and WebKit would wait for the end and take the next press for no new
+// one. So the page gets the rest from here.
+@interface DecksWindow : NSWindow
+@property(strong) DecksPage *page;
+@property(strong) NSEvent *press;
+@end
+@implementation DecksWindow
+- (void)sendEvent:(NSEvent *)event {
+    unsigned long type = event.type;
+    if (type == NSEventTypeLeftMouseDown) self.press = event;
+    DecksPage *page = self.page;
+    page.heard = NO;
+    [super sendEvent:event];
+    if (!page.held || page.heard) return;
+    if (type == NSEventTypeLeftMouseDragged) [page mouseDragged:event];
+    if (type == NSEventTypeLeftMouseUp) [page mouseUp:event];
+}
+@end
+
 @interface Decks : NSObject <NSApplicationDelegate, NSWindowDelegate, WKScriptMessageHandler, WKNavigationDelegate>
-@property(strong) NSWindow *window;
-@property(strong) WKWebView *web;
+@property(strong) DecksWindow *window;
+@property(strong) DecksPage *web;
 @property(strong) NSURL *page;
 @property(strong) WKUserContentController *content;
 // The new page draws the whole window, also under the title bar. The old one can't.
 @property BOOL whole;
-@property(strong) NSEvent *press;
 @property(strong) NSString *view;
 @end
 
@@ -62,7 +101,8 @@ static double least(double a, double b) { return a < b ? a : b; }
 - (void)hand:(NSString *)words {
     if ([words isEqualToString:@"move"]) {
         // The hand can have let go before the message came.
-        if (self.press && NSEvent.pressedMouseButtons & 1) [self.window performWindowDragWithEvent:self.press];
+        NSEvent *press = self.window.press;
+        if (press && NSEvent.pressedMouseButtons & 1) [self.window performWindowDragWithEvent:press];
     } else if ([words isEqualToString:@"zoom"]) {
         // What a double click on a title bar does is a choice in the settings of the Mac.
         NSString *wish = [NSUserDefaults.standardUserDefaults stringForKey:@"AppleActionOnDoubleClick"];
@@ -189,7 +229,7 @@ static double least(double a, double b) { return a < b ? a : b; }
     NSRect frame = {{0, 0}, {1200, 740}};
     if (self.whole) frame.size = (NSSize){least(1440, room.width), least(900, room.height)};
     NSWindow.allowsAutomaticWindowTabbing = NO;
-    self.window = [[NSWindow alloc] initWithContentRect:frame
+    self.window = [[DecksWindow alloc] initWithContentRect:frame
         styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable |
                   NSWindowStyleMaskMiniaturizable | NSWindowStyleMaskResizable |
                   (self.whole ? NSWindowStyleMaskFullSizeContentView : 0)
@@ -205,17 +245,13 @@ static double least(double a, double b) { return a < b ? a : b; }
         self.window.contentMinSize = (NSSize){least(1180, room.width), least(680, room.height)};
         if (![self.window setFrameUsingName:@"Decks"]) [self.window center];
         [self.window setFrameAutosaveName:@"Decks"];
-        // WebKit tells the page of a press, and the page asks to move the window with it.
-        [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskLeftMouseDown handler:^NSEvent *(NSEvent *event) {
-            self.press = event;
-            return event;
-        }];
     } else {
         self.window.contentMinSize = (NSSize){960, 560};
         [self.window setFrameAutosaveName:@"Library"];
         [self.window center];
     }
-    self.web = [[MusicView alloc] initWithFrame:frame configuration:config];
+    self.web = [[DecksPage alloc] initWithFrame:frame configuration:config];
+    self.window.page = self.web;
     self.web.navigationDelegate = self;
     self.window.contentView = self.web;
     [self.window makeFirstResponder:self.web];
