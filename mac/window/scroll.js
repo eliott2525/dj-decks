@@ -118,9 +118,9 @@ app.part('scroll', () => {
     }
 
     // Draws what is missing between two pixels of the song, from the middle of the window outwards, and then one more
-    // piece on each side. `seen` is what the window shows now, which is something else during a zoom. At most `atOnce`
-    // pieces are drawn for one picture. `look(from, to)` names what a piece shows.
-    function draw([from, to], seen, atOnce, look, paint) {
+    // piece on each side. `seen` is what the window shows now, which is something else during a zoom. For one
+    // picture it draws one piece, or two in a hurry or when the window has a gap. `look(from, to)` names what a piece shows.
+    function draw([from, to], seen, hurry, look, paint) {
       const first = Math.floor(from / PIECE), last = Math.floor(to / PIECE), middle = (seen[0] + seen[1]) / 2 / PIECE - .5
       if (Math.abs(first - zero) > 64) {
         zero = first
@@ -128,6 +128,11 @@ app.part('scroll', () => {
       }
       const wanted = Array.from({ length: last - first + 1 }, (_, i) => first + i)
         .sort((a, b) => Math.abs(a - middle) - Math.abs(b - middle))
+      const covers = () => {
+        for (let n = Math.floor(seen[0] / PIECE); n <= seen[1] / PIECE; n++) if (!pieces.has(n)) return false
+        return true
+      }
+      const atOnce = hurry || !covers() ? 2 : 1
       let made = 0
       for (const n of [...wanted, last + 1, first - 1]) {
         const ahead = n > last || n < first, before = pieces.get(n), want = look(n * PIECE - 1, (n + 1) * PIECE + 1)
@@ -144,8 +149,7 @@ app.part('scroll', () => {
         piece.canvas.hidden = false
         made++
       }
-      row.whole = true
-      for (let n = Math.floor(seen[0] / PIECE); n <= seen[1] / PIECE && row.whole; n++) row.whole = pieces.has(n)
+      row.whole = covers()
       sheet.hidden = false
     }
 
@@ -332,7 +336,7 @@ app.part('scroll', () => {
       }
       const way = app.view === 'one' ? 0 : deck ? -1 : 1, stretch = wide / row.pace
       const part = (start, span) => [start * row.pace, (start + span) * row.pace]
-      row.draw(part(end.start, end.span), part(from, span), zooms || !(row.whole || old.whole) ? 2 : 1, look,
+      row.draw(part(end.start, end.span), part(from, span), zooms, look,
         (ctx, first) => waves.piece(ctx, { from: first, pace: row.pace, way, scale, wave, grid, loop, seconds, inks }))
       // A picture that stands still is sharp.
       const left = from * row.pace
