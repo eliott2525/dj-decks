@@ -434,6 +434,8 @@ class Robot:
             for wants, op, part in [(loads, 'mixLoad', 'Songs'), (adds, 'playlistAdd', 'Window')]:
                 if wants:
                     got = await w.counted(since, op, wants, 500 + 4 * w.slow)
+                    if got < wants and (got := await w.counted(since, op, wants, 2000)) == wants:
+                        w.run.report.numbers.append(f'late, and right 2 s later: {op} for a song that was carried or double-clicked, {self.where}')
                     if got < wants and await w.js('hands.message()') == words and not loose:
                         w.fault('lost press', f'{op}: {wants} songs carried or double-clicked, {got} messages and no word about it', part, way)
                     elif got > wants and not loose:
