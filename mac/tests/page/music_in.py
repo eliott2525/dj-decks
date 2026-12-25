@@ -470,6 +470,22 @@ def test_one_song_alone(page):
     expect(page.get_by_role('dialog', name='Folders')).to_be_visible()
 
 
+def test_a_song_without_an_artist_leaves_no_empty_line(page):
+    page.evaluate("pretend.tracks[6].artist = pretend.tracks[20].artist = ''")
+    doubt(page, '20', 'No steady beat found.')
+    page.evaluate('app.refresh()')
+    dialog = folders(page)
+    expect(dialog).to_contain_text('It stays in your playlists')
+    for id in '6', '20':
+        row = dialog.locator('.have').filter(has=page.get_by_text(page.evaluate('id => app.songs.get(id).title', id), exact=True))
+        words = row.locator('small').evaluate('small => small.textContent')
+        assert words and words == words.strip() and '\n\n' not in words, words
+    page.evaluate('app.about("20")')
+    alone = page.get_by_role('dialog', name=page.evaluate('app.songs.get("20").title'))
+    expect(alone).to_contain_text('No steady beat found.')
+    expect(alone.locator('h3')).to_be_hidden()
+
+
 def test_the_keyboard_does_all_of_it(page):
     page.locator('#folders').focus()
     page.keyboard.press('Enter')
