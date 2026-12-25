@@ -525,11 +525,37 @@ fn the_cable_and_the_sensor_let_go_of_everything() {
 /// Random hands for minutes: each touch ends, nothing goes back in time, and the record never jumps.
 #[test]
 fn random_hands_on_the_wheel() {
-    for seed in 1..=20 {
+    random_hands(false);
+}
+
+/// The same with messages that get lost, now and then with more presses than the board remembers, and with a sensor that is
+/// away for a moment.
+#[test]
+fn random_hands_with_holes() {
+    random_hands(true);
+}
+
+fn random_hands(holes: bool) {
+    for seed in 1..=if holes { 100 } else { 20 } {
         let mut stage = Stage::new(seed);
         stage.wheel(true, 0);
         let (mut at, mut hand) = (100 * MS, false);
         while at < 20_000 * MS {
+            if holes {
+                let (long, taps) = (stage.dice().from(1, 90) * MS, stage.dice().from(0, 6));
+                match stage.dice().from(0, 3) {
+                    0 => {
+                        let from = at - stage.dice().from(0, 19) * MS;
+                        stage.lose(from, from + long);
+                        (0..taps).for_each(|tap| stage.press(Key::Four, at + tap * 12 * MS, 6 * MS));
+                    }
+                    1 => {
+                        stage.wheel(false, at + MS);
+                        stage.wheel(true, at + MS + long / 5);
+                    }
+                    _ => {}
+                }
+            }
             match stage.dice().from(0, 9) {
                 0..=3 => {
                     let to = stage.dice().from(0, 16_000) as f64 / 1000.0 - 8.0;
@@ -564,8 +590,9 @@ fn random_hands_on_the_wheel() {
                     if top == Top::Down {
                         assert_eq!(gone, 0.0);
                     } else {
-                        // At 8 times the normal speed, 1 ms is 8 ms of music. Messages are up to 10 ms apart.
-                        assert!((gone - last).abs() < 0.1, "seed {seed}: it jumps from {last} to {gone}");
+                        // At 8 times the normal speed, 1 ms is 8 ms of music. Messages are up to 10 ms apart, without holes.
+                        let most = if holes { 1.0 } else { 0.1 };
+                        assert!((gone - last).abs() < most, "seed {seed}: it jumps from {last} to {gone}");
                     }
                     (on, last) = (top != Top::Up, gone);
                 }
