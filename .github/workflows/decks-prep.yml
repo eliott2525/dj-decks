@@ -58,7 +58,8 @@ jobs:
           # The branch export-check/page/break-hands-all looks at every pushed part instead of this commit.
           if [[ $GITHUB_REF_NAME == */break-hands-all ]]; then
             git config --global --add safe.directory "$GITHUB_WORKSPACE"
-            git fetch -q --depth 1 origin '+refs/heads/t3/mac-*:refs/remotes/origin/t3/mac-*'
+            # With their history, because the last look is at all parts merged in one window.
+            git fetch -q --unshallow origin '+refs/heads/t3/mac-*:refs/remotes/origin/t3/mac-*'
             python3 -B -u tests/break_hands.py --ref all --part $THIRD --seeds 1-3 || failed=1
           else
             python3 -B -u tests/break_hands.py --part $THIRD --seeds $SEEDS --shots shots || failed=1
