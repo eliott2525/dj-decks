@@ -29,7 +29,7 @@ def song(path, seconds, loud, bpm=120):
     frames = round(RATE * 60 / bpm)
     beat = array.array('h')
     for i in range(frames):
-        n = round(32767 * loud * math.exp(-6 * i / RATE) * math.cos(2 * math.pi * 110 * i / RATE))
+        n = round(32767 * loud * min(1, i / 60) * math.exp(-6 * i / RATE) * math.cos(2 * math.pi * 110 * i / RATE))
         beat.extend((n, n))
     data = beat.tobytes()
     with wave.open(str(path), 'wb') as out:
@@ -106,7 +106,7 @@ def which(level, loud):
     """The song with this loudness. Half of it leaves the mixer, and the limiter and the rate change little."""
     if level < .004:
         return None
-    return min(loud, key=lambda name: abs(loud[name] / 2 - level))
+    return min(loud, key=lambda name: abs(math.log(loud[name] / 2 / level)))
 
 
 def load_then_play(p, ids, loud):
@@ -151,7 +151,7 @@ def files_that_change(p, source, ids, loud):
             victim.unlink()
         elif how == 'another song':
             other = source.parent / 'other.wav'
-            song(other, 30, .9)
+            song(other, 30, .7)
             other.rename(victim)
         else:
             with open(victim, 'r+b') as file:
@@ -324,7 +324,7 @@ def memory(p, ids):
 def main():
     start = time.monotonic()
     dice = random.Random(SEED)
-    loud = {'one': .12, 'two': .24, 'three': .38, 'four': .52, 'five': .68, 'long': .84}
+    loud = {'one': .06, 'two': .1, 'three': .17, 'four': .3, 'five': .52, 'long': .9}
     with tempfile.TemporaryDirectory() as root:
         source = Path(root) / 'source'
         source.mkdir()
