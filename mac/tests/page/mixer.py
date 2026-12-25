@@ -519,7 +519,7 @@ def test_the_top_bar_has_room_for_everything(page):
             fx.click()
         for view in ['one', 'music', 'two']:
             page.evaluate('view => app.show(view)', view)
-            for width in [960, 1024, 1100, 1179, 1180, 1240, 1280, 1281, 1340, 1440, 1728]:
+            for width in [960, 1024, 1100, 1179, 1180, 1240, 1280, 1281, 1360, 1361, 1440, 1728]:
                 resize(page, width, 680)
                 # WebKit can need a moment more for a new size.
                 for _ in range(20):
