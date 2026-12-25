@@ -26,7 +26,7 @@ pub enum Moment {
     OnlySong,
     EchoTail,
     InTheHeadphones,
-    /// Nothing special.
+    /// Nobody chose it, so it can be any of the others too.
     Any,
 }
 
@@ -43,7 +43,7 @@ impl Moment {
             Moment::FirstSecond => "in the first second of a song",
             Moment::Loop => "in a loop",
             Moment::LastOfSong => "when a song is nearly over",
-            Moment::TinyLoop => "in a loop of 1/32",
+            Moment::TinyLoop => "in a loop below 1/8 of a beat",
             Moment::Scratch => "during a scratch",
             Moment::OnlySong => "while it is the only song in the room",
             Moment::EchoTail => "during the tail of the echo",
@@ -115,30 +115,40 @@ impl Chunk {
         }
     }
 
-    pub fn turn(&mut self, at: f64, control: Control, value: f32) {
-        if self.then.knob(control) != value {
+    /// Says whether that was a new place.
+    pub fn turn(&mut self, at: f64, control: Control, value: f32) -> bool {
+        let new = self.then.knob(control) != value;
+        if new {
             self.add(at, Act::Turn(control, value));
             self.then.turn(control, value);
         }
+        new
     }
 
     /// A hand moves a knob or a slider for so long. It starts and ends softly and never goes quite evenly. The mixer gets
-    /// at most 100 places a second, and only new ones: a slider knows 1,024 of them.
-    pub fn hand(&mut self, dice: &mut Dice, at: f64, lasts: f64, control: Control, to: f32) {
+    /// at most 100 places a second, and only new ones: a slider knows 1,024 of them. Says when it came
+    /// to its last place, which can be a little before the hand is done.
+    pub fn hand(&mut self, dice: &mut Dice, at: f64, lasts: f64, control: Control, to: f32) -> f64 {
         let from = f64::from(self.then.knob(control));
         let (low, _, high) = control.range();
         let grain = f64::from(high - low) / 1023.0;
         let steps = (lasts * 100.0).floor().max(1.0) as usize;
+        let mut there = at;
         let (sway, turns) = (dice.between(-0.03, 0.03), dice.between(1.0, 3.0));
         for step in 1..steps {
             let x = step as f64 / steps as f64;
             let soft = x * x * (3.0 - 2.0 * x) + sway * (std::f64::consts::TAU * turns * x).sin() * x * (1.0 - x) * 4.0;
             let value = from + (f64::from(to) - from) * soft.clamp(0.0, 1.0);
             let value = (value / grain).round() * grain;
-            self.turn(at + lasts * x, control, (value as f32).clamp(low, high));
+            if self.turn(at + lasts * x, control, (value as f32).clamp(low, high)) {
+                there = at + lasts * x;
+            }
         }
-        self.turn(at + lasts, control, to);
+        if self.turn(at + lasts, control, to) {
+            there = at + lasts;
+        }
         self.until = self.until.max(at + lasts);
+        there
     }
 
     pub fn say(&mut self, at: f64, words: impl Into<String>) {
