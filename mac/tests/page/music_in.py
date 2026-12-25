@@ -314,6 +314,48 @@ def test_an_undo_right_after_taking_out(page):
     to_check(page, 2)
 
 
+def test_a_song_that_the_folders_know_before_the_list(page):
+    """The answer about the missing songs comes first, and the list with the song in it a moment later."""
+    dialog = folders(page)
+    expect(dialog).to_contain_text('1 song without a file')
+    to_check(page, 2)
+    page.evaluate("""async () => {
+      const soon = ms => new Promise(next => setTimeout(next, ms))
+      document.querySelector('[data-key="out 6"]').click()
+      while (app.songs.has('6')) await soon()
+      await soon(30)
+      pretend.answers.undo({})
+      app.about('3')
+      await soon(30)
+      document.querySelector('#have .back').click()
+      await soon(30)
+      await app.refresh()
+    }""")
+    expect(dialog).to_contain_text('1 song without a file')
+    to_check(page, 2)
+
+
+def test_a_click_counts_while_songs_arrive(page):
+    """The panel isn't drawn again under a finger that is down."""
+    dialog = folders(page)
+    to_check(page, 2)
+    button = dialog.get_by_role('button', name='Forget the folder Records')
+    button.hover()
+    page.mouse.down()
+    doubt(page, '20', 'No steady beat found.')
+    to_check(page, 3)
+    page.mouse.up()
+    expect(dialog.get_by_role('button', name='Keep')).to_be_visible()
+    expect(dialog).to_contain_text('2 songs to check')
+    dialog.get_by_role('heading', name='Where your music is').hover()
+    page.mouse.down()
+    doubt(page, '21', 'No steady beat found.')
+    to_check(page, 4)
+    expect(dialog).to_contain_text('2 songs to check')
+    page.mouse.up()
+    expect(dialog).to_contain_text('3 songs to check')
+
+
 def test_a_disk_that_is_away_is_not_a_wall_of_missing_songs(page):
     page.evaluate("""() => {
       pretend.music.folders.push({ place: '/Volumes/Old disk/Vinyl', songs: 60, there: false, waits: false })
@@ -491,9 +533,11 @@ def test_the_keyboard_does_all_of_it(page):
     dialog = page.get_by_role('dialog', name='Folders')
     expect(dialog).to_be_focused()
     button = dialog.get_by_role('button', name='Forget the folder Records')
+    expect(button).to_be_visible()
     for _ in range(12):
         page.keyboard.press('Tab')
-        if button.evaluate('button => button === document.activeElement'):
+        # In one step, because the panel can be drawn again between two.
+        if page.evaluate("document.activeElement.getAttribute('aria-label')") == 'Forget the folder Records':
             break
     page.keyboard.press('Enter')
     # The button is another one now, in the same place. Forgetting needs one more step to the side.
