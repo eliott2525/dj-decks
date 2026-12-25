@@ -83,6 +83,8 @@ pub enum Why {
     Stood,
     /// Other programs had taken all processors, as the plan wanted it.
     Busy,
+    /// The system says that a thread of this player had to wait for a processor.
+    Waited,
     /// Another song was loaded while one played, and that one only stops when the new one is there.
     Loads,
 }
@@ -199,12 +201,13 @@ enum Tells {
     Piece { connection: u64, piece: Piece },
 }
 
-/// No program was served in this time. When `busy`, other programs only wanted all processors, and got them again and again.
+/// A thread of a player may have slept in this time, for `most` seconds.
 #[derive(Debug, Clone, Copy)]
 struct Stood {
     from: f64,
     to: f64,
-    busy: bool,
+    most: f64,
+    why: Why,
 }
 
 /// What happened around the players, as somebody else has seen it.
@@ -221,23 +224,32 @@ struct Piece {
 }
 
 impl Around {
-    /// Whether a thread that wanted to run at `from` can have slept until the block before `to`.
+    /// Whether a thread that wanted to run at `from` can have slept until `to`.
     fn stood(&self, from: f64, to: f64) -> Option<Why> {
         let (mut until, mut why) = (from, None);
         // Often it stands still again right after it went on.
-        while let Some(stood) =
-            self.stood.iter().find(|stood| !stood.busy && stood.from <= to.min(until + AROUND) && until < stood.to)
+        while let Some(stood) = self
+            .stood
+            .iter()
+            .find(|stood| stood.why == Why::Stood && stood.from <= to.min(until + AROUND) && until < stood.to)
         {
             (until, why) = (stood.to, Some(Why::Stood));
         }
-        if self.stood.iter().any(|stood| stood.busy && stood.from - AROUND <= from && from <= stood.to + AROUND) {
-            (until, why) = (until.max(from + TURNS), why.or(Some(Why::Busy)));
+        // Of the others it isn't known when exactly it was, but for how long. A hand is only read every millisecond.
+        for stood in &self.stood {
+            let most = stood.most + 0.0015 - AROUND;
+            if stood.why != Why::Stood
+                && (stood.from - AROUND..=stood.to + AROUND).contains(&from)
+                && (why.is_none() || until < from + most)
+            {
+                (until, why) = (until.max(from + most), Some(stood.why));
+            }
         }
         // It may have wanted to run just after the standstill, when somebody else was served first.
         if why.is_none() && self.stood.iter().any(|stood| stood.from <= from && from <= stood.to + AROUND) {
             why = Some(Why::Stood);
         }
-        why.filter(|_| to <= until + AROUND + BLOCK)
+        why.filter(|_| to <= until + AROUND)
     }
 }
 
@@ -274,18 +286,21 @@ impl Players {
         self.tell(channel, Tells::Stick { out, at });
     }
 
-    fn around(&self, stood: Stood) {
-        Channel::ALL.into_iter().for_each(|channel| self.tell(channel, Tells::Stood(stood)));
-    }
-
     /// A processor did nothing for a program that wanted to run. It may be told up to 3 s of the set late.
     pub fn stood(&self, from: f64, to: f64) {
-        self.around(Stood { from, to, busy: false });
+        let stood = Stood { from, to, most: f64::INFINITY, why: Why::Stood };
+        Channel::ALL.into_iter().for_each(|channel| self.tell(channel, Tells::Stood(stood)));
     }
 
     /// Other programs take all processors from now on. When it is over, it is told again with its end.
     pub fn busy(&self, from: f64, to: f64) {
-        self.around(Stood { from, to, busy: true });
+        let stood = Stood { from, to, most: TURNS, why: Why::Busy };
+        Channel::ALL.into_iter().for_each(|channel| self.tell(channel, Tells::Stood(stood)));
+    }
+
+    /// Somewhere in this time, a thread of this player wanted to run and got no processor for `most` seconds.
+    pub fn waited(&self, channel: Channel, from: f64, to: f64, most: f64) {
+        self.tell(channel, Tells::Stood(Stood { from, to, most, why: Why::Waited }));
     }
 
     pub fn piece(&self, channel: Channel, connection: u64, number: u64, sound: &[Frame], at: f64) {
@@ -353,7 +368,7 @@ fn compare(channel: Channel, lives: &[Life], songs: &[Song], from: &Receiver<Tel
             }
             Tells::Stood(stood) => {
                 // The end of something that was told before.
-                around.stood.retain(|old| !(old.busy && old.from == stood.from));
+                around.stood.retain(|old| !(old.why == Why::Busy && old.from == stood.from));
                 around.stood.push(stood);
                 continue;
             }
@@ -459,7 +474,7 @@ impl Comparing {
         let Some((from, _)) = self.sent.lost.last().copied().filter(|(from, count)| from + count == number) else {
             return 0;
         };
-        let mut stood: Vec<&Stood> = around.stood.iter().filter(|stood| !stood.busy).collect();
+        let mut stood: Vec<&Stood> = around.stood.iter().filter(|stood| stood.why == Why::Stood).collect();
         stood.sort_by(|a, b| a.from.total_cmp(&b.from));
         let mut placed = 0;
         for stood in stood {
@@ -788,7 +803,9 @@ impl Comparing {
             // it counts at the beginning of the next one.
             let counted = counts(&step).saturating_add_signed(later);
             let loads = matches!(step.what, Do::Load(_)) && (1..=LOADS).contains(&later);
-            let why = self.why(pressed.min(counted_at), pressed.max(counted_at), around);
+            // A press that comes late counts from the beginning of the next block on.
+            let (from, to) = (pressed.min(counted_at), pressed.max(counted_at) - BLOCK);
+            let why = self.why(from, to.max(from), around);
             let Some(why) = why.or(loads.then_some(Why::Loads)) else { continue };
             if why != Why::Hole && !loads && (later < 0 || (counted + 2) % PIECE as u64 > 4) {
                 continue;
@@ -819,7 +836,8 @@ impl Comparing {
         let restless = holes.filter(stood).count() >= RESTLESS;
         // And when all tries are used up, only something that was seen at this very moment is an excuse.
         let now = self.when(piece.number);
-        let tired = !self.may_guess() && self.why(now - 2.0 * BLOCK, now, around).is_some();
+        let seen = |blocks| self.why(now - blocks * BLOCK, now - blocks * BLOCK, around).is_some();
+        let tired = !self.may_guess() && [0.0, 1.0, 2.0].into_iter().any(seen);
         self.sent.gave_up = (restless || tired).then_some(piece.at);
         let seconds = self.life.at + (frame + self.gone(frame)) as f64 / f64::from(RATE);
         self.sent.first = Some(Other {
