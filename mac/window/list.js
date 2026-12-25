@@ -108,7 +108,7 @@ app.part('list', () => {
   }
 
   // The number of a row in the playlist of the owner, in any order.
-  let numbers = null
+  let numbers = null, numbered = 0
   const rank = n => numbers ? numbers.get(items[n]) : n + 1
 
   function tellApart() {
@@ -135,8 +135,10 @@ app.part('list', () => {
     ids = only ? only.map(n => found[n]) : found
     items = only && answer.items ? only.map(n => answer.items[n]) : answer.items
     numbers = own() && items && (want.words || want.by || want.check) ? new Map(app.playlist().items.map((item, n) => [item, n + 1])) : null
-    list.classList.toggle('own', own() && !!items)
-    list.classList.toggle('thousands', own() && app.playlist().ids.length > 999)
+    // The numbers of the places take their width from the bars.
+    numbered = !own() || !items ? 0 : app.playlist().ids.length > 999 ? 2 : 1
+    list.classList.toggle('own', numbered > 0)
+    list.classList.toggle('thousands', numbered > 1)
     names = tellApart()
     long = length()
     shown = want
@@ -325,7 +327,7 @@ app.part('list', () => {
     element.classList.toggle('gone', !song?.available)
     const bpm = song?.grid ? String(Math.round(song.grid.bpm)) : '–', key = song?.key ?? '–'
     if (cell.strip) {
-      if (own() && items) text(cell.place, (rank(n) ?? '').toLocaleString())
+      if (numbered) text(cell.place, (rank(n) ?? '').toLocaleString())
       text(cell.waits, wait)
       cell.waits.hidden = !wait
       text(cell.speed, bpm)
@@ -390,7 +392,7 @@ app.part('list', () => {
 
   function bars(cell) {
     const wave = app.waves.get(cell.id)
-    const there = !!wave?.data && cell.waits.hidden, now = [cell.id, there, cell.playing, wide, list.className].join()
+    const there = !!wave?.data && cell.waits.hidden, now = [cell.id, there, cell.playing, wide, numbered].join()
     if (cell.drawn === now) return
     cell.drawn = now
     cell.canvas.style.visibility = there ? '' : 'hidden'
