@@ -239,19 +239,20 @@ after() {
     result "a press after: $1" "$(ask "'yes' if any(one.startswith('pointerdown') for one in s['events'][$seen:]) else 'NO'")"
     log "the press after $1"
 }
+wide=$(ask "s['size'][0]")
 read x y <<< "$(at Main)"; read ex ey <<< "$(at Effects)"; read lx ly <<< "$(at Library)"; read fx fy <<< "$(at fader)"
 after "the volume, sideways" $x $y $((x - 20)) $y
 after "the volume, let go in the page" $x $y $((x + 10)) 200
 after "the volume, let go above the window" $x $y $x -20
-after "the volume, let go near the right edge" $x $y 1431 83
+after "the volume, let go near the right edge" $x $y $((wide - 9)) 83
 after "Effects, let go in the page" $ex $ey $ex 300
 after "Library, let go in the page" $lx $ly $((lx - 40)) $((ly + 60))
 after "Library, let go near the edge" $lx $ly $((lx + 40)) $((ly + 60))
 after "Library, let go near the edge again" $lx $ly $((lx + 40)) $((ly + 60))
 after "the fader, let go in the page" $fx $fy $fx $((fy + 40)) 0 -25
 after "the fader, let go in the top bar" $fx $fy $fx 23 0 25
-after "the fader, let go near the right edge" $fx $fy 1431 $fy 0 25
-after "the fader, let go outside of the window" $fx $fy 1480 $fy 0 25
+after "the fader, let go near the right edge" $fx $fy $((wide - 9)) $fy 0 25
+after "the fader, let go outside of the window" $fx $fy $((wide + 40)) $fy 0 25
 after "the empty top bar, which moves the window" $(at empty) $(at empty | awk '{ print $1 + 20, $2 + 20 }')
 hand double $(at empty); log "a zoom"; sleep 1
 hand click 50 105; sleep 0.3
