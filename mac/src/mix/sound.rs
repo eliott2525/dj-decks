@@ -139,6 +139,37 @@ impl Context {
     }
 }
 
+unsafe extern "C" {
+    fn clock_gettime_nsec_np(clock: u32) -> u64;
+}
+static COUNT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+static SAMPLES: [[AtomicU64; 2]; 4096] = [const { [const { AtomicU64::new(0) }; 2] }; 4096];
+
+/// How long our code took for each block, and how much of that a processor worked on it, in microseconds.
+fn samples() -> String {
+    let count = COUNT.load(Ordering::Relaxed).min(SAMPLES.len());
+    let mut all: Vec<[f64; 2]> =
+        SAMPLES[..count].iter().map(|s| s.each_ref().map(|n| n.load(Ordering::Relaxed) as f64 / 1e3)).collect();
+    if all.is_empty() {
+        return String::new();
+    }
+    all.sort_by(|a, b| a[0].total_cmp(&b[0]));
+    let [slowest_wall, slowest_work] = all[count - 1];
+    let mut work: Vec<f64> = all.iter().map(|s| s[1]).collect();
+    work.sort_by(f64::total_cmp);
+    let at = |share: f64| ((count - 1) as f64 * share) as usize;
+    format!(
+        "MEASURED blocks {count}, took us (half, 99%, most) {:.1} {:.1} {:.1}, worked us (half, 99%, most) {:.1} {:.1} \
+         {:.1}, the slowest worked {slowest_work:.1} of its {slowest_wall:.1}",
+        all[at(0.5)][0],
+        all[at(0.99)][0],
+        slowest_wall,
+        work[at(0.5)],
+        work[at(0.99)],
+        work[count - 1],
+    )
+}
+
 /// Called by `sound.c` for each block. `out` holds zeros.
 #[unsafe(no_mangle)]
 extern "C" fn decks_sound_fill(
@@ -161,8 +192,16 @@ extern "C" fn decks_sound_fill(
     context.inside.store(true, Ordering::SeqCst);
     if context.live.load(Ordering::SeqCst) {
         let fill = || context.fill(out, context.channels, host, goes_on, stands_still);
+        // SAFETY: only reads a counter. 16 is the processor time of this thread.
+        let (wall, work) = (now(), unsafe { clock_gettime_nsec_np(16) });
         // A panic must not reach macOS: it would end the program, and the music with it.
-        if catch_unwind(AssertUnwindSafe(fill)).is_err() {
+        let failed = catch_unwind(AssertUnwindSafe(fill)).is_err();
+        let n = COUNT.fetch_add(1, Ordering::Relaxed);
+        if let Some(sample) = SAMPLES.get(n) {
+            sample[0].store(now() - wall, Ordering::Relaxed);
+            sample[1].store(unsafe { clock_gettime_nsec_np(16) } - work, Ordering::Relaxed);
+        }
+        if failed {
             out.fill(0.0);
             context.live.store(false, Ordering::SeqCst);
             context.broken.store(true, Ordering::Release);
@@ -406,9 +445,11 @@ pub fn check() -> i32 {
             println!(". Not used: {why}");
             continue;
         }
+        COUNT.store(0, Ordering::Relaxed);
         match measure(id) {
             Ok((text, good)) => {
                 println!("{text}: {}", if good { "fine" } else { "FAILED" });
+                println!("{} | {} channels | {}", output.device.name, output.device.channels, samples());
                 fine &= good;
             }
             Err(why) => {
