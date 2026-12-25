@@ -487,26 +487,41 @@ fn a_loop_also_fits_when_the_stick_goes_with_little_music_left() {
 
 #[test]
 fn a_short_loop_keeps_the_music_going_when_there_is_no_room_for_four_beats() {
-    // Only so many chunks were read (4.1, 2.7 and 2 beats), and the stick goes half a beat after the start.
-    for (read, size) in [(6, 2.0), (4, 1.0), (3, 0.5)] {
+    // So many chunks were read when the stick goes (6 are 4.1 beats, 5 are 3.4, 4 are 2.7 and 3 are 2), and the deck is at
+    // this beat. In the last three it first has to go back, by two beats or by one.
+    for (read, gone_at, size) in
+        [(6, 0.5, 2.0), (4, 0.5, 1.0), (3, 0.5, 0.5), (5, 2.4, 2.0), (5, 3.0, 1.0), (4, 2.05, 0.5)]
+    {
         let mut test = Test::new();
         test.wait(100);
         let ticket = test.choose();
         let (mut writer, track) = Track::new(RATE, Some(60 * u64::from(RATE)));
-        writer.push(&chunks(read)).unwrap();
+        writer.push(&chunks(read - 1)).unwrap();
         test.feed.step(ticket, open("One", track, Some(beats(60))));
         test.wait(100);
         test.tap(Button::Play);
-        while test.deck.deck(test.now).0.place < 0.5 * BEAT as f64 {
+        // The last chunk comes a little later, so that the stick doesn't count as one that hangs.
+        let mut last = chunks(1);
+        while test.deck.deck(test.now).0.place < gone_at * BEAT as f64 {
             test.wait(10);
-            assert_eq!(test.state(), State::Playing, "{read}");
+            assert_eq!(test.state(), State::Playing, "{read} {gone_at}");
+            if test.deck.deck(test.now).0.place > 1.2 * BEAT as f64 {
+                writer.push(&last).unwrap();
+                last.clear();
+            }
         }
+        writer.push(&last).unwrap();
+        assert_eq!(test.deck.deck(test.now).0.status.looping, None, "{read} {gone_at}");
         test.feed.step(ticket, Step::End { whole: false });
         test.feed.source(gone("A"));
         test.wait(10_000);
         let status = test.deck.deck(test.now).0.status;
-        assert_eq!((test.state(), status.loop_beats, status.missing), (State::Playing, Some(size), 0), "{read}");
-        assert!(status.looping.unwrap().end() <= (read * CHUNK) as f64, "{read}");
+        assert_eq!(
+            (test.state(), status.loop_beats, status.missing),
+            (State::Playing, Some(size), 0),
+            "{read} {gone_at}"
+        );
+        assert!(status.looping.unwrap().end() <= (read * CHUNK) as f64, "{read} {gone_at}");
     }
 }
 

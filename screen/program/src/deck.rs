@@ -115,22 +115,33 @@ impl Real {
     }
 }
 
+/// How far the deck jumps back, and how long its loop is then, in beats: the first one that fits. It always goes back a
+/// whole number of loops, so that the music goes on in time.
+const LOST_LOOPS: [(f64, f64); 11] = [
+    (0.0, LOST_LOOP),
+    (4.0, LOST_LOOP),
+    (8.0, LOST_LOOP),
+    (0.0, 2.0),
+    (2.0, 2.0),
+    (4.0, 2.0),
+    (0.0, 1.0),
+    (1.0, 1.0),
+    (2.0, 1.0),
+    (0.0, 0.5),
+    (1.0, 0.5),
+];
+
 /// The loop that keeps a track going when the rest of it never comes (D10), all of it inside what was read. The place is
-/// at beat number `at`, and what was read ends at `end`. When the stick went late, there is no room for the whole loop
-/// after the place. Then the deck first jumps back, a whole number of bars, so that the music goes on in time. Only when
-/// that isn't there either, the loop gets shorter. No press at all: the deck plays to the end of what it has.
+/// at beat number `at`, and what was read ends at `end`. No press at all when nothing fits, in the first two beats of a
+/// track: the deck plays to the end of what it has.
 fn lost_loop(at: f64, end: f64, exists: impl Fn(f64) -> bool) -> Vec<Press> {
     let left = end - at - LOST_SPARE;
-    if left >= LOST_LOOP {
-        return vec![Press::LoopBeats(LOST_LOOP)];
-    }
-    let back = if left >= 0.0 { LOST_LOOP } else { 2.0 * LOST_LOOP };
     // A jump on beats that aren't steady lands a little beside.
-    if exists(at - back - 0.25) {
-        return vec![Press::Jump(-back), Press::LoopBeats(LOST_LOOP)];
-    }
-    let short = [LOST_LOOP / 2.0, LOST_LOOP / 4.0, LOST_LOOP / 8.0].into_iter().find(|size| left >= *size);
-    short.map(Press::LoopBeats).into_iter().collect()
+    let there = |back: f64| back == 0.0 || exists(at - back - 0.25);
+    let fits = LOST_LOOPS.into_iter().find(|&(back, size)| left + back >= size && there(back));
+    let Some((back, size)) = fits else { return Vec::new() };
+    let jump = (back > 0.0).then_some(Press::Jump(-back));
+    jump.into_iter().chain([Press::LoopBeats(size)]).collect()
 }
 
 /// Who holds a button down: the board, a keyboard with its window, the robot. Each has its own number.
