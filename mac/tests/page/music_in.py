@@ -28,11 +28,9 @@ def folders(page):
 
 def no_file(page, n):
     """So many songs have lost their file, and the sidebar says it under “Folders”."""
-    words = f'{n} file{"" if n == 1 else "s"} missing'
-    expect(page.locator('#folders')).to_have_attribute('aria-label', f'Folders, {words}' if n else 'Folders')
+    expect(page.locator('#missing')).to_be_visible(visible=bool(n))
     if n:
-        expect(page.locator('#folders small')).to_have_text(words)
-    expect(page.locator('#folders small')).to_be_visible(visible=bool(n))
+        expect(page.locator('#missing')).to_have_text(f'{n} file{"" if n == 1 else "s"} missing')
 
 
 def unsure(page, n):
@@ -649,7 +647,7 @@ def test_the_sidebar_says_that_files_are_missing(page):
     """In words, close to “Folders”, and nothing beside it moves."""
     place = "element => { const { left, right, top, bottom } = element.getBoundingClientRect(); return { left, right, top, bottom } }"
     texts = "element => { const range = document.createRange(); range.selectNodeContents(element.firstChild); const { left, right, top, bottom } = range.getBoundingClientRect(); return { left, right, top, bottom } }"
-    word, note, music, side = page.locator('#folders'), page.locator('#folders small'), page.locator('#add span'), page.locator('#side')
+    word, note, music, side = page.locator('#folders'), page.locator('#missing'), page.locator('#add span'), page.locator('#side')
     for width, height in ((1440, 900), (1180, 760)):
         page.set_viewport_size({'width': width, 'height': height})
         page.evaluate("pretend.tracks[6].available = true; for (let id = 1000; id < 2203; id++) pretend.tracks[id].available = true; app.refresh()")
@@ -667,8 +665,24 @@ def test_the_sidebar_says_that_files_are_missing(page):
         assert -3 <= small['top'] - before[0]['bottom'] <= 6, (small, before)
         assert small['top'] >= before[1]['bottom'] - 4 or small['left'] >= before[1]['right'], (small, before)
         assert small['bottom'] <= page.locator('#in').evaluate(place)['bottom'], small
+    # With many folders, it opens at the songs that it speaks of.
+    page.evaluate("for (let n = 0; n < 12; n++) pretend.music.folders.push({ place: '/Music/Bought ' + n, songs: 9, there: true, waits: false })")
+    folders(page)
+    page.keyboard.press('Escape')
     note.click()
-    expect(page.get_by_role('dialog', name='Folders')).to_contain_text('1,204 songs without a file')
+    dialog = page.get_by_role('dialog', name='Folders')
+    expect(dialog.get_by_role('heading', name='1,204 songs without a file')).to_be_in_viewport()
+    expect(dialog.get_by_role('heading', name='Where your music is')).not_to_be_in_viewport()
+    # The keys go back to it, and to “Folders” when nothing is missing any more.
+    page.keyboard.press('Escape')
+    expect(dialog).to_be_hidden()
+    note.focus()
+    page.keyboard.press('Enter')
+    expect(dialog).to_be_focused()
+    page.evaluate("pretend.tracks[6].available = true; for (let id = 1000; id < 2203; id++) pretend.tracks[id].available = true; app.refresh()")
+    no_file(page, 0)
+    page.keyboard.press('Escape')
+    expect(word).to_be_focused()
 
 
 def test_the_space_bar_stays_play_after_a_click(page):
