@@ -156,3 +156,14 @@ fn a_scratch_of_the_diary_is_in_the_script() {
     println!("{} of {all} scratches are missing", gone.len());
     assert!(all > 200 && gone.is_empty(), "{} of {all} scratches are in no script: {gone:?}", gone.len());
 }
+
+/// `random:6` means six in an hour. What would break a thing that is broken already is left out, so there are a few less.
+#[test]
+fn random_fails_as_often_as_it_says() {
+    for (per_hour, least) in [(2.0, 0.9), (6.0, 0.9), (20.0, 0.8), (60.0, 0.6)] {
+        let made = seeds(100).map(|seed| Plan::make(seed, 120.0, Trouble::Random { per_hour }).failures.len());
+        let share = made.sum::<usize>() as f64 / (200.0 * per_hour);
+        println!("random:{per_hour}: {share:.3} of what it says");
+        assert!((least..1.1).contains(&share), "random:{per_hour} fails {share:.2} times as often as it says");
+    }
+}
