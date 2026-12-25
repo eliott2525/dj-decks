@@ -3,7 +3,7 @@
 //! [`Rig::fill`] runs inside the card's deadline. It follows the rules for the code that makes sound in `engine/SPEC.md`:
 //! no memory reserved or freed, no lock, no system call. The window only writes numbers into [`Shared`], and each block
 //! takes the newest ones.
-use deck_core::{Engine, Frame, SILENCE};
+use deck_core::{Deck, Engine, Frame, Hand, Loaded, Nudge, ROOM, SILENCE, Stamped, Status, Wheel};
 use deck_live::{Nanos, Player, Remote};
 use mixer_core::{Control, Listen, Meters, Mixer, Move, Outputs};
 use std::cell::Cell;
@@ -35,6 +35,8 @@ pub struct Shared {
     pub late: AtomicU64,
     /// The slowest block, as a part of the time it lasts.
     slowest: AtomicU32,
+    /// How many presses of each deck have taken effect, since the start. What the decks report is at least as new.
+    done: [AtomicU64; 2],
 }
 
 impl Shared {
@@ -48,6 +50,7 @@ impl Shared {
             blocks: AtomicU64::new(0),
             late: AtomicU64::new(0),
             slowest: AtomicU32::new(0),
+            done: Default::default(),
         }
     }
 
@@ -92,6 +95,11 @@ impl Shared {
         self.meters.each_ref().map(|m| f32::from_bits(m.load(Ordering::Relaxed)))
     }
 
+    /// How many presses of this deck have taken effect. Ask this before the report of the deck, not after it.
+    pub fn done(&self, deck: usize) -> u64 {
+        self.done.get(deck).map_or(0, |n| n.load(Ordering::Acquire))
+    }
+
     pub fn slowest(&self) -> f32 {
         f32::from_bits(self.slowest.load(Ordering::Relaxed))
     }
@@ -104,11 +112,87 @@ impl Shared {
     }
 }
 
+/// The engine, and how many presses have taken effect in it. A press can wait for much longer than usual, after long blocks
+/// or while the clock of the card is unsure. Only a deck in which none waits can be trusted to stand still.
+#[derive(Debug)]
+struct Counted {
+    engine: Engine,
+    /// The frames at which the ones that wait take effect. The engine keeps their order.
+    waits: [u64; ROOM],
+    taken: u64,
+    done: Arc<AtomicU64>,
+}
+
+impl Counted {
+    fn slot(&mut self, number: u64) -> &mut u64 {
+        &mut self.waits[(number % ROOM as u64) as usize]
+    }
+}
+
+impl Deck for Counted {
+    fn press(&mut self, press: Stamped) -> Result<(), Stamped> {
+        if self.taken - self.done.load(Ordering::Relaxed) >= ROOM as u64 {
+            return Err(press);
+        }
+        let at = press.at;
+        self.engine.press(press)?;
+        *self.slot(self.taken) = at;
+        self.taken += 1;
+        Ok(())
+    }
+
+    fn render(&mut self, out: &mut [Frame]) {
+        self.engine.render(out);
+        let frame = self.engine.status().frame;
+        let mut done = self.done.load(Ordering::Relaxed);
+        while done < self.taken && *self.slot(done) < frame {
+            done += 1;
+        }
+        self.done.store(done, Ordering::Relaxed);
+    }
+
+    fn set_rate(&mut self, rate: u32) {
+        self.engine.set_rate(rate);
+        // All that waited took effect first (rule 26 of the engine).
+        self.done.store(self.taken, Ordering::Relaxed);
+    }
+
+    fn hand(&mut self, hand: Hand) -> Result<(), Hand> {
+        self.engine.hand(hand)
+    }
+
+    fn nudge(&mut self, nudge: Nudge) -> Result<(), Nudge> {
+        self.engine.nudge(nudge)
+    }
+
+    fn set_wheel(&mut self, wheel: Wheel) {
+        self.engine.set_wheel(wheel);
+    }
+
+    fn status(&self) -> Status {
+        self.engine.status()
+    }
+
+    fn real_position(&self) -> f64 {
+        self.engine.real_position()
+    }
+
+    fn take_back(&mut self) -> Option<Loaded> {
+        self.engine.take_back()
+    }
+
+    fn set_loop_blend(&mut self, ms: f64) {
+        self.engine.set_loop_blend(ms);
+    }
+}
+
 /// Everything that makes sound. It belongs to the card's callback while the card runs.
 #[derive(Debug)]
 pub struct Rig {
     rate: u32,
-    decks: [Player<Engine>; 2],
+    decks: [Player<Counted>; 2],
+    /// What each [`Counted`] says. The window hears it only after the report of the same block.
+    done: [Arc<AtomicU64>; 2],
     mixer: Mixer,
     /// The controls as the mixer knows them. Not a number until it was told.
     told: [u32; CONTROLS],
@@ -121,11 +205,16 @@ pub struct Rig {
 
 /// Makes two empty decks and a mixer. The two [`Remote`]s stay with the window.
 pub fn rig(rate: u32) -> ([Remote; 2], Rig) {
-    let deck = || deck_live::connect(Engine::with_key_lock_state(rate, Some(stretch_own::make), true), rate);
-    let ((left, a), (right, b)) = (deck(), deck());
+    let done: [Arc<AtomicU64>; 2] = Default::default();
+    let deck = |done: &Arc<AtomicU64>| {
+        let engine = Engine::with_key_lock_state(rate, Some(stretch_own::make), true);
+        deck_live::connect(Counted { engine, waits: [0; ROOM], taken: 0, done: done.clone() }, rate)
+    };
+    let ((left, a), (right, b)) = (deck(&done[0]), deck(&done[1]));
     let rig = Rig {
         rate,
         decks: [a, b],
+        done,
         mixer: Mixer::new(rate),
         told: [f32::NAN.to_bits(); CONTROLS],
         outputs: Outputs::new(rate),
@@ -159,6 +248,15 @@ impl Rig {
         }
         self.outputs = Outputs::new(rate);
         self.shared.closed.store(true, Ordering::Release);
+        self.tell();
+    }
+
+    /// The presses that have taken effect. After the decks have reported, or the window could take an older report for the
+    /// newest one.
+    fn tell(&self) {
+        for (to, done) in self.shared.done.iter().zip(&self.done) {
+            to.store(done.load(Ordering::Relaxed), Ordering::Release);
+        }
     }
 
     /// The computer slept. What the clocks said before counts no more. While nobody could look, somebody may have put
@@ -219,6 +317,7 @@ impl Rig {
             self.outputs.write(listen, room, phones, out, channels);
             done += n;
         }
+        self.tell();
         self.shared.show(self.mixer.meters());
         let part = clock().saturating_sub(start) as f64 / nanos(frames, self.rate).max(1) as f64;
         self.shared.late.fetch_add(u64::from(part >= 1.0), Ordering::Relaxed);

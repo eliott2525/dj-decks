@@ -19,9 +19,6 @@ const LOOK: Nanos = 500_000_000;
 /// it until the next look. The thread comes by after 100 ms at the latest, so that is 150 ms.
 const SOON_AGAIN: Nanos = 50_000_000;
 
-/// The engine has seen a press after this many blocks. No time would do: some cards take seconds to begin.
-const SOON: u64 = 6;
-
 /// Longer than the fall of the sound before a card stops.
 const FALL: Duration = Duration::from_millis(15);
 
@@ -39,8 +36,28 @@ pub struct Songs {
     pub coming: [Option<String>; 2],
 }
 
-struct Deck {
+/// The presses on their way to one deck, with a number for each.
+struct Presses {
     remote: Remote,
+    /// How many went there. [`Shared::done`] says how many of them have taken effect.
+    sent: u64,
+    /// The number of the last one that can start the deck. Until it has taken effect, the deck may still do so.
+    start: u64,
+}
+
+impl Presses {
+    fn press(&mut self, press: Press, when: Nanos) {
+        self.sent += 1;
+        self.remote.press(press, when);
+    }
+
+    fn report(&mut self, now: Nanos) -> Report {
+        self.remote.report(now)
+    }
+}
+
+struct Deck {
+    remote: Presses,
     on: Option<(Song, Decoding)>,
     /// How many tracks were put on this deck, as the engine counts them.
     loads: u64,
@@ -48,10 +65,8 @@ struct Deck {
     wish: u64,
     /// Its song, while the file opens, with the beats as they were saved last.
     opening: Option<(String, Option<Grid>)>,
-    /// The blocks that were made when Play or Cue was pressed last. Until [`SOON`], the deck may still start.
-    pressed: Option<u64>,
-    /// Where the last click on the overview goes, in frames, and the blocks at that moment.
-    sought: Option<(u64, f64)>,
+    /// Where a new track or the last click on the overview goes, in frames, and the number of its last press.
+    sought: (u64, f64),
     cue: bool,
     bend: bool,
 }
@@ -152,19 +167,10 @@ impl Desk {
         shared.turn(Control::Main, 1.0);
         shared.turn(Control::Phones, 0.8);
         let now = outputs.now();
-        let deck = |mut remote: Remote| {
+        let deck = |remote: Remote| {
+            let mut remote = Presses { remote, sent: 0, start: 0 };
             remote.press(Press::Quantize(true), now);
-            Deck {
-                remote,
-                on: None,
-                loads: 0,
-                wish: 0,
-                opening: None,
-                pressed: None,
-                sought: None,
-                cue: false,
-                bend: false,
-            }
+            Deck { remote, on: None, loads: 0, wish: 0, opening: None, sought: (0, 0.0), cue: false, bend: false }
         };
         Self {
             decks: [deck(a), deck(b)],
@@ -207,7 +213,7 @@ impl Desk {
 
     /// Stops the card without a click.
     fn stop(&mut self) -> bool {
-        if self.card.is_some() && self.look() {
+        if self.card.is_some() {
             self.stage.hush();
             self.outputs.rest(FALL);
         }
@@ -296,7 +302,6 @@ impl Desk {
         // What was pressed on the dead output comes first. Otherwise the pause here would undo a pause, and be a start.
         self.stage.settle(now);
         for deck in &mut self.decks {
-            deck.pressed = None;
             if deck.remote.report(now).status.state == State::Playing {
                 deck.remote.press(Press::Play, now);
             }
@@ -318,16 +323,12 @@ impl Desk {
         }
     }
 
-    fn blocks(&self) -> u64 {
-        self.shared.blocks.load(Ordering::Acquire)
-    }
-
-    /// Whether a deck is playing, or was just asked to.
+    /// Whether a deck is playing, or was asked to and may still start.
     fn busy(&mut self, at: usize) -> bool {
         let now = self.outputs.now();
-        let blocks = self.blocks();
+        let done = self.shared.done(at);
         let deck = &mut self.decks[at];
-        sounds(&deck.remote.report(now)) || deck.pressed.is_some_and(|pressed| blocks < pressed + SOON)
+        done < deck.remote.start || sounds(&deck.remote.report(now))
     }
 
     fn look(&mut self) -> bool {
@@ -347,6 +348,8 @@ impl Desk {
             self.tell("This computer slept. You hear the room, without Cue.".into());
         }
         self.shared.awake();
+        // The release can have been lost while the computer slept.
+        self.release();
     }
 
     /// A few times each second while a card runs. Says whether it wants to be called again.
@@ -418,15 +421,18 @@ impl Desk {
         let grid = beats(song.grid, &song, &sound);
         deck.remote.press(Press::Load(Loaded { track: sound.track.clone(), beats: grid }), now);
         // The first beat becomes the cue point, as the Prepare view shows it.
-        if let Some(way) = song.grid.and_then(|g| jumps(g.first * g.bpm / 60.0)) {
+        let mut place = 0.0;
+        if let Some((way, first)) = song.grid.and_then(|g| Some((jumps(g.first * g.bpm / 60.0)?, g.first))) {
             for jump in way {
                 deck.remote.press(Press::Jump(jump), now);
             }
             deck.remote.press(Press::CueDown, now);
             deck.remote.press(Press::CueUp, now);
+            place = first * f64::from(sound.track.rate());
         }
         deck.loads += 1;
-        deck.sought = None;
+        // Until then, the report is about the track before.
+        deck.sought = (deck.remote.sent, place);
         self.songs.lock().unwrap().on[at] = Some(song.id.clone());
         deck.on = Some((song, sound));
         // The owner left the Mix view while the file opened. It is on the deck when they come back.
@@ -555,7 +561,7 @@ impl Desk {
         let name = args["press"].as_str().unwrap_or_default();
         let missing = self.card.is_none().then(|| self.missing());
         let now = self.outputs.now();
-        let blocks = self.blocks();
+        let done = self.shared.done(at);
         let deck = &mut self.decks[at];
         // These two only end something. They always count.
         match name {
@@ -579,14 +585,10 @@ impl Desk {
         let (song, sound) = deck.on.as_ref().ok_or_else(|| format!("Deck {} has no track.", NAMES[at]))?;
         let playing = sounds(&deck.remote.report(now));
         let press = match name {
-            "play" | "cueDown" => {
-                deck.pressed = Some(blocks);
-                if name == "play" {
-                    Press::Play
-                } else {
-                    deck.cue = true;
-                    Press::CueDown
-                }
+            "play" => Press::Play,
+            "cueDown" => {
+                deck.cue = true;
+                Press::CueDown
             }
             "bend" => {
                 deck.bend = true;
@@ -609,15 +611,13 @@ impl Desk {
                 let end = frames(song, sound).min(sound.track.expected_len().unwrap_or(MAX_FRAMES)) as f64;
                 let rate = f64::from(sound.track.rate());
                 // Two clicks in a row: the second one starts where the first one goes, and not where it began.
-                let sought = deck.sought.filter(|(since, _)| blocks < since + SOON);
-                let from = sought.map_or(status.position, |(_, to)| to);
+                let from = if done < deck.sought.0 { deck.sought.1 } else { status.position };
                 let way = seek(song.grid, from / rate, to, end / rate, playing);
                 let Some(way) = way else { return Ok(()) };
                 let target = from + way * rate;
                 if playing && target + rate > sound.track.decoded() as f64 && sound.track.len().is_none() {
                     return Err("This part of the track is still loading.".into());
                 }
-                deck.sought = Some((blocks, target));
                 let mut send = |press| deck.remote.press(press, when);
                 // A loop would come along.
                 send(Press::LoopExit);
@@ -639,11 +639,16 @@ impl Desk {
                 if other {
                     send(Press::Beats(beats(song.grid, song, sound)));
                 }
+                deck.sought = (deck.remote.sent, target);
                 return Ok(());
             }
             _ => return Err("Unknown button.".into()),
         };
+        let starts = matches!(press, Press::Play | Press::CueDown);
         deck.remote.press(press, when);
+        if starts {
+            deck.remote.start = deck.remote.sent;
+        }
         self.look();
         Ok(())
     }
