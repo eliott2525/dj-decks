@@ -32,7 +32,7 @@
 .tools [data-do=loop] { min-width: 66px }
 .one .tools .pair { display: none }
 /* The repair of the beat lines takes the place of the other tools, so it covers neither the lines nor the music. */
-.repair { flex-wrap: wrap; gap: 4px 6px; width: 344px }
+.repair { flex-wrap: wrap; gap: 4px 6px; width: 384px }
 .repair button, .repair input { height: 27px; padding: 0 9px }
 .repair .set em { font-style: normal; background: var(--up); color: var(--faint); line-height: 27px }
 .repair input { width: 56px; border-radius: 0; padding: 0 2px; text-align: center; background: #fff; box-shadow: inset 0 0 0 1px var(--edge) }
@@ -54,9 +54,12 @@
 .slide u { position: absolute; left: calc(50% - 1px); top: 9px; width: 2px; height: 14px; border-radius: 1px; background: #d0d0d5 }
 .slide i { position: absolute; top: 2px; width: 16px; height: 28px; border-radius: 6px; background: #29292c } .slide i::after { content: ""; position: absolute; top: 6px; bottom: 6px; left: 7px; width: 2px; background: #fff; border-radius: 1px }
 
-/* A narrow window: the tools stand on two lines, and nothing goes. */
+/* A narrow window: the tools stand on two lines, and the repair of the beat lines takes the place of the facts. In a very
+   narrow one the title is worth more than the key and the cover. */
 @container (max-width: 1060px) {
   .two .usual { flex-wrap: wrap; gap: 4px 6px; width: 212px }
-  .two .facts.repairing :is(.key, .time) { display: none }
+  :is(.one, .two) .facts.repairing { display: none } :is(.one, .two) .tools.repairing { grid-column: 4 / 6 }
 }
-@container (max-width: 900px) { .two .facts .key { display: none } }
+@container (max-width: 960px) { .art.repairing { display: none } :is(.one, .two) .name.repairing { grid-column: 2 / 4 } }
+@container (max-width: 900px) { .facts .key { display: none } }
+@container (max-width: 860px) { .art { display: none } :is(.one, .two) .name, .music .name.a { grid-column: 2 / 4 } .music .name.b { grid-column: 6 / 8 } }

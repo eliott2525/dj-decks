@@ -656,6 +656,29 @@ def test_a_button_with_the_focus_takes_the_space_bar_itself(page):
 
 
 @hands
+def test_grid_in_a_narrow_window_and_in_the_library(page):
+    put(page, 0, 20)
+    page.set_viewport_size({'width': 1100, 'height': 700})
+    page.keyboard.press('g')
+    expect(on(page, 0, 'here')).to_be_visible()
+    # The facts are away, and the tempo still opens next to the deck.
+    expect(page.locator('.facts.a')).to_be_hidden()
+    page.keyboard.press('t')
+    panel = page.get_by_role('dialog', name='Tempo of deck A')
+    box = panel.bounding_box()
+    assert box['x'] > 500 and box['y'] < 200, box
+    page.keyboard.press('Escape')
+    expect(panel).to_be_hidden()
+    expect(on(page, 0, 'here')).to_be_visible()
+    # The Library has no place for it, so it closes and G does nothing.
+    page.evaluate('() => app.show("music")')
+    page.keyboard.press('g')
+    page.evaluate('() => app.show("two")')
+    expect(on(page, 0, 'here')).to_be_hidden()
+    expect(page.locator('.facts.a')).to_be_visible()
+
+
+@hands
 def test_the_decks_cost_little_for_each_picture(page):
     for n, song in [(0, 20), (1, 21)]:
         put(page, n, song)
@@ -681,23 +704,26 @@ def test_the_decks_cost_little_for_each_picture(page):
 
 @hands
 def test_pictures_of_all_states(page):
-    names = ['one', 'two', 'music']
+    names = ['one', 'two', 'music', 'one grid', 'music', 'two grid', 'music']
     put(page, 0, 20)
     put(page, 1, 25)
     page.evaluate('() => { pretend.tracks[21].title = "A song with a very long title that never ends".repeat(4) }')
-    for size in [(1440, 900), (1180, 760), (1728, 1080)]:
+    for size in [(1440, 900), (1180, 760), (1728, 1080), (1050, 700), (960, 560)]:
         page.set_viewport_size({'width': size[0], 'height': size[1]})
         for view in names:
-            page.evaluate('view => app.show(view)', view)
+            page.evaluate("view => app.show(view.split(' ')[0])", view)
+            if view.endswith('grid'):
+                on(page, 0, 'grid').click()
             rest(page, 80)
             picture(page, f'{view}-{size[0]}')
             # Nothing of a deck lies on something else of it, or outside of the window.
             wrong = page.evaluate("""() => {
-                const boxes = [...document.querySelectorAll('.name, .tools, .facts, .hands, .art')].filter(one => one.offsetWidth)
+                const boxes = [...document.querySelectorAll('.name, .kit, .facts, .hands, .art, .whole')].filter(one => one.offsetWidth)
                     .map(one => [one.className, one.getBoundingClientRect(), one])
                 const wrong = []
                 for (const [name, box, element] of boxes) {
                     if (box.right > innerWidth + 1 || box.bottom > innerHeight + 1) wrong.push(name + ' is outside')
+                    if (name.startsWith('name') && box.width < 90) wrong.push(name + ' has only ' + box.width)
                     if (element.scrollWidth > element.clientWidth + 13) wrong.push(name + ' is too wide by ' + (element.scrollWidth - element.clientWidth))
                     for (const [other, it] of boxes) {
                         if (name < other && box.left < it.right - 13 && it.left < box.right - 13 && box.top < it.bottom - 1 && it.top < box.bottom - 1) wrong.push(name + ' on ' + other)

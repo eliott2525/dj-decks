@@ -129,12 +129,12 @@ app.part('deck', () => {
       <div class="kit repair" role="group" aria-label="Beat lines, deck ${name}" hidden>
         ${button('here', 'The first beat of a bar is here', 'The blue line stands on the first beat of a bar', 'First beat here')}
         <span class="set">${button('beatBack', 'First beat 1 beat earlier', 'The bar begins 1 beat earlier', '◂ beat')}${button('beatOn', 'First beat 1 beat later', 'The bar begins 1 beat later', 'beat ▸')}</span>
+        ${button('undo', 'Undo the last repair', 'Undo the last repair', 'Undo')}
+        ${button('reset', 'Back to the beats that Decks found', 'Back to the beats that Decks found', 'Reset')}
         ${button('done', 'Close Grid', 'Back to jump, loop and tempo (G)', 'Grid', 'aria-pressed="true"')}
         <span class="set">${button('ms-10', 'Beat lines 10 milliseconds earlier', 'All lines 10 ms earlier', '−10')}${button('ms-1', 'Beat lines 1 millisecond earlier', 'All lines 1 ms earlier', '−1')}<em>ms</em>${button('ms1', 'Beat lines 1 millisecond later', 'All lines 1 ms later', '+1')}${button('ms10', 'Beat lines 10 milliseconds later', 'All lines 10 ms later', '+10')}</span>
         <span class="set">${button('bpmHalf', 'Half the BPM', 'Half as many lines', '½')}<input inputmode="decimal" maxlength="7" autocomplete="off" spellcheck="false" aria-label="BPM of the song, deck ${name}" title="Type the BPM and press Enter">${button('bpmTwice', 'Twice the BPM', 'Twice as many lines', '×2')}</span>
         ${button('right', 'These beats are right', 'These beats are right', 'Right')}
-        ${button('undo', 'Undo the last repair', 'Undo the last repair', 'Undo')}
-        ${button('reset', 'Back to the beats that Decks found', 'Back to the beats that Decks found', 'Reset')}
       </div>`)
     const facts = piece('facts', `
       <button class="bpm" aria-expanded="false" title="Tempo (T)"><b></b><small>BPM</small></button>
@@ -328,7 +328,7 @@ app.part('deck', () => {
 
     function placePace() {
       if (panel.hidden) return
-      const box = facts.getBoundingClientRect(), { offsetWidth: wide, offsetHeight: tall } = panel
+      const box = (facts.offsetWidth ? facts : tools).getBoundingClientRect(), { offsetWidth: wide, offsetHeight: tall } = panel
       if (!box.width) return openPace(false)
       const under = box.bottom - 4
       panel.style.left = clamp(box.right - wide + 10, 8, innerWidth - wide - 8) + 'px'
@@ -356,6 +356,7 @@ app.part('deck', () => {
       home = first = null
       if (repairs.contains(document.activeElement)) document.activeElement.blur()
       draw()
+      placePace()
     }
 
     function tell(words) {
@@ -548,7 +549,7 @@ app.part('deck', () => {
 
       usual.hidden = fixing
       repairs.hidden = !fixing
-      facts.classList.toggle('repairing', fixing)
+      for (const box of [art, who, tools, facts]) box.classList.toggle('repairing', fixing)
       if (fixing) {
         for (const what of Object.keys(fixes)) mark(key[what], 'aria-disabled', !!unfit(what))
         if (document.activeElement !== typed && typed.value !== shownBpm()) typed.value = shownBpm()
@@ -579,7 +580,7 @@ app.part('deck', () => {
     }
 
     return {
-      deeds, draw, flush, placePace, openPace,
+      deeds, draw, flush, placePace, openPace, openGrid,
       pace: () => pace,
       close() {
         if (!panel.hidden) openPace(false)
@@ -650,6 +651,8 @@ app.part('deck', () => {
   app.on('view', () => {
     if (app.view === 'one') app.active = 0
     letAllGo(new Event('view'))
+    // The Library has no room for the repair of the beat lines.
+    if (app.view === 'music') for (const side of sides) side.openGrid(false)
     drawAll()
     for (const side of sides) side.placePace()
   })
@@ -680,7 +683,7 @@ app.part('deck', () => {
     if (event.key === ' ' && event.target.closest?.('button, a, summary')) return
     // Shift belongs to others, but on many keyboards + needs it.
     const what = event.shiftKey && event.key !== '+' ? null : KEYS[event.key.toLowerCase()]
-    if (!what || app.view === 'one' && what === 'match') return
+    if (!what || app.view === 'one' && what === 'match' || app.view === 'music' && what === 'grid') return
     event.preventDefault()
     if (!event.repeat) start('key ' + event.code, side.deeds[what], event)
   })
