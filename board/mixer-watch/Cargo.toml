@@ -1,0 +1,18 @@
+[package]
+name = "board-mixer-watch"
+description = "What the mixer's board does with its knobs, buttons and lights, without knowing the chip"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+board-message.workspace = true
+board-watch.workspace = true
+
+[dev-dependencies]
+board-tapes = { path = "../tapes" }
+
+[lints]
+workspace = true
