@@ -31,6 +31,9 @@ const LOOK: Duration = Duration::from_millis(300);
 const BEFORE_SOUND: Duration = Duration::from_millis(300);
 /// How often a reading that waits asks again.
 const AGAIN: Duration = Duration::from_millis(100);
+/// When a song plays already, one piece of it is asked for again this many times after the other player couldn't read it.
+/// The first error can come before that player has noticed that its stick is out.
+const TRIES: usize = 20;
 const TURN: Duration = Duration::from_millis(3);
 /// How often it asks whether the other player knows yet that a file is the right one.
 const CHECK: Duration = Duration::from_millis(25);
@@ -415,12 +418,12 @@ struct Far(Lent);
 impl Bytes for Far {
     fn length(&mut self) -> io::Result<u64> {
         let what = What::Music(self.0.file.id.0);
-        self.0.again(|guest, which| guest.length(which, &what)).map_err(io::Error::other)
+        self.0.patient(|guest, which| guest.length(which, &what))
     }
 
     fn read_at(&mut self, place: u64, to: &mut [u8]) -> io::Result<usize> {
         let what = What::Music(self.0.file.id.0);
-        self.0.again(|guest, which| guest.read(which, &what, place, to)).map_err(io::Error::other)
+        self.0.patient(|guest, which| guest.read(which, &what, place, to))
     }
 }
 
@@ -491,6 +494,19 @@ impl Lent {
             }
             self.shared.guest.wait(plugs, AGAIN);
         }
+    }
+
+    /// The same for the sound itself, which nothing can replace.
+    fn patient<T>(&mut self, mut ask: impl FnMut(&Guest, Which) -> Result<T, Problem>) -> io::Result<T> {
+        for _ in 0..TRIES {
+            match self.again(&mut ask) {
+                Err(Problem::No(No::Unreadable(_))) if self.open.load(SeqCst) && self.wanted() => {
+                    self.shared.guest.wait(self.shared.guest.plugs(), AGAIN);
+                }
+                answer => return answer.map_err(io::Error::other),
+            }
+        }
+        self.again(ask).map_err(io::Error::other)
     }
 
     fn run(&self) {
