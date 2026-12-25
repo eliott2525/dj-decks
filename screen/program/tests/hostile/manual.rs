@@ -13,7 +13,6 @@ fn board(robot: &mut Robot) {
 
 /// Page 13: the endings of the files that a CDJ plays.
 #[test]
-#[ignore = "shows a fault: a file that ends in .fla is not in the list"]
 fn every_ending_of_the_manual_is_music() {
     let dir = folder("endings");
     let endings = ["mp3", "m4a", "aac", "mp4", "wav", "aif", "aiff", "flac", "fla"];
