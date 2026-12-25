@@ -523,6 +523,47 @@ fn a_dead_stick_that_still_shows_its_files_counts_as_gone() -> Result<()> {
     stand.finish()
 }
 
+/// The stick is pulled out, and the first error comes before Linux takes its folder away. The songs that were read before
+/// are still in the memory of the computer, so the stick looks alive.
+#[test]
+fn an_error_just_before_the_stick_is_gone_is_not_the_end_of_the_song() -> Result<()> {
+    let mut stand = Stand::new("while-error", &[SHORT, LONG, OWN])?;
+    let out = stand.folder.join("OUT");
+    let place = music(&stand.before, "Long")?;
+    let _cable = stand.cable(SPEED)?;
+    stand.list()?;
+    stand.play(LONG)?;
+    stand.b("some of it came", |state| state["deck"]["read"].as_f64().is_some_and(|read| read > 7.0))?;
+    fs::set_permissions(stand.stick.join(&place), fs::Permissions::from_mode(0o000))?;
+    sleep(ms(500));
+    fs::rename(&stand.stick, &out)?;
+    fs::set_permissions(out.join(&place), fs::Permissions::from_mode(0o444))?;
+    stand.b("B says that it is gone", |state| state["source"]["is"] == "gone")?;
+    let state = stand.b("the loop is on", |state| !state["deck"]["loop"].is_null())?;
+    assert!(!noted(&state, "end 1: cut"), "it still waits for the rest");
+    fs::rename(&out, &stand.stick)?;
+    then_to_the_end(&mut stand, true)?;
+    stand.finish()
+}
+
+/// Only this file is broken, and the stick stays. Then the song ends where it can't be read, and B doesn't try for ever.
+#[test]
+fn a_song_that_breaks_in_the_middle_ends_there() -> Result<()> {
+    let mut stand = Stand::new("while-broken", &[SHORT, LONG, OWN])?;
+    let place = stand.stick.join(music(&stand.before, "Long")?);
+    let _cable = stand.cable(SPEED)?;
+    stand.list()?;
+    stand.play(LONG)?;
+    stand.b("some of it came", |state| state["deck"]["read"].as_f64().is_some_and(|read| read > 7.0))?;
+    fs::set_permissions(&place, fs::Permissions::from_mode(0o000))?;
+    let broken = Instant::now();
+    let state = stand.b("the song ends", |state| noted(state, "end 1: cut"))?;
+    stand.keep("ended_after_ms", json!(broken.elapsed().as_millis() as u64));
+    assert_eq!((&state["source"]["is"], &state["deck"]["state"]), (&json!("ready"), &json!("playing")));
+    fs::set_permissions(&place, fs::Permissions::from_mode(0o444))?;
+    stand.finish()
+}
+
 /// The music file of the song with this title.
 fn music(tree: &Tree, title: &str) -> Result<PathBuf> {
     let is = |place: &Path| is_music(place) && place.to_string_lossy().contains(title);

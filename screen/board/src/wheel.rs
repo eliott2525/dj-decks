@@ -139,6 +139,10 @@ impl Jog {
         }
     }
 
+    pub fn has_hand(&self) -> bool {
+        matches!(self.by, By::Hand { .. })
+    }
+
     /// Nothing more comes from the wheel. A hand and a throw end here.
     pub fn lost(&mut self, feel: &Feel, out: &mut Vec<Does>) {
         if let By::Hand { from } | By::Throw { from, .. } = self.by {

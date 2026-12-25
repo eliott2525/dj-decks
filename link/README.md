@@ -15,6 +15,8 @@ It works between two programs on one computer. The cable between them is pretend
 
 It is the same when A loses its power, or when somebody takes the stick out of A. Then B says `No stick in player 1`. A plays its own song on each time, as long as it has power and all of that song is in its memory.
 
+The first error can come a moment before A has noticed that its stick is out. So B asks for a piece of a song that plays already again for 2 seconds. When only this file is broken, the song ends there after that.
+
 **The beats can come too late for the loop.** A player only trusts the beats of the library when all of the file was compared ([rule D7](../screen/SPEC.md)). Here A does that on its side, at the speed of its stick. When the cable goes before A has said yes, B has no beats, and stops at the end of what is there. The test for this uses a song without beats, and doesn't cut in that short moment.
 
 ## One stick, or one for each player
