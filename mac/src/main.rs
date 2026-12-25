@@ -204,9 +204,10 @@ impl App {
                 request.reply(result);
             }
         });
+        let mut pictures = covers::Covers::new(&dir);
         thread::spawn(move || {
             for request in wanted {
-                let cover = covers::read(&request.files, &request.args["side"]);
+                let cover = pictures.read(&request.files, &request.args["side"]);
                 request.reply(cover);
             }
         });
