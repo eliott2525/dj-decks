@@ -294,7 +294,8 @@ async def owner(browser, root):
         give(root, 'chosen', kept)
         await panel.get_by_role('button', name='Find 01', exact=True).click()
         await said('“01” is back.')
-        one = await track('01')
+        # It has no title inside, so its new file gives it a new name.
+        one = await track('kept')
         assert one['available'] and one['key'] == 'Bbm', one
 
         # The folder leaves, and comes again. The song that was found somewhere else stays, and so does the dropped one.

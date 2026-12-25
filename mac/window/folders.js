@@ -514,6 +514,8 @@ app.part('folders', () => {
     // The same music, in a place with another name. `id` is one of the songs from there.
     async function find(id, place) {
       run.halted = false
+      // Without a title in it, a song has the name of its file, and that can be another one now.
+      const name = title(id)
       const answer = await look('choose', { find: id })
       if (!answer) return
       await ask()
@@ -523,8 +525,8 @@ app.part('folders', () => {
         await app.change('leave', { place }).catch(() => {})
         ask()
       }
-      if (app.songs.get(id)?.available) app.say(place ? `Found again: “${last(place)}”.` : `“${title(id)}” is back.`)
-      else if (!answer.stopped) app.say(`“${title(id)}” isn’t there. Choose another place.`)
+      if (app.songs.get(id)?.available) app.say(place ? `Found again: “${last(place)}”.` : `“${name}” is back.`)
+      else if (!answer.stopped) app.say(`“${name}” isn’t there. Choose another place.`)
     }
 
     async function takeOut(ids) {
