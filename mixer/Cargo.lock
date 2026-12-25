@@ -26,6 +26,21 @@ name = "board-message"
 version = "0.1.0"
 
 [[package]]
+name = "board-mixer-watch"
+version = "0.1.0"
+dependencies = [
+ "board-message",
+ "board-watch",
+]
+
+[[package]]
+name = "board-watch"
+version = "0.1.0"
+dependencies = [
+ "board-message",
+]
+
+[[package]]
 name = "bytemuck"
 version = "1.25.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -127,7 +142,9 @@ version = "0.0.0"
 dependencies = [
  "board-cable",
  "board-message",
+ "board-mixer-watch",
  "libc",
+ "mixer-bench",
  "mixer-core",
  "mixer-live",
  "mixer-panel",
