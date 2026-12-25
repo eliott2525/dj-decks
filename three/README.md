@@ -47,7 +47,19 @@ Type `a play` and `b play`, then `crash a`, `look`, `start a` and `quit`. `freez
 
 ## What was measured
 
-MEASURED
+On GitHub's shared computers, on Linux and on Linux ARM, three times each. All 33 checks passed each time. The players send blocks of 256 frames, the mixer's card takes 128, at 48,000 frames per second.
+
+| Question | Measured |
+|---|---|
+| What does B lose while A crashes, stays away for 2.6 s and comes back? | Nothing: 342,000 frames in a row, 7 s |
+| And A while B does the same? | Nothing: 188,000 frames in a row, 4 s |
+| Where are the decks when the mixer was frozen for 3 s, or gone for 2 s? | Exactly as much further as time went by |
+| How soon does a new mixer get both players? | After 36 to 46 ms |
+| How much later than the player does an output play? | 22.3 to 22.9 ms. 22 ms of it are the reserve and the limiter, and a real card adds its own |
+| Does anything get out behind closed sliders? | Exactly 0 on all four outputs, after 24 short standstills of 150 ms and 6 of 3 s |
+| How long does a player need for a block, while the mixer breaks? | At most 0.05 ms of the 5.3 ms that it has, and never late |
+
+Six faults were planted to see whether the demonstration finds them, and it found all of them: a player that waits for the mixer, a player that loses one block in 1,000, a mixer that doesn't ask for its controls, a cable of A that takes B along, a closed slider that is a little open, and one changed bit. At first it missed the third one. That is why the mixer now also freezes for only 0.15 s.
 
 ## Limits
 
