@@ -115,7 +115,11 @@ for _ in 1 2 3; do
     sleep 1.5
     [[ $(hand words) == *"music to analyse"* ]] || break
 done
-reads "3 songs" 60 && result "a folder of music is added" yes || { shot no-music; result "a folder of music is added" "NO. $(hand words)"; exit 1; }
+# The empty playlist is still open. Its button goes to the songs, and in the app of 25 December there is none.
+reads "Set" 20
+shot empty
+if press "Go to All music"; then result "an empty playlist leads to the songs" yes; else result "an empty playlist leads to the songs" NO; press "All music"; fi
+reads "3 songs" 40 && result "a folder of music is added" yes || { shot no-music; result "a folder of music is added" "NO. $(hand words)"; exit 1; }
 
 echo "== The mouse, a name and Return"
 press "New playlist"
@@ -157,28 +161,28 @@ shot carried
 check "a song in the hand goes into a playlist" "Mouse" songs
 
 echo "== The + next to a song"
-# The three buttons stand at the right end of the row, and only while the mouse is there.
-plus() { "$TMPDIR/hand" press $((ww - 35)) $((${song#* } - wy)); sleep 0.8; }
-plus
-shot plus
-press "New playlist" middle || { "$TMPDIR/hand" where "$TMPDIR/now.png" "New playlist"; }
-shot plus-other
-code $ESCAPE
-code $ESCAPE
-plus
-# The last line of the menu, and not the one in the sidebar.
-screencapture -x "$TMPDIR/now.png"
-menu=$("$TMPDIR/hand" lowest "$TMPDIR/now.png" "New playlist" $((wx + ww / 2)))
-echo "New playlist in the menu: $menu"
-if [[ $menu =~ ^[0-9]+\ [0-9]+$ ]]; then
+# The three buttons stand at the right end of the row, and only while the mouse is there. The line in the menu is the
+# lowest one in the right half: the sidebar has the same words.
+plus() {
+    local menu
+    code $ESCAPE
+    "$TMPDIR/hand" press $((ww - 35)) $((${song#* } - wy + 9))
+    sleep 0.8
+    screencapture -x "$TMPDIR/now.png"
+    menu=$("$TMPDIR/hand" lowest "$TMPDIR/now.png" "New playlist" $((wx + ww / 2)) 2> /dev/null | tail -n 1)
+    echo "New playlist in the menu: ${menu:0:60}"
+    [[ $menu =~ ^[0-9]+\ [0-9]+$ ]] || { shot "no-menu-$1"; return 1; }
     "$TMPDIR/hand" press $((${menu% *} - wx)) $((${menu#* } - wy))
     sleep 0.6
-    shot plus-typing
-    keys "Plus"
-    shot plus-typed
-    code $RETURN
-fi
+    keys "$1"
+    shot "plus-$1"
+}
+plus Plus && code $RETURN
 check "+, New playlist, a name and Return" "Plus" songs
+plus Away && press "Playlists"
+check "+, New playlist, a name and a click elsewhere" "Away" songs
+plus Button && press "Create"
+check "+, New playlist, a name and the button" "Button" songs
 
 script 'tell application "Decks" to quit' > /dev/null
 sleep 4
