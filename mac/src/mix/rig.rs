@@ -1,11 +1,11 @@
-//! Two decks and the mixer behind one output of the sound card.
+//! Two decks, the mixer and a song of the list behind one output of the sound card.
 //!
 //! [`Rig::fill`] runs inside the card's deadline. It follows the rules for the code that makes sound in `engine/SPEC.md`:
 //! no memory reserved or freed, no lock, no system call. The window only writes numbers into [`Shared`], and each block
 //! takes the newest ones.
 use deck_core::{Deck, Engine, Frame, Hand, Loaded, Nudge, ROOM, SILENCE, Stamped, Status, Wheel};
 use deck_live::{Nanos, Player, Remote};
-use mixer_core::{Control, Listen, Meters, Mixer, Move, Outputs};
+use mixer_core::{Control, HEADROOM, Listen, Meters, Mixer, Move, Outputs};
 use std::cell::Cell;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -18,6 +18,9 @@ pub const RATES: std::ops::RangeInclusive<u32> = 44_100..=192_000;
 
 const CONTROLS: usize = Control::ALL.len();
 
+/// No output of the mixer is louder (rule 70), so a song beside it isn't either.
+const MOST: f32 = 0.89;
+
 /// Numbers that the window and the card's callback share. Nobody waits for anybody.
 #[derive(Debug)]
 pub struct Shared {
@@ -27,6 +30,8 @@ pub struct Shared {
     closed: AtomicBool,
     /// The computer slept, and the desk hasn't heard of it yet. Until then, a shared output has only the room.
     slept: AtomicBool,
+    /// A song of the list may be in the headphones.
+    song: AtomicBool,
     /// The two channels, the room, the headphones, and what the two limiters do.
     meters: [AtomicU32; 6],
     /// Blocks that were made since the start. It stands still when the card has stopped asking.
@@ -35,8 +40,9 @@ pub struct Shared {
     pub late: AtomicU64,
     /// The slowest block, as a part of the time it lasts.
     slowest: AtomicU32,
-    /// How many presses of each deck have taken effect, since the start. What the decks report is at least as new.
-    done: [AtomicU64; 2],
+    /// How many presses of each deck, and of the player for a song of the list, have taken effect since the start. What
+    /// they report is at least as new.
+    done: [AtomicU64; 3],
 }
 
 impl Shared {
@@ -46,6 +52,7 @@ impl Shared {
             listen: AtomicU8::new(0),
             closed: AtomicBool::new(false),
             slept: AtomicBool::new(false),
+            song: AtomicBool::new(false),
             meters: Default::default(),
             blocks: AtomicU64::new(0),
             late: AtomicU64::new(0),
@@ -88,6 +95,11 @@ impl Shared {
     /// The desk has heard of it, and has gone back to the room before.
     pub fn awake(&self) {
         self.slept.store(false, Ordering::Release);
+    }
+
+    /// Lets a song of the list into the headphones, or out of them.
+    pub fn set_song(&self, on: bool) {
+        self.song.store(on, Ordering::Release);
     }
 
     /// The two channels before their faders, the room, the headphones, and what each limiter leaves of them.
@@ -191,39 +203,51 @@ impl Deck for Counted {
 pub struct Rig {
     rate: u32,
     decks: [Player<Counted>; 2],
+    /// Plays a song of the list. It never goes through the mixer, so the mixer can't bring it into the room.
+    song: Player<Counted>,
+    /// How much of the headphones the song has, from 0 to 1, and its volume, which follows the knob in two steps.
+    share: f32,
+    volume: [f32; 2],
     /// What each [`Counted`] says. The window hears it only after the report of the same block.
-    done: [Arc<AtomicU64>; 2],
+    done: [Arc<AtomicU64>; 3],
     mixer: Mixer,
     /// The controls as the mixer knows them. Not a number until it was told.
     told: [u32; CONTROLS],
     outputs: Outputs,
     sound: [Vec<Frame>; 2],
+    listed: Vec<Frame>,
     room: Vec<Frame>,
     phones: Vec<Frame>,
     shared: Arc<Shared>,
 }
 
-/// Makes two empty decks and a mixer. The two [`Remote`]s stay with the window.
-pub fn rig(rate: u32) -> ([Remote; 2], Rig) {
-    let done: [Arc<AtomicU64>; 2] = Default::default();
-    let deck = |done: &Arc<AtomicU64>| {
-        let engine = Engine::with_key_lock_state(rate, Some(stretch_own::make), true);
+/// Makes two empty decks, a player for a song of the list, and a mixer. The three [`Remote`]s stay with the window.
+pub fn rig(rate: u32) -> ([Remote; 3], Rig) {
+    let done: [Arc<AtomicU64>; 3] = Default::default();
+    let player = |engine, done: &Arc<AtomicU64>| {
         deck_live::connect(Counted { engine, waits: [0; ROOM], taken: 0, done: done.clone() }, rate)
     };
-    let ((left, a), (right, b)) = (deck(&done[0]), deck(&done[1]));
+    let deck = || Engine::with_key_lock_state(rate, Some(stretch_own::make), true);
+    let (left, a) = player(deck(), &done[0]);
+    let (right, b) = player(deck(), &done[1]);
+    let (list, song) = player(Engine::new(rate), &done[2]);
     let rig = Rig {
         rate,
         decks: [a, b],
+        song,
+        share: 0.0,
+        volume: [0.0; 2],
         done,
         mixer: Mixer::new(rate),
         told: [f32::NAN.to_bits(); CONTROLS],
         outputs: Outputs::new(rate),
         sound: [vec![SILENCE; PIECE], vec![SILENCE; PIECE]],
+        listed: vec![SILENCE; PIECE],
         room: vec![SILENCE; PIECE],
         phones: vec![SILENCE; PIECE],
         shared: Arc::new(Shared::new()),
     };
-    ([left, right], rig)
+    ([left, right, list], rig)
 }
 
 fn nanos(frames: usize, rate: u32) -> u64 {
@@ -238,16 +262,22 @@ impl Rig {
     /// Another card, or the same one after a pause. Only while no card runs: it reserves memory. Tracks, places and
     /// loops stay. It is silent until [`Shared::sound`], and rises then.
     pub fn restart(&mut self, rate: u32) {
-        for deck in &mut self.decks {
-            deck.set_rate(rate);
-        }
+        self.set_rate(rate);
         if rate != self.rate {
             self.rate = rate;
             self.fresh();
         }
         self.outputs = Outputs::new(rate);
+        self.share = 0.0;
         self.shared.closed.store(true, Ordering::Release);
         self.tell();
+    }
+
+    /// All presses that a player already has take effect at once.
+    fn set_rate(&mut self, rate: u32) {
+        for player in self.decks.iter_mut().chain([&mut self.song]) {
+            player.set_rate(rate);
+        }
     }
 
     /// Takes a mixer that has heard nothing: an echo of what was on the last card would go on by itself on the next one. It
@@ -283,9 +313,12 @@ impl Rig {
     /// The computer slept. What the clocks said before counts no more. While nobody could look, somebody may have put
     /// speakers on the output of the headphones, so from the first number on it has only the room.
     pub fn woke(&mut self) {
-        for deck in &mut self.decks {
-            deck.restart_clock();
+        for player in self.decks.iter_mut().chain([&mut self.song]) {
+            player.restart_clock();
         }
+        // Nobody asked for the song after the sleep.
+        self.shared.set_song(false);
+        self.share = 0.0;
         // Also a switch to the room that was still on its way.
         self.outputs.close();
         if self.shared.listen().shares() {
@@ -309,27 +342,33 @@ impl Rig {
         let listen = self.shared.listen();
         let listen = open.then_some(if slept && listen.shares() { Listen::Room } else { listen });
 
+        // On a card with fewer outputs, or with any other choice, the headphones mix could be where the room is.
+        let song = listen == Some(Listen::Separate) && channels > 3 && self.shared.song.load(Ordering::Acquire);
+
         let mut done = 0;
         for out in out.chunks_mut(PIECE * channels) {
             let n = out.len() / channels;
             // The mixer holds everything back for its limiter, so it is heard that much later.
-            let late = nanos(done + self.mixer.delay(), self.rate);
-            let leaves = leaves.map(|t| t.saturating_add(late));
-            for (deck, sound) in self.decks.iter_mut().zip(&mut self.sound) {
-                // Both decks begin at the same moment, whatever the first one took.
+            let [late, on_time] = [self.mixer.delay(), 0].map(|n| nanos(done + n, self.rate));
+            let [a, b] = &mut self.decks;
+            let [left, right] = &mut self.sound;
+            for (player, sound, late) in
+                [(a, left, late), (b, right, late), (&mut self.song, &mut self.listed, on_time)]
+            {
+                // All begin at the same moment, whatever the first one took.
                 let first = Cell::new(true);
                 let sound = sound.get_mut(..n).unwrap_or_default();
-                deck.fill(
-                    sound,
-                    leaves,
-                    || if first.replace(false) { start + nanos(done, self.rate) } else { clock() },
-                );
+                player.fill(sound, leaves.map(|t| t.saturating_add(late)), || {
+                    if first.replace(false) { start + nanos(done, self.rate) } else { clock() }
+                });
             }
             let [a, b] = &self.sound;
             let sound = [a, b].map(|s| s.get(..n).unwrap_or_default());
             let (room, phones) =
                 (self.room.get_mut(..n).unwrap_or_default(), self.phones.get_mut(..n).unwrap_or_default());
             self.mixer.render(sound, room, phones);
+            self.listen_in(song, channels, n);
+            let (room, phones) = (self.room.get(..n).unwrap_or_default(), self.phones.get(..n).unwrap_or_default());
             self.outputs.write(listen, room, phones, out, channels);
             done += n;
         }
@@ -339,6 +378,38 @@ impl Rig {
         self.shared.late.fetch_add(u64::from(part >= 1.0), Ordering::Relaxed);
         self.shared.slowest.store(self.shared.slowest().max(part as f32).to_bits(), Ordering::Relaxed);
         self.shared.blocks.fetch_add(1, Ordering::Release);
+    }
+}
+
+impl Rig {
+    /// Puts the song of the list in the place of the headphones mix, in 10 ms, as loud as a deck with Cue. It writes into
+    /// the headphones mix alone, and only for a card with four outputs or more. There, that mix has no way to outputs 1 and
+    /// 2, whatever is chosen (rule 91).
+    fn listen_in(&mut self, on: bool, channels: usize, frames: usize) {
+        if channels < 4 {
+            self.share = 0.0;
+        }
+        if channels < 4 || !on && self.share == 0.0 {
+            return;
+        }
+        // The same way as the knob has in the mixer.
+        let place = ((self.shared.value(Control::Phones) - 0.01) / 0.98).clamp(0.0, 1.0);
+        let volume = place * place * HEADROOM;
+        if self.share == 0.0 {
+            self.volume = [volume; 2];
+        }
+        let step = if on { 100.0 } else { -100.0 } / self.rate as f32;
+        // About 5 ms for each of the two.
+        let follow = 200.0 / self.rate as f32;
+        for (out, song) in self.phones.iter_mut().zip(&self.listed).take(frames) {
+            self.share = (self.share + step).clamp(0.0, 1.0);
+            self.volume[0] += (volume - self.volume[0]) * follow;
+            self.volume[1] += (self.volume[0] - self.volume[1]) * follow;
+            for (out, song) in out.iter_mut().zip(song) {
+                let song = (song * self.volume[1]).clamp(-MOST, MOST);
+                *out = *out * (1.0 - self.share) + song * self.share;
+            }
+        }
     }
 }
 
@@ -371,9 +442,7 @@ impl Stage {
         let mut rig = self.0.lock().unwrap_or_else(|e| e.into_inner());
         // With long blocks a press can wait for longer than that. This takes the ones that a deck already has at once.
         let rate = rig.rate;
-        for deck in &mut rig.decks {
-            deck.set_rate(rate);
-        }
+        rig.set_rate(rate);
         let mut out = [0.0; 2 * BLOCK];
         for block in 0..(rig.rate as usize / 20).div_ceil(BLOCK) {
             let now = from + nanos(block * BLOCK, rig.rate);

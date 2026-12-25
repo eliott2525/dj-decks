@@ -2,13 +2,13 @@
 use super::output::{Card, Device, Opened, Outputs, Place, Seen};
 use super::rig::{RATES, Shared, Stage, rig};
 use crate::library::Song;
-use deck_core::{Beats, Loaded, MAX_FRAMES, Press, State, TEMPO_MAX};
+use deck_core::{Beats, Loaded, MAX_FRAMES, Press, State, TEMPO_MAX, Track};
 use deck_decode::Decoding;
 use deck_live::{Nanos, Remote, Report};
 use decks_types::Grid;
 use mixer_core::{Channel, Control, Listen};
 use serde_json::{Value, json};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -28,6 +28,9 @@ const NEAR: f64 = deck_core::BEATS_MIN;
 
 pub const NAMES: [&str; 2] = ["A", "B"];
 
+/// The number of the player for a song of the list, after the two decks.
+const LIST: usize = 2;
+
 /// The songs that need a correction from the Prepare view: for each deck the one that it has, and the one that it waits
 /// for.
 #[derive(Default)]
@@ -45,6 +48,15 @@ struct Presses {
     start: u64,
 }
 
+/// A song of the list in the headphones.
+struct Listed {
+    id: String,
+    /// The rate of its file.
+    rate: f64,
+    /// Where it begins, in seconds.
+    start: f64,
+}
+
 impl Presses {
     fn press(&mut self, press: Press, when: Nanos) {
         self.sent += 1;
@@ -53,6 +65,11 @@ impl Presses {
 
     fn report(&mut self, now: Nanos) -> Report {
         self.remote.report(now)
+    }
+
+    /// Whether it plays, or was asked to and may still start. `done` was read before.
+    fn busy(&mut self, done: u64, now: Nanos) -> bool {
+        done < self.start || sounds(&self.remote.report(now))
     }
 }
 
@@ -73,6 +90,12 @@ struct Deck {
 
 pub struct Desk {
     decks: [Deck; 2],
+    /// The way to the player for a song of the list, what it plays, and how many tracks it has got.
+    list: Presses,
+    listed: Option<Listed>,
+    lists: u64,
+    /// The newest wish to listen. An older one that is ready later is forgotten.
+    listens: Arc<AtomicU64>,
     stage: Arc<Stage>,
     shared: Arc<Shared>,
     outputs: Box<dyn Outputs>,
@@ -181,7 +204,7 @@ fn control(name: &str, deck: Channel) -> Option<Control> {
 
 impl Desk {
     pub fn new(outputs: Box<dyn Outputs>) -> Self {
-        let ([a, b], rig) = rig(48_000);
+        let ([a, b, list], rig) = rig(48_000);
         let shared = rig.shared();
         // Deck A can be heard as soon as it plays, and deck B waits behind its closed fader.
         shared.turn(Control::Slider(Channel::A), 1.0);
@@ -198,6 +221,10 @@ impl Desk {
         };
         Self {
             decks: [deck(a), deck(b)],
+            list: Presses { remote: list, sent: 0, start: 0 },
+            listed: None,
+            lists: 0,
+            listens: Arc::default(),
             stage: Stage::new(rig),
             shared,
             outputs,
@@ -232,6 +259,7 @@ impl Desk {
 
     /// Back to the room alone, as every output begins.
     fn room(&mut self) {
+        self.hush();
         self.shared.set_listen(Listen::Room);
         self.alone = false;
     }
@@ -335,8 +363,9 @@ impl Desk {
         self.look();
     }
 
-    /// Lets go of everything that only counts while it is held.
+    /// Lets go of everything that only counts while it is held. A song of the list too: nobody would end it.
     pub fn release(&mut self) {
+        self.hush();
         let now = self.outputs.now();
         for deck in &mut self.decks {
             if std::mem::take(&mut deck.cue) {
@@ -352,14 +381,18 @@ impl Desk {
     fn busy(&mut self, at: usize) -> bool {
         let now = self.outputs.now();
         let done = self.shared.done(at);
-        let deck = &mut self.decks[at];
-        done < deck.remote.start || sounds(&deck.remote.report(now))
+        self.decks[at].remote.busy(done, now)
     }
 
     fn look(&mut self) -> bool {
         let busy = [self.busy(0), self.busy(1)];
         self.follow_beat(busy);
-        let sounding = busy.contains(&true);
+        let list = self.listed.is_some() && self.list.busy(self.shared.done(LIST), self.outputs.now());
+        if !list && self.listed.is_some() {
+            // At its end, the headphones go back to their mix.
+            self.hush();
+        }
+        let sounding = list || busy.contains(&true);
         self.sounding.store(sounding, Ordering::Release);
         sounding
     }
@@ -491,6 +524,89 @@ impl Desk {
         Ok(true)
     }
 
+    /// Why a song of the list can't be in the headphones now, if so. They need a way of their own: on every other one, the
+    /// room could be connected too.
+    fn no_way(&self) -> Result<(), String> {
+        let device = &self.card.as_ref().ok_or_else(|| self.missing())?.0.device;
+        if self.shared.listen() == Listen::Separate {
+            return Ok(());
+        }
+        Err(match refusal(Listen::Separate, device) {
+            None => "A deck is playing. Pause it, or choose Separate outputs, with your headphones on 3 and 4.".into(),
+            Some(_) => format!(
+                "A deck is playing. Pause it to listen to this song. {} has no outputs 3 and 4 for your headphones.",
+                device.name
+            ),
+        })
+    }
+
+    /// The newest wish to listen, for whoever opens the file.
+    pub fn listens(&self) -> Arc<AtomicU64> {
+        self.listens.clone()
+    }
+
+    /// The owner wants to listen to a song of the list. What they heard before ends here. The number belongs to this wish.
+    pub fn listen(&mut self) -> Result<u64, String> {
+        self.woke();
+        // The plug may have moved since the last look.
+        self.check();
+        self.hush();
+        self.no_way()?;
+        Ok(self.listens.load(Ordering::Acquire))
+    }
+
+    /// The file is open. Plays it from `start`, in seconds, beside the mixer. `false` when a newer wish has replaced this
+    /// one, or the owner has ended it.
+    pub fn hear(&mut self, wish: u64, start: f64, ready: Result<(Song, Decoding), String>) -> Result<bool, String> {
+        self.woke();
+        if self.listens.load(Ordering::Acquire) != wish {
+            return Ok(false);
+        }
+        let (song, sound) = ready?;
+        self.no_way()?;
+        let rate = f64::from(sound.track.rate());
+        if sound.track.len().is_some_and(|len| start * rate >= len as f64) {
+            return Err("Choose a place in the track.".into());
+        }
+        // Count in seconds, and on a long way in minutes: the engine takes no more than 64 presses at once.
+        let bpm = if start > 32.0 * FAR { 1.0 } else { 60.0 };
+        let steps = Some(Grid { bpm, first: 0.0, bar: false });
+        let now = self.outputs.now();
+        self.rest_list(now);
+        self.list.press(Press::Load(Loaded { track: sound.track.clone(), beats: beats(steps, &song, &sound) }), now);
+        self.lists += 1;
+        for jump in jumps(start * bpm / 60.0).unwrap_or_default() {
+            self.list.press(Press::Jump(jump), now);
+        }
+        self.list.press(Press::Play, now);
+        self.list.start = self.list.sent;
+        self.listed = Some(Listed { id: song.id, rate, start });
+        self.shared.set_song(true);
+        self.look();
+        Ok(true)
+    }
+
+    /// Pauses the player of the list, whatever it does. Play would start one that has just ended. After it, a new track can
+    /// start at once: a press of Play for a track that comes onto a playing one doesn't count (rule 22 of the engine).
+    fn rest_list(&mut self, now: Nanos) {
+        self.list.press(Press::CueDown, now);
+        self.list.press(Press::CueUp, now);
+    }
+
+    /// Ends the listening, also one whose file still opens.
+    fn hush(&mut self) {
+        self.listens.fetch_add(1, Ordering::AcqRel);
+        self.shared.set_song(false);
+        if self.listed.take().is_some() {
+            let now = self.outputs.now();
+            self.rest_list(now);
+            // The song leaves memory.
+            let nothing = Loaded { track: Track::from_frames(48_000, &[]), beats: Arc::default() };
+            self.list.press(Press::Load(nothing), now);
+            self.lists += 1;
+        }
+    }
+
     /// The beats of a song were corrected in the library. The sound, the place, the cue point and the loop stay. A song
     /// that is still being opened gets them when it is ready.
     pub fn regrid(&mut self, id: &str, grid: Option<Grid>) {
@@ -557,6 +673,9 @@ impl Desk {
                     }
                     self.alone = true;
                 }
+                if to != Listen::Separate {
+                    self.hush();
+                }
                 self.shared.set_listen(to);
                 Ok(Value::Null)
             }
@@ -574,6 +693,11 @@ impl Desk {
                     self.echoed = usize::from(deck == Channel::B);
                 }
                 self.shared.turn(control, value);
+                self.look();
+                Ok(Value::Null)
+            }
+            "mixHush" => {
+                self.hush();
                 self.look();
                 Ok(Value::Null)
             }
@@ -765,7 +889,18 @@ impl Desk {
             output
         });
         let listen = name(self.shared.listen());
+        let hear = self.listed.as_ref().map(|listed| {
+            let report = self.list.report(now);
+            let s = report.status;
+            let here = s.track == self.lists;
+            let place = if here && report.heard.track == s.track { report.heard.position } else { s.position };
+            json!({
+                "id": listed.id, "position": if here { place / listed.rate } else { listed.start },
+                "speed": if here { s.speed } else { 0.0 },
+            })
+        });
         json!({
+            "hear": hear,
             "open": self.open, "decks": decks, "output": output, "trouble": self.trouble, "follows": self.chosen.is_none(),
             "listen": listen, "note": {"number": self.note.0, "text": self.note.1},
             "controls": {

@@ -892,7 +892,7 @@ fn d5_the_preview_waits_for_a_deck_that_was_asked_first() {
     assert_eq!(passed, 0, "of 20 previews may start next to a deck");
 }
 
-fn write(rate: u32, seconds: u32, seed: u32, loud: bool) -> PathBuf {
+pub(super) fn write(rate: u32, seconds: u32, seed: u32, loud: bool) -> PathBuf {
     static FILES: AtomicU64 = AtomicU64::new(0);
     let file = format!("decks-attack-{}-{}.wav", std::process::id(), FILES.fetch_add(1, Ordering::Relaxed));
     let path = std::env::temp_dir().join(file);
