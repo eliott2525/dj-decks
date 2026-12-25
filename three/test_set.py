@@ -200,6 +200,7 @@ class Verdicts(unittest.TestCase):
         odd = {**player, "right": False, "first": {"frame": 5, "at": 63.0}}
         self.assertEqual([both(odd).right, both(odd, busy=True).right], [False, None])
         self.assertIn("A, life 2: first 1:03.0", both(odd).measured)
+        self.assertIsNone(both({**player, "gave_up": 70.0}).right)
         with open(os.path.join(os.path.dirname(SETS), "../../src/judge/mod.rs")) as file:
             text = file.read()
         self.assertEqual([name for name in verdict.NEEDS_TIME if f'"{name}"' not in text], [], "the judge says something else now")

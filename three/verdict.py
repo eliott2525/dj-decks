@@ -381,8 +381,12 @@ def replayed(found, busy):
         # Its own sound follows from its script alone. So nothing that fails around it may change a number of it.
         odd = [one for one in players if not one["right"]]
         text = "; ".join(f"{one['who']}, life {one['life']}" + (f": first {clock(one['first']['at'])}" if one["first"] else "") for one in odd)
+        # Some can't be compared, or only until the computer was too slow to say what it did.
+        open_ones = [one for one in players if one.get("unknown") or one.get("gave_up") is not None]
         same = f"{sum(one['same'] for one in players):,} frames of {len(players)} lives"
-        checks.append(Check("Each player sent exactly what the calculated one plays", True if not odd else None if busy else False, text or same))
+        same += f". Not compared to the end: {', '.join(f'{one['who']}, life {one['life']}' for one in open_ones)}" if open_ones else ""
+        right = (None if busy else False) if odd else None if open_ones else True
+        checks.append(Check("Each player sent exactly what the calculated one plays", right, text or same))
     return checks
 
 
