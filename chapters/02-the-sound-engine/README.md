@@ -297,6 +297,8 @@ So on the Pi, the sound needs that priority. The tool asks for it, and its repor
 
 **What we don't know yet.** Nobody has played this on a Raspberry Pi 5. But on two kinds of shared ARM machines at GitHub, a server and a Mac, the new version needed about 30% less time, and made the same sound as the old one to the last digit. [The commands](../../engine/play/README.md#two-versions-on-a-raspberry-pi-5) that compare both versions there are ready, with a real sound card and 30 minutes of playing. That is part of chapter 5.
 
-## This chapter is finished when
+## The 30-minute test
 
-You play for 30 minutes from the keyboard with no glitch. The engine counts every late block, and the count must be zero.
+**Passed on 2026-12-25.** After 30 minutes of playback on the owner’s Mac, the engine showed **0 late blocks** and the Mac showed **0 overloads**.
+
+Next comes [the music library](../03-the-music-library/README.md).
