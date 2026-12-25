@@ -15,7 +15,7 @@ use passes::{Around, Event, Passes, Turn};
 use serde_json::{Value, json};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
 
@@ -80,7 +80,11 @@ impl Request {
     }
 
     fn progress(&self, progress: Value) {
-        (self.asker.deliver)(json!({"progress": progress, "session": self.asker.session}));
+        self.tell("progress", progress);
+    }
+
+    fn tell(&self, name: &str, news: Value) {
+        (self.asker.deliver)(json!({name: news, "session": self.asker.session}));
     }
 
     fn reply(mut self, answer: Answer) {
@@ -104,6 +108,10 @@ struct App {
     deliver: Deliver,
     catalog: mpsc::Sender<Work>,
     disks: mpsc::Sender<Request>,
+    /// Which sticks are in. A copy that takes long never holds this up.
+    sticks: mpsc::Sender<Request>,
+    /// The owner cancelled the export that runs. When Decks quits, this stays false.
+    cancelled: Arc<AtomicBool>,
     preview: mpsc::Sender<Request>,
     mix: mix::Mix,
     playing: Arc<AtomicU64>,
@@ -129,6 +137,7 @@ impl App {
         let decks = mix.clone();
         let (focus, session) = (Arc::<Mutex<Option<AudioId>>>::default(), Arc::new(AtomicU64::new(0)));
         let page = session.clone();
+        let (sticks, asked) = mpsc::channel::<Request>();
         let tell = move |mut news: Value| {
             news["session"] = page.load(Ordering::Acquire).into();
             deliver(news);
@@ -152,6 +161,11 @@ impl App {
             })
         };
         let jobs = passes.clone();
+        let known = drives::Sticks::new(&dir);
+        thread::spawn({
+            let (known, tell) = (known.clone(), tell.clone());
+            move || known.watch(asked, tell)
+        });
         thread::spawn(move || {
             let mut catalog = check(&data).and_then(|_| Catalog::open(&data, beat_model.as_deref()));
             for work in incoming {
@@ -213,9 +227,10 @@ impl App {
         let data = dir.clone();
         // Before the page can ask for the passes, because both need the library for themselves.
         let turn = export::is_unfinished(&dir).then(|| passes.export().ok());
+        let mut exports = export::Exports::new(&data);
+        let cancelled = exports.cancelled.clone();
         thread::spawn(move || {
             let mut drives = drives::Drives::default();
-            let mut exports = export::Exports::new(&data);
             export::recover(&data);
             drop(turn);
             for mut request in inspections {
@@ -223,13 +238,23 @@ impl App {
                     "drives" => drives.list(),
                     "preview" => check(&data).and_then(|_| drives.preview(&data, request.id())),
                     "exportTracks" => check(&data).and_then(|_| exports.tracks(&request.args)),
-                    "exportTo" => exports.choose(request.folder.as_deref()),
+                    "exportStick" => check(&data).and_then(|_| exports.stick(&known, &request.args)),
+                    "stickEject" => known.eject(&request.args["id"]),
+                    "exportTo" => {
+                        let on = request.folder.as_deref().filter(|_| request.args["sticks"] == true);
+                        match on.and_then(|folder| known.around(folder)) {
+                            Some(id) => Ok(json!({"stick": id})),
+                            None => exports.choose(request.folder.as_deref()),
+                        }
+                    }
                     "exportChanges" => check(&data).and_then(|_| exports.changes(&request.args)),
                     _ => match request.turn.take() {
                         Some(turn) => catch_unwind(AssertUnwindSafe(|| {
                             turn.ready();
                             check(&data)?;
-                            exports.start(&request.args, &turn.stop, &mut |progress| request.progress(progress))
+                            let _hold = exports.is_stick(&request.args).then(|| known.hold());
+                            let name = if request.args["quiet"] == true { "copying" } else { "progress" };
+                            exports.start(&request.args, &turn.stop, &mut |progress| request.tell(name, progress))
                         }))
                         .unwrap_or_else(|_| Err("The export stopped unexpectedly. No new folder was created, and an earlier export still works.".into())),
                         None => Err("Unknown request.".into()),
@@ -259,7 +284,7 @@ impl App {
                 request.reply(result);
             }
         });
-        Self { deliver, catalog, disks, preview, mix, playing, passes, focus, session }
+        Self { deliver, catalog, disks, sticks, cancelled, preview, mix, playing, passes, focus, session }
     }
 
     fn library(&self, request: Request) {
@@ -290,6 +315,7 @@ impl App {
             "cancel" => {
                 // The page can send this just before an export begins here, or just after its end. The passes stay then.
                 if request.args["export"] == true {
+                    self.cancelled.store(true, Ordering::Release);
                     self.passes.cancel_export();
                 } else {
                     self.passes.cancel();
@@ -335,10 +361,16 @@ impl App {
                     send(&self.preview, request);
                 }
             }
-            "drives" | "preview" | "exportTracks" | "exportChanges" => send(&self.disks, request),
+            "sticks" => send(&self.sticks, request),
+            "drives" | "preview" | "exportTracks" | "exportStick" | "exportChanges" | "stickEject" => {
+                send(&self.disks, request);
+            }
             "exportTo" => send(&self.disks, Request { folder, ..request }),
             "exportStart" => match self.passes.export() {
-                Ok(turn) => send(&self.disks, Request { turn: Some(turn), ..request }),
+                Ok(turn) => {
+                    self.cancelled.store(false, Ordering::Release);
+                    send(&self.disks, Request { turn: Some(turn), ..request });
+                }
                 Err(why) => request.reply(Err(why)),
             },
             _ => self.library(request),
