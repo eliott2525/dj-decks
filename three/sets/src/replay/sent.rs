@@ -8,12 +8,15 @@
 //! - **Which blocks it left out**, because it was frozen or got no processor. The sound goes on where it was, and everything
 //!   later is late by whole blocks. The moments at which the pieces came show it: from then on, all of them come later.
 //!
-//! With these two, the calculated deck has to make every number that the player has sent, on a computer that has time for it.
-//! Otherwise a third thing can happen: a press is brought to the deck after the moment at which it should have counted, or
-//! right after blocks were left out, when the player doesn't trust its clock yet. Then this one press counts some frames later
-//! or earlier. When something is different, this is tried: without the press, both sounds say when it counted. If the deck
-//! makes every number again with the press moved to there, that is what happened, and it is told. Otherwise the difference
-//! stays one.
+//! With these two, the calculated deck has to make every number that the player has sent.
+//!
+//! What moves a press after a hole? **When blocks were left out, the player holds every press back until four blocks in a row
+//! agree about the new time, so a press right before or after a hole counts up to 15 ms after the end of the hole, and from
+//! the fifth block on every press counts at its moment again.** The calculated deck does the same, so this explains itself.
+//! What the moments of the pieces can't show exactly is found by trying: where a hole was when all pieces came late for
+//! seconds, and which reports of a hand came before the thread woke up. What the deck then makes again in every bit is what
+//! happened, and it is told. Otherwise the difference stays one. In tests, one life in 40 with 28 holes in 40 seconds stays
+//! unexplained, so a difference on a computer that is this busy says little.
 
 use crate::deck::{Deck, Shelf, Sound, moment};
 use crate::plan::{Life, Plan, Song, Step};
