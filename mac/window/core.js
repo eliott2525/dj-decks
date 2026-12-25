@@ -53,14 +53,22 @@ const app = (() => {
     return Promise.race([answer, end]).finally(() => clearTimeout(timer))
   }
 
-  let quiet = 0
-  app.say = words => {
+  let quiet = 0, held = false, later = ''
+  // What the owner must read first is held. What comes meanwhile is said after it.
+  app.say = (words, hold = false) => {
+    if (held && !hold) { later = words; return }
     const box = document.getElementById('say')
     box.textContent = words
     box.hidden = !words
+    held = hold
+    later = ''
     clearTimeout(quiet)
     // Long enough to read it.
-    quiet = setTimeout(() => { box.hidden = true }, Math.max(4000, 70 * (words?.length ?? 0)))
+    quiet = setTimeout(() => {
+      box.hidden = true
+      held = false
+      if (later) app.say(later)
+    }, Math.max(4000, 70 * (words?.length ?? 0)))
   }
 
   app.element = (html, parent) => {
@@ -516,9 +524,12 @@ const app = (() => {
       await within(app.call('mixClose').catch(() => {}), 3000)
       return true
     } catch (error) {
-      app.say(error.message)
+      // Whoever wants to quit needs these words more than any others.
+      app.say(error.message, true)
       app.closing = false
       document.body.inert = false
+      // Nobody has asked the decks meanwhile, so they weren't silent.
+      answered = now()
       app.ask()
       return false
     } finally { leaving = null }

@@ -237,11 +237,24 @@ def test_a_save_that_never_ends_can_not_lock_the_window(page):
     assert page.evaluate('decksBeforeQuit()') is False
     expect(page.locator('#say')).to_contain_text('still saving')
     assert page.evaluate('[app.closing, document.body.inert]') == [False, False]
+    # Nobody asked the decks for five seconds, and that doesn't mean that they are silent.
+    page.wait_for_timeout(500)
+    expect(page.locator('#say')).to_contain_text('still saving')
+    assert not page.evaluate('app.stale')
     # The decks work on. Whoever quits again leaves.
     load(page, 0, 1)
     until(page, 'app.decks[0]?.id === "1"')
     assert page.evaluate('decksBeforeQuit()') is True
     assert [name for name, _ in asked(page)].count('mixClose') == 1
+
+
+def test_the_words_about_quitting_are_read_before_all_others(page):
+    page.evaluate('''() => {
+        app.say('Quit again', true)
+        app.say('The decks are silent')
+    }''')
+    expect(page.locator('#say')).to_have_text('Quit again')
+    expect(page.locator('#say')).to_have_text('The decks are silent', timeout=6000)
 
 
 def test_decks_that_hang_do_not_keep_the_window_open(page):
