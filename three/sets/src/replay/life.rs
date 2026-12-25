@@ -43,6 +43,8 @@ impl Default for Setup {
 pub trait Ear {
     fn connects(&mut self, _: Channel, _rate: u32, _now: Nanos) {}
     fn piece(&mut self, _: Channel, _number: u64, _: &[Frame], _now: Nanos) {}
+    /// The player had sent this piece, whether or not there was room for it.
+    fn sent(&mut self, _: Channel, _connection: u64, _number: u64, _: &[Frame], _now: Nanos) {}
     fn ends(&mut self, _: Channel, _now: Nanos) {}
     fn card_gone(&mut self, _now: Nanos) {}
     /// Before a block is made.
@@ -200,7 +202,7 @@ impl Player {
             let Some(head) = self.file.peek()? else {
                 return Ok(if needs { Fed::Short } else { Fed::Done });
             };
-            let [_, number, count, now] = head;
+            let [connection, number, count, now] = head;
             // The mixer can't have noticed the difference: a new stream begins where one had just begun.
             let hidden = self.start == self.written;
             let was_there = |hidden: bool| match until {
@@ -251,6 +253,7 @@ impl Player {
             };
             self.sound.extend(self.file.body(count).as_chunks::<8>().0.iter().map(frame));
             self.pieces += 1;
+            ear.sent(self.name, connection, number, &self.sound, now);
             if let Some(expected) = jump {
                 remember(just, now, Event::Jumps(self.name, expected, number));
             }

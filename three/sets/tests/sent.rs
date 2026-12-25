@@ -1,0 +1,141 @@
+//! Players on a computer that is busy: they wake up late, and leave blocks out. The comparison finds out what they did from
+//! nothing but the pieces and the moments at which they came, and it finds everything that no computer can explain.
+
+use deck_sets::deck::{Deck, Shelf, Sound, moment};
+use deck_sets::dice::Dice;
+use deck_sets::plan::{Do, Life, Plan, Step};
+use deck_sets::replay::sent::{Players, Sent};
+use deck_sets::same::wild;
+use deck_sets::{PIECE, RATE};
+use mixer_core::{Channel, Frame, SILENCE};
+
+const BLOCK: f64 = PIECE as f64 / RATE as f64;
+
+/// A piece as the mixer got it: its number, when it came in seconds of the set, and its sound.
+type Piece = (u64, f64, Vec<Frame>);
+
+/// The same life for both players, each as the only one that was planned.
+fn plan(seed: u64, seconds: f64) -> Plan {
+    let (songs, life) = wild(seed, 4, seconds);
+    let mut plan = Plan::make(seed, 1.0, deck_sets::plan::Trouble::None);
+    (plan.songs, plan.lives) = (songs, [vec![life], Vec::new()]);
+    plan
+}
+
+fn player(plan: &Plan, life: &Life, dice: &mut Dice, often: f64) -> Vec<Piece> {
+    busy(plan, life, dice, often).0
+}
+
+/// A player as `deck-play` is on a computer like this. `often` blocks in a thousand come so late that some are left out.
+/// Says which ones too.
+fn busy(plan: &Plan, life: &Life, dice: &mut Dice, often: f64) -> (Vec<Piece>, Vec<(u64, u64)>) {
+    let mut holes = Vec::new();
+    let mut deck = Deck::new(life, Shelf::new(&plan.songs));
+    let (mut frame, mut number) = (0, 0);
+    let mut pieces = Vec::new();
+    // The thread of the first block wakes up late too, and so does every other one.
+    while (frame as f64) < (life.until - life.at) * f64::from(RATE) {
+        let mut late = dice.between(0.000_02, 0.000_4);
+        if dice.chance(often / 1000.0) {
+            late = dice.between(0.5, 6.0) * BLOCK;
+        }
+        let left_out = (late / BLOCK) as u64 * PIECE as u64;
+        let now = moment(frame) + (late * 1e9) as u64;
+        if left_out > 0 {
+            holes.push((number, left_out));
+        }
+        frame += left_out;
+        let mut sound = vec![SILENCE; PIECE];
+        deck.piece(now, &mut sound);
+        pieces.push((number, life.at + now as f64 / 1e9 + dice.between(0.000_05, 0.000_2), sound));
+        frame += PIECE as u64;
+        number += PIECE as u64;
+    }
+    (pieces, holes)
+}
+
+fn compare(plan: &Plan, pieces: &[Piece]) -> Sent {
+    let players = Players::new(plan);
+    players.starts(Channel::A, 1, plan.lives[0][0].at - 0.1);
+    for (number, at, sound) in pieces {
+        players.piece(Channel::A, 1, *number, sound, *at);
+    }
+    let mut all = players.finish().unwrap();
+    assert_eq!(all.len(), 1);
+    all.remove(0)
+}
+
+#[test]
+fn a_computer_that_has_time_changes_nothing() {
+    for seed in 0..4 {
+        let plan = plan(seed, 40.0);
+        let sent = compare(&plan, &player(&plan, &plan.lives[0][0], &mut Dice::new(seed), 0.0));
+        assert!(
+            sent.is_right() && sent.same == sent.frames && sent.frames > 39 * u64::from(RATE),
+            "seed {seed}: {sent:?}"
+        );
+        assert!(sent.holes.is_empty() && sent.moved.is_empty() && sent.placed == 0, "seed {seed}: {sent:?}");
+    }
+}
+
+#[test]
+fn a_busy_computer_explains_what_it_did() {
+    let (mut holes, mut moved, mut placed) = (0, 0, 0);
+    for seed in 0..40 {
+        let plan = plan(seed, 40.0);
+        let (pieces, left_out) = busy(&plan, &plan.lives[0][0], &mut Dice::new(seed), 4.0);
+        let sent = compare(&plan, &pieces);
+        if !sent.is_right() {
+            let gone = |holes: &[(u64, u64)]| holes.iter().map(|(_, count)| count).sum::<u64>();
+            println!("left out {} {:?}\nfound {} {:?}", gone(&left_out), left_out, gone(&sent.holes), sent.holes);
+        }
+        assert!(sent.is_right() && sent.same == sent.frames, "seed {seed}: {sent:?}");
+        println!("seed {seed}: {} holes, {} placed, moved {:?}", sent.holes.len(), sent.placed, sent.moved);
+        holes += sent.holes.len();
+        moved += sent.moved.len();
+        placed += sent.placed;
+    }
+    println!("{holes} holes, {moved} moved, {placed} placed");
+    assert!(holes > 100);
+}
+
+#[test]
+fn one_frame_that_is_different_is_found() {
+    let plan = plan(1, 30.0);
+    let mut pieces = player(&plan, &plan.lives[0][0], &mut Dice::new(1), 2.0);
+    let at = (pieces.len() / 2..).find(|at| pieces[*at].2[77][0].abs() > 0.01).unwrap();
+    pieces[at].2[77][0] = f32::from_bits(pieces[at].2[77][0].to_bits() ^ 1);
+    let sent = compare(&plan, &pieces);
+    assert_eq!(sent.first.map(|first| first.frame), Some(pieces[at].0 + 77), "{sent:?}");
+}
+
+#[test]
+fn a_press_at_another_moment_is_found() {
+    let mut plan = plan(2, 30.0);
+    let life = &mut plan.lives[0][0];
+    let play = |at| Step { at, what: Do::Play };
+    // It plays from its first second on, stops and goes on.
+    life.steps = vec![play(life.at + 1.0), play(life.at + 12.0), play(life.at + 14.0), play(life.at + 20.0)];
+    for frames in [1.0, 5.0, 300.0, -7.0] {
+        let mut other = plan.lives[0][0].clone();
+        other.steps[2].at += frames / f64::from(RATE);
+        let sent = compare(&plan, &player(&plan, &other, &mut Dice::new(2), 0.0));
+        let first = sent.first.unwrap_or_else(|| panic!("{frames}: {sent:?}"));
+        assert!((first.at - other.at - 14.0).abs() < 0.05, "{frames}: {sent:?}");
+    }
+}
+
+#[test]
+fn the_sound_of_another_plan_is_found() {
+    let ours = plan(3, 20.0);
+    let pieces = player(&ours, &ours.lives[0][0], &mut Dice::new(3), 0.0);
+    let mut other = plan(4, 20.0);
+    // What came can only belong to a life that has begun.
+    assert_eq!(compare(&other, &pieces).life, usize::from(other.lives[0][0].at < ours.lives[0][0].at));
+    let life = &mut other.lives[0][0];
+    let later = ours.lives[0][0].at - life.at;
+    life.steps.iter_mut().for_each(|step| step.at += later);
+    (life.at, life.until) = (life.at + later, life.until + later);
+    let sent = compare(&other, &pieces);
+    assert!(sent.first.is_some(), "{sent:?}");
+}
