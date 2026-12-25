@@ -353,6 +353,9 @@ def cables(p, ids, dice):
             p.tries('mixOutput', id=dice.choice(['', 'ears', 'speakers', 'interface', 'call']))
         elif what == 5:
             p.tries('mixListen', to=dice.choice(['separate', 'room', 'phones']))
+        elif what == 6:
+            p.tries('mixOutput', id='interface')
+            p.tries('mixListen', to='separate')
         state = p.ask('mixState')
         if state['output'] and state['decks'][1]['state'] != 'playing':
             p.tries('mixPress', deck=1, press='play')
@@ -472,7 +475,13 @@ def beside_two_decks(p, ids, loud, dice, rounds=10):
             for answer in [p.reply(number)[1] for number in asked]:
                 assert answer.get('result') is True, f'{where}: {answer}'
             # First what was heard under the hands, and then a whole beat after them.
-            under, levels = p.ask('mixTest'), p.heard(wait=.02)
+            under = p.ask('mixTest')
+            if phase == 'all open':
+                # An effect can take the whole note away. Without them the room must have the two decks.
+                for control in ['echo', 'reverb', 'filter']:
+                    turn(control, 0, 0)
+                    turn(control, 0, 1)
+            levels = p.heard(wait=.1)
             state = p.ask('mixState')
             on = state['decks'][deck]
             assert (on['id'], on['state']) == (ids[name], 'playing'), f'{where}: {on}'
@@ -496,9 +505,10 @@ def beside_two_decks(p, ids, loud, dice, rounds=10):
         if p.deck(deck)['state'] != 'playing':
             p.ask('mixPress', deck=deck, press='play')
     p.ask('mixTest')
-    assert p.heard() == [0, 0], 'the headphones are on the output of the room'
+    levels = p.heard()
+    assert not any(levels), f'the headphones are on the output of the room: {levels}'
     p.ask('mixListen', to='phones', alone=p.ask('mixState')['output']['opened'])
-    seen = p.heard()
+    seen = p.heard()[:2]
     assert min(seen) > .01, f'this would not see the headphones on 1 and 2: {seen}'
     p.ask('mixListen', to='room')
     p.ask('mixOutput', id='interface')
