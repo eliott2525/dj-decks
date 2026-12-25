@@ -167,6 +167,16 @@ fn main() -> Any<()> {
         on.read = on.frames / 3;
     });
     c.photo("x-being-read", &mut new(), &mut half, &[])?;
+    // A prepared song brings its whole waveform. The sound of it ends 12 seconds after now.
+    let mut short = with(&start, |on| on.read = (place + 12.0 * f64::from(on.rate)) as u64);
+    c.photo("x-loaded-part", &mut play_with(&ready, 5000), &mut short, &[])?;
+    c.photo("x-loaded-part-near", &mut play_with(&ready, 5000), &mut short, &[turn(-4)])?;
+    let mut wrong = refused.clone();
+    wrong.fault = Some("The buttons don’t answer".into());
+    c.photo("x-refused-no-buttons", &mut new(), &mut wrong, &[])?;
+    let mut wrong = loading.clone();
+    wrong.fault = Some("The buttons don’t answer".into());
+    c.photo("x-loading-no-buttons", &mut new(), &mut wrong, &[])?;
     let mut plain = with(&start, |on| on.bars = None);
     c.photo("x-no-beats-loops", &mut new(), &mut plain, &touch(1080.0, 40.0))?;
     c.photo("x-no-beats-jumps", &mut new(), &mut plain, &touch(1200.0, 40.0))?;
