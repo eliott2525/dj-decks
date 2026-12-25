@@ -16,7 +16,7 @@ app.part('window', () => {
   // One deck takes the other one out of the picture, and it goes on playing: only Pause may end a sound. While this
   // screen is open, that deck has a line of its own, also after Pause, so that nothing moves under the hand.
   const other = app.piece('other', -1, `<b>B</b><button tabindex="0" class="hold"></button>
-    <p class="cut"><strong></strong> <span></span></p><small></small><time></time><button tabindex="0" class="both">Two decks</button>`)
+    <p class="cut"><strong></strong> <span></span></p><small></small><time></time><button tabindex="0" class="both">Show deck B</button>`)
   other.setAttribute('role', 'group')
   other.setAttribute('aria-label', 'Deck B')
   const [, hold, song, how, left, both] = other.children
@@ -119,22 +119,25 @@ app.part('side', () => {
   const get = key => shown().find(one => one.key === real(key))
 
   // Gives the answer, or null when it was refused. app.change has said why by then.
-  async function change(op, args, show) {
+  function change(op, args, show) {
     pending.add(show)
     draw()
-    const answer = await app.change(op, args).catch(() => null)
-    pending.delete(show)
-    if (answer?.made) {
-      // The row stays the same one, because a finger can be on it.
-      const row = rowOf(show.key)
-      if (row) {
-        rowOf(answer.made)?.remove()
-        name(row, answer.made)
+    const settle = answer => {
+      pending.delete(show)
+      if (answer?.made) {
+        // The row stays the same one, because a finger can be on it.
+        const row = rowOf(show.key)
+        if (row) {
+          rowOf(answer.made)?.remove()
+          name(row, answer.made)
+        }
+        born.set(show.key, answer.made)
       }
-      born.set(show.key, answer.made)
+      draw()
+      return answer
     }
-    draw()
-    return answer
+    // At once and not a step later: the change that comes next asks for the new key straight away.
+    return app.change(op, args).then(settle, () => settle(null))
   }
 
   function put(key, ids) {

@@ -89,7 +89,7 @@ def test_one_deck_never_silences_the_other(page):
     expect(line).to_contain_text('paused')
     assert page.locator('#music').bounding_box() == before
     assert page.evaluate('app.active') == 0
-    line.get_by_role('button', name='Two decks').click()
+    line.get_by_role('button', name='Show deck B').click()
     page.evaluate("app.show('one')")
     expect(line).to_be_hidden()
 
