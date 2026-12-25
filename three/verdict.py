@@ -473,10 +473,12 @@ def judge(plan, events, samples=None, reports=None):
     unseen = sum(one.proof is None for one in evening.failures)
     text = "; ".join(f"{clock(one.plan['at'])} {words(one.kind, one.who)}: it didn't" for one in never[:5])
     done = f"{len(evening.failures) - unseen} of {len(evening.failures)}"
-    check("Every planned failure really happened", not never, text or done + (f". {unseen} couldn't be seen from outside" if unseen else ""))
+    short = sum(one.over is not None and one.over - one.begins < min(one.plan["lasts"], evening.end - one.begins) - 0.5 for one in evening.failures if one.begins is not None)
+    check("Every planned failure really happened", not never, text or done + (f". {unseen} couldn't be seen from outside" if unseen else "")
+          + (f". {short} were shorter than planned" if short else ""))
 
     # Only failures that were alone and long enough: the mixer needs some time to be sure, and it says one thing at a time.
-    mute, slowest = [], 0.0
+    mute, slowest, heard = [], 0.0, 0
     for one in evening.failures:
         lasted = evening._until(one) - (one.sure or 0) if one.proof else 0
         if one.sentence() and lasted > SAYS and not evening._beside(one, one.begins - BACK, one.begins + SAYS):
@@ -485,8 +487,11 @@ def judge(plan, events, samples=None, reports=None):
                 busy = needed <= SAYS + evening.still(one.begins, one.begins + needed)
                 mute.append((one.begins, f"nothing about: {words(one.kind, one.who)}", "busy" if busy else None))
             else:
-                slowest = max(slowest, one.said_after)
-    check("The mixer says what is missing", _worst(mute), _some(mute) if mute else f"after {slowest:.2f} s at most")
+                slowest, heard = max(slowest, one.said_after), heard + 1
+    could = sum(one.sentence() is not None for one in evening.failures)
+    # Yes only when it was asked, or when there was nothing to say.
+    check("The mixer says what is missing", _worst(mute) if mute or heard or not could else None,
+          _some(mute) if mute else f"after {slowest:.2f} s at most, {heard} of {could} failures. The others were too short, or not alone" if could else "nothing failed that it has to say")
 
     slow = []
     for one in evening.failures:
@@ -495,8 +500,8 @@ def judge(plan, events, samples=None, reports=None):
             busy = one.back_after <= BACK + evening.still(one.over, one.over + one.back_after)
             gone = f"not back after {one.back_after:.1f} s" if one.is_back else "it never came back"
             slow.append((one.begins, f"{words(one.kind, one.who)}: {gone}", "busy" if busy else None))
-    longest = max((one.back_after for one in evening.failures if one.is_back), default=0)
-    check("After each repair, everything is there again", _worst(slow), _some(slow) if slow else f"after {longest:.2f} s at most")
+    back = [one.back_after for one in evening.failures if one.is_back]
+    check("After each repair, everything is there again", _worst(slow), _some(slow) if slow else f"after {max(back):.2f} s at most, {len(back)} repairs" if back else "nothing had to be repaired")
 
     found = _surprises(evening)
     check("Nothing was missing that nobody had planned", _worst(found), _some(found))
