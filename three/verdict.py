@@ -8,6 +8,7 @@ of `sets replay`."""
 import bisect
 import itertools
 import math
+import re
 from collections import namedtuple
 
 import watch
@@ -397,35 +398,76 @@ def judge(plan, events, samples=(), reports=None):
 
 
 # What the judge finds when a computer has no time for the programs, too. Everything else must be right even then. The names are
-# the ones in `three/sets/src/judge/mod.rs`.
+# the ones in `three/sets/src/judge/mod.rs`. The judge knows the standstills itself, and has left out what they explain at once.
 NEEDS_TIME = {
     "no piece is missing or in the wrong place without a reason", "no sound ends without a reason", "the room isn't silent without a reason",
-    "a player whose slider is up is heard", "the delay stays the same", "the clocks are corrected", "everything is back soon after a failure",
+    "a player whose slider is up is heard", "the clocks are corrected", "everything is back soon after a failure",
 }
+# The judge gives so many moments of one check at most.
+MOMENTS = 1000
 
 
-def replayed(found, busy):
+def _moments(check, later):
+    """When the judge has found something in this check: the moment in seconds of the set, and for how long. None when it hasn't
+    said all of them."""
+    if (at := check.get("at")) is not None:
+        lasts = check.get("lasts") or [0.0] * len(at)
+        return list(zip(at, lasts)) if 0 < len(at) < MOMENTS and len(at) == len(lasts) else None
+    # In words it tells only the first ones, on a clock of its own.
+    times = re.match(r"(\d+) times", check["measured"])
+    found = [(int(h) * 3600 + int(m) * 60 + float(s) - later, float(long or 0) / 1000)
+             for h, m, s, long in re.findall(r"at (\d+):(\d\d):(\d\d\.\d+)(?:[^;]*? for ([\d.]+) ms)?", check["measured"])]
+    return found if times and found and int(times[1]) == len(found) else None
+
+
+def _excused(evening, check, later):
+    """Whether the computer stood still at each moment of this check. One standstill excuses its own moment, and nothing else."""
+    if check["what"] not in NEEDS_TIME or not (moments := _moments(check, later)):
+        return False
+    for at, lasts in moments:
+        if check["what"] == "everything is back soon after a failure":
+            # The moment is the one of the failure, and only the time after the repair counts.
+            repairs = [one.over for one in evening.failures if one.begins is not None and one.over is not None and abs(one.begins - at) < 0.2]
+            if not any(BACK < lasts <= BACK + evening.still(over, over + lasts) for over in repairs):
+                return False
+        elif evening.stood(at - AROUND, at + AROUND) <= STOOD_PIECE or lasts > HEARD_AGAIN + evening.still(at - AROUND, at + lasts):
+            return False
+    return True
+
+
+def _explained(players):
+    """What the replay had to explain so that the players are right. Somebody should wonder when these numbers are high."""
+    count = lambda name: sum(len(one[name]) if isinstance(one.get(name), list) else one.get(name) or 0 for one in players)
+    told = [(count("holes"), "holes"), (count("moved"), "presses that counted at another moment"),
+            (count("late_hands"), "times a hand on the wheel was read more than 1 ms late")]
+    return "".join(f", {many:,} {what}" for many, what in told if many)
+
+
+def replayed(found, evening):
     """The checks of `sets replay ... --json`. It has heard the same evening, and calculated every number again."""
     checks, lives = [], found["lives"]
     odd = [f"{life['folder']}: {life['different']} blocks are different, {life['odd']} times its files don't fit together" for life in lives if not life["right"]]
     blocks = f"{sum(life['blocks'] for life in lives):,} blocks of {len(lives)} mixers"
     checks.append(Check("Played again, the mixer gives the same numbers", bool(lives) and not odd, "; ".join(odd) or blocks))
-    for one in (found["judge"] or {"checks": []})["checks"]:
-        right = None if busy and one["right"] is False and one["what"] in NEEDS_TIME else one["right"]
-        checks.append(Check(f"The judge: {one['what']}", right, one["measured"]))
+    judge = found["judge"] or {"checks": []}
+    for one in judge["checks"]:
+        excused = one["right"] is False and _excused(evening, one, judge.get("later", 0))
+        checks.append(Check(f"The judge: {one['what']}", None if excused else one["right"], one["measured"] + (", when the computer stood still" if excused else "")))
     if players := found.get("players"):
-        # Its own sound follows from its script alone. So nothing that fails around it may change a number of it.
+        # Its own sound follows from its script alone. So nothing that fails around it may change a number of it, and a computer
+        # without time doesn't either: the replay knows itself what that can do.
         odd = [one for one in players if not one["right"]]
         text = "; ".join(f"{one['who']}, life {one['life']}" + (f": first {clock(one['first']['at'])}" if one["first"] else "") for one in odd)
         # Some can't be compared, or only until the computer was too slow to say what it did.
-        open_ones = [one for one in players if one.get("unknown") or one.get("gave_up") is not None]
+        open_ones = [f"{one['who']}, life {one['life']}" + (f" from {clock(one['gave_up'])} on" if one.get("gave_up") is not None else "")
+                     for one in players if one.get("unknown") or one.get("gave_up") is not None]
         same = f"{sum(one['same'] for one in players):,} frames of {len(players)} lives"
-        same += f". Not compared to the end: {', '.join(f'{one['who']}, life {one['life']}' for one in open_ones)}" if open_ones else ""
-        # Many of these on a computer that never stood still would be a fault, so they are always told.
-        late = sum(one.get("late_hands", 0) for one in players)
-        told = f". {late} times a hand on the wheel was read more than 1 ms late" if late else ""
-        right = (None if busy else False) if odd else None if open_ones else True
-        checks.append(Check("Each player sent exactly what the calculated one plays", right, (text or same) + told))
+        left = f". Not compared: {', '.join(open_ones)}" if open_ones else ""
+        checks.append(Check("Each player sent exactly what the calculated one plays", False if odd else None if open_ones else True,
+                            (text or same) + _explained(players) + left))
+    # It can find something that belongs to none of these.
+    if found.get("wrong") or found.get("right") is False and all(check.right for check in checks):
+        checks.append(Check("The replay found nothing else", False, "; ".join(found.get("wrong") or ["it says that something is wrong, and not what"])))
     return checks
 
 

@@ -528,9 +528,8 @@ class Replay:
         # Everything else is more urgent.
         return subprocess.Popen(["nice", "-n", "19", *self.command, *more], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
 
-    def checks(self, busy):
-        """What it has found. `busy` when the computer stood still at moments that matter: the numbers must be the same even
-        then, but no gap says anything about the programs."""
+    def checks(self, evening):
+        """What it has found. `evening` knows when the computer stood still."""
         if not self.follow:
             self.program = self._start()
         said, _ = self.program.communicate()
@@ -538,7 +537,7 @@ class Replay:
             found = json.loads(said)
         except ValueError:
             return [verdict.Check("Everything could be played again", False, " ".join(said.split())[-500:] or f"it ended with {self.program.returncode}")]
-        return verdict.replayed(found, busy)
+        return verdict.replayed(found, evening)
 
 
 def reports(one):
@@ -621,7 +620,7 @@ def main():
         failures, checks = verdict.judge(plan, one.log.events, samples, reports(one))
         if replay:
             print("Now everything is played again.", flush=True)
-            checks += replay.checks(busy=any(check.right is None for check in checks))
+            checks += replay.checks(verdict.Evening(plan, one.log.events))
         print("\n" + verdict.table(failures) + "\n")
         for check in checks:
             word = "?" if check.right is None else "yes" if check.right else "NO"

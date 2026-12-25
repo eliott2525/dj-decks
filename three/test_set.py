@@ -228,29 +228,61 @@ class Verdicts(unittest.TestCase):
         self.assertEqual(wrong(self.PLAN, evening(self.PLAN), reports=late), {})
 
 
-    def test_what_the_replay_has_found(self):
+    def replayed(self, stands=(), judge=None, players=(), **more):
+        """What the verdict says about this JSON of `sets replay`: the last check. The computer stood still at `stands`."""
         life = {"folder": "mixer-1", "right": True, "blocks": 1000, "different": 0, "odd": 0}
-        judge = lambda what, right: {"checks": [{"what": what, "right": right, "measured": "at 0:01:03 it was so"}]}
-        found = lambda lives, judged, busy=False: [check.right for check in verdict.replayed({"lives": lives, "judge": judged}, busy)]
-        gap, bits = "no piece is missing or in the wrong place without a reason", "nothing is louder than the ceiling"
-        self.assertEqual(found([life], judge(gap, True)), [True, True])
-        self.assertEqual(found([{**life, "right": False, "different": 1}], None, busy=True), [False])
-        self.assertEqual(found([], None), [False])
-        self.assertEqual(found([life], judge(gap, False)), [True, False])
-        # A computer without time makes gaps, but no wrong numbers.
-        self.assertEqual(found([life], judge(gap, False), busy=True), [True, None])
-        self.assertEqual(found([life], judge(bits, False), busy=True), [True, False])
-        player = {"who": "A", "life": 2, "right": True, "same": 1000, "first": None}
-        both = lambda second, busy=False: verdict.replayed({"lives": [life], "judge": None, "players": [player, second]}, busy)[-1]
-        self.assertEqual(both(player).measured, "2,000 frames of 2 lives")
-        odd = {**player, "right": False, "first": {"frame": 5, "at": 63.0}}
-        self.assertEqual([both(odd).right, both(odd, busy=True).right], [False, None])
-        self.assertIn("A, life 2: first 1:03.0", both(odd).measured)
-        self.assertIsNone(both({**player, "gave_up": 70.0}).right)
-        self.assertIn("3 times a hand on the wheel", both({**player, "late_hands": 3}).measured)
+        events = [*evening(self.PLAN), *({"at": at, "what": "stands", "cpu": 0, "late": late} for at, late in stands)]
+        found = {"lives": [life], "judge": judge and {"later": 3.0, "checks": [judge]}, "players": players, **more}
+        return verdict.replayed(found, verdict.Evening(self.PLAN, events))[-1]
+
+    def test_what_the_replay_has_found(self):
+        self.assertIs(self.replayed().right, True)
+        self.assertIs(self.replayed(lives=[{"folder": "mixer-1", "right": False, "blocks": 9, "different": 1, "odd": 0}]).right, False)
+        self.assertIs(self.replayed(lives=[]).right, False)
+        # It can find something that is in none of its checks.
+        self.assertIn("has no end", self.replayed(right=False, wrong=["the file 'events.jsonl' has no end"]).measured)
+        self.assertIs(self.replayed(right=False, wrong=[]).right, False)
         with open(os.path.join(HERE, "sets/src/judge/mod.rs")) as file:
             text = file.read()
         self.assertEqual([name for name in verdict.NEEDS_TIME if f'"{name}"' not in text], [], "the judge says something else now")
+
+    def test_a_standstill_excuses_only_its_own_moment(self):
+        gap, bits, silent = ("no piece is missing or in the wrong place without a reason", "nothing is louder than the ceiling",
+                             "the room isn't silent without a reason")
+        one = lambda what, **more: {"what": what, "right": False, "measured": "2 times, at 0:00:28.000 A; at 0:00:38.000 B", **more}
+        both = [(25.0, 0.006), (35.0, 0.006)]
+        self.assertIs(self.replayed(both, {**one(gap), "right": True}).right, True)
+        self.assertIsNone(self.replayed(both, one(gap)).right)
+        self.assertIsNone(self.replayed(both, one(gap, at=[25.1, 35.0])).right)
+        for stands, judge in [
+            ([], one(gap)), (both[:1], one(gap)), ([(55.0, 0.5)], one(gap)), ([(25.0, 0.003), (35.0, 0.003)], one(gap)),
+            # A wrong number needs no time.
+            (both, one(bits)),
+            # Only some of the moments are told.
+            (both, one(gap, measured="5 times, at 0:00:28.000 A; at 0:00:38.000 B")), (both, one(gap, at=[25.0] * verdict.MOMENTS)),
+            (both, one(gap, measured="it was so")),
+            # Four minutes of silence don't come from 6 ms.
+            (both, one(silent, measured="1 times, at 0:00:28.000 the room for 240000.0 ms")), (both, one(silent, at=[25.0], lasts=[2.0])),
+        ]:
+            self.assertIs(self.replayed(stands, judge).right, False, (stands, judge))
+        self.assertIsNone(self.replayed(both, one(silent, measured="1 times, at 0:00:28.000 the room for 40.0 ms")).right)
+        # The cable of B is back at 21 s.
+        back = lambda lasts: one("everything is back soon after a failure", at=[20.0], lasts=[lasts])
+        self.assertIsNone(self.replayed([(22.0, 0.9)], back(1.5)).right)
+        self.assertIs(self.replayed([(22.0, 0.006)], back(1.5)).right, False)
+
+    def test_what_the_players_sent(self):
+        player = {"who": "A", "life": 2, "right": True, "same": 1000, "first": None, "holes": [[1, 2]], "moved": [], "late_hands": 0}
+        both = lambda stands=(), **more: self.replayed(stands, players=[player, {**player, **more}])
+        self.assertEqual(both().measured, "2,000 frames of 2 lives, 2 holes")
+        odd = {"right": False, "first": {"frame": 5, "at": 53.0}}
+        # Also when the computer stood still: the replay has looked at that already.
+        self.assertEqual([both(**odd).right, both([(53.0, 0.1)], **odd).right], [False, False])
+        self.assertIn("A, life 2: first 0:53.0", both(**odd).measured)
+        self.assertIsNone(both(gave_up=50.0).right)
+        self.assertIn("Not compared: A, life 2 from 0:50.0 on", both(gave_up=50.0).measured)
+        self.assertIsNone(both(unknown=True).right)
+        self.assertIn("3 times a hand on the wheel", both(late_hands=3).measured)
 
 
 class Waits(unittest.TestCase):
