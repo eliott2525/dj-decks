@@ -138,6 +138,10 @@ class Verdicts(unittest.TestCase):
             next(event for event in events if event["what"] == "mended")["used"] = used
             self.assertEqual(verdict.judge(plan, events)[1][1].right, right)
 
+    def test_a_computer_that_had_no_time_at_all(self):
+        events = evening(self.PLAN) + [{"at": at / 2, "what": "stands", "cpu": 0, "late": 0.006} for at in range(120)]
+        self.assertIn("in 99.5% of the set", self.assertWrong("The computer had time for them", events, right=None))
+
     def test_a_mixer_that_says_nothing(self):
         self.assertIn("Player A crashes", self.assertWrong("The mixer says what is missing", evening(self.PLAN, mixer_says=False)))
 

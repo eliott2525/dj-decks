@@ -6,6 +6,7 @@ everything there again, and was anything missing that nobody had planned? Whethe
 of `sets replay`."""
 
 import bisect
+import math
 from collections import namedtuple
 
 import watch
@@ -91,7 +92,9 @@ class Evening:
     def __init__(self, plan, events):
         of = lambda what: [event for event in events if event["what"] == what]
         self.plan, self.seen, self.turns, self.told = plan, of("seen"), of("turn"), of("told")
-        self.stands, self.wrong, self.ends = of("stands"), of("wrong"), of("ends")
+        self.wrong, self.ends = of("wrong"), of("ends")
+        # In a long set there can be a hundred thousand of them.
+        self.stands = sorted((one["at"], one["late"]) for one in of("stands"))
         self.end = max((event["at"] for event in events), default=0.0)
         self.whole = any(event["whole"] for event in of("end"))
         self.times = [one["at"] for one in self.seen]
@@ -181,6 +184,20 @@ class Evening:
         one.is_back = back is not None
         one.back_after = (back or self.end) - since
 
+    def stood(self, since, until):
+        """The longest time for which a processor stood still in this time, in seconds."""
+        some = self.stands[bisect.bisect_left(self.stands, (since, 0)) : bisect.bisect_right(self.stands, (until, math.inf))]
+        return max((late for _, late in some), default=0.0)
+
+    def excused(self):
+        """The part of the set in which a computer without time could be the reason of a gap."""
+        some, until = 0.0, 0.0
+        for at, late in self.stands:
+            if late > STOOD_PIECE:
+                some += max(0.0, min(at + AROUND, self.end) - max(at - AROUND, until))
+                until = max(until, at + AROUND)
+        return some / max(self.end, 1)
+
     def reason(self, at, players="AB", stood=STOOD_PIECE):
         """Why something can be missing at this moment: `planned`, `busy` when the computer had no time, or None."""
         for one in self.failures:
@@ -190,7 +207,7 @@ class Evening:
         moments = [moment for who in players for life in self.lives[who] for moment in life] + self.mixers
         if any(-0.05 <= at - moment <= BACK for moment in moments):
             return "planned"
-        if any(one["late"] > stood and -AROUND <= at - one["at"] <= AROUND for one in self.stands):
+        if self.stood(at - AROUND, at + AROUND) > stood:
             return "busy"
         return None
 
@@ -264,7 +281,7 @@ def judge(plan, events, samples=(), reports=None):
     slow = []
     for one in evening.failures:
         if one.is_back is not None and (not one.is_back or one.back_after > BACK) and one.over < evening.end - BACK:
-            busy = any(stand["late"] > STOOD_PIECE and one.over <= stand["at"] <= one.over + one.back_after for stand in evening.stands)
+            busy = evening.stood(one.over, one.over + one.back_after) > STOOD_PIECE
             gone = f"not back after {one.back_after:.1f} s" if one.is_back else "it never came back"
             slow.append((one.begins, f"{words(one.kind, one.who)}: {gone}", "busy" if busy else None))
     longest = max((one.back_after for one in evening.failures if one.is_back), default=0)
@@ -291,6 +308,10 @@ def judge(plan, events, samples=(), reports=None):
     unsaid = [f"{who}, life {life}" for (who, life), report in (reports or {}).items() if report is None]
     if unsaid:
         check("Reports that couldn't be written, because the disk was full", True, "; ".join(unsaid))
+
+    excused, longest = evening.excused(), max((late for _, late in evening.stands), default=0)
+    check("The computer had time for them", True if excused < 0.5 else None,
+          f"it stood still for {longest * 1000:.0f} ms at most, and in {excused:.1%} of the set a player could be late because of it")
 
     lost = max((at["look"]["not_saved"] for at in evening.seen), default=0)
     check("The mixer has kept everything on its tapes", lost == 0, f"{lost} entries are missing")
