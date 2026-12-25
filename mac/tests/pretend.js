@@ -29,8 +29,8 @@
   odd(7, { grid: null, key: null, wheel: null, waiting: 'analysis' })
   odd(8, { waiting: 'model', review: 'Check first beat', issues: ['Check the first beat.'] })
 
-  // The beats before anybody corrected them.
-  const found = tracks.map(song => song.grid)
+  // The beats of a song before the first correction
+  const found = {}
 
   function cover(n) {
     if (n % 10 === 9) return null
@@ -211,10 +211,11 @@
     cover: ({ id }) => cover(+id),
     edit({ id, field, value }) {
       const song = tracks[id], before = structuredClone(song)
+      if (!song.gridEdited) found[id] = before.grid
       undo.push(() => ({ track: Object.assign(song, before), canUndo: !!undo.length }))
       if (field === 'grid') Object.assign(song, { grid: value, gridEdited: true, issues: [], review: null })
       if (field === 'key') Object.assign(song, { key: value, keyEdited: true })
-      if (field === 'resetGrid') Object.assign(song, { grid: found[id], gridEdited: false })
+      if (field === 'resetGrid') Object.assign(song, { grid: found[id] ?? null, gridEdited: false })
       for (const d of desk.decks) if (d?.id === id) d.grid = song.grid
       return { track: structuredClone(song), canUndo: true }
     },
