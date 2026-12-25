@@ -501,7 +501,9 @@ impl Evening<'_> {
             mixer.number += 1;
             mixer.ticks.next();
             let when = mixer.threads.wakes(mixer.ticks.now());
-            self.at(when, Next::Card(life));
+            if self.fault != Some(Fault::StopsAfterCard) {
+                self.at(when, Next::Card(life));
+            }
             return;
         }
         mixer.told = false;
@@ -539,7 +541,9 @@ impl Evening<'_> {
         mixer.ticks.next();
         let asks = mixer.desk.asks();
         let when = mixer.threads.wakes(mixer.ticks.now().max(after));
-        self.at(when, Next::Card(life));
+        if !(self.fault == Some(Fault::Stops) && self.counts.blocks == 12_000) {
+            self.at(when, Next::Card(life));
+        }
         if let Some(woke) = asks {
             let mixer = self.mixer.as_mut().expect("it has just made a block");
             mixer.hands.asked_by_card = woke;

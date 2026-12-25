@@ -23,13 +23,16 @@ pub enum Fault {
     /// 3 ms, once.
     Gap,
     MemoryGrows,
+    /// Its card never asks again: from some moment on, or after the first time that it was gone.
+    Stops,
+    StopsAfterCard,
     /// The mixer never says that a player is gone.
     SaysNothing,
 }
 
 impl Fault {
     /// Every one, with its name and the check that has to find it.
-    pub const ALL: [(&str, Fault, &str); 18] = [
+    pub const ALL: [(&str, Fault, &str); 20] = [
         ("a leak of -120 dB through a closed slider", Fault::Inside(Way::PastTheSlider(1e-6)), check::LEAK),
         ("the same, 3.9 s late", Fault::Inside(Way::Late(1e-6, 187_200)), check::LEAK),
         ("the headphones in the room at -100 dB", Fault::Inside(Way::EarsIntoRoom(1e-5)), check::EARS),
@@ -48,6 +51,8 @@ impl Fault {
         ("a mixer that is too loud behind its limiter", Fault::Inside(Way::Louder(1.2)), check::LOUD),
         ("a player that is never heard again after a failure", Fault::Inside(Way::StaysAway), check::SILENCE),
         ("a mixer that doesn't say who is gone", Fault::SaysNothing, check::SAID),
+        ("a mixer that stops for ever", Fault::Stops, check::BLOCKS),
+        ("a mixer that never comes back when its card was gone", Fault::StopsAfterCard, check::BLOCKS),
     ];
 
     /// The way inside the mixer that it has.

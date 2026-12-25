@@ -88,6 +88,13 @@ fn a_mixer_that_says_nothing() {
 }
 
 #[test]
+fn a_mixer_that_stops_for_ever() {
+    finds("stops for ever", 1, 1.0, How::Calm);
+    finds("its card was gone", 8, 1.0, How::Only(What::Card));
+    finds("its card was gone", 8, 1.0, How::Only(What::CardStalls));
+}
+
+#[test]
 fn too_loud() {
     finds("behind its limiter", 2, 1.0, How::Calm);
 }
@@ -99,7 +106,7 @@ fn nothing_is_found_where_nothing_is() {
         let night = one(seed, minutes * 60.0, how, None, false);
         // The memory belongs to all tests of this program together.
         assert!(night.verdict.wrong().iter().all(|what| *what == check::MEMORY), "{}", night.verdict);
-        assert_eq!(night.verdict.checks.len(), 21);
+        assert_eq!(night.verdict.checks.len(), 22);
         assert!(night.verdict.checks.iter().any(|one| one.what == check::HEARD));
     }
 }
