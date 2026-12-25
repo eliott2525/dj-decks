@@ -1,0 +1,5 @@
+# Lets deck-mixer and deck-knobs open the board behind the mixer's knobs. Without it, only root may.
+# Put it in /etc/udev/rules.d/, then: sudo udevadm control --reload && sudo udevadm trigger -s hidraw
+# "input" is the group that may read keyboards too. "uaccess" is for whoever sits in front of a desktop.
+# 1209:0002 is a number that anybody may use for tests at home. Another one goes here before a board leaves the house.
+SUBSYSTEM=="hidraw", ATTRS{idVendor}=="1209", ATTRS{idProduct}=="0002", GROUP="input", MODE="0660", TAG+="uaccess"

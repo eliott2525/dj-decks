@@ -119,6 +119,11 @@ impl Shared {
         }
     }
 
+    /// Where the last [`turn`](Shared::turn) has put a control, whoever that was.
+    pub fn at(&self, control: Control) -> f32 {
+        self.controls.iter().zip(Control::ALL).find(|(_, c)| *c == control).map_or(0.0, |(at, _)| get(at))
+    }
+
     /// The factor of one input, counted from 1: from 0 to [`MOST_TRIM`]. It makes left and right of one player equally loud.
     /// Something that isn't a number is ignored.
     pub fn trim(&self, input: usize, factor: f32) {

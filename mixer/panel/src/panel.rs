@@ -100,6 +100,15 @@ impl Panel {
         self.says.next()
     }
 
+    /// Somebody else had the controls until now, and the mixer can be heard. So nothing may jump: every control starts from
+    /// where the mixer has it, and goes to its knob as after a cable that was out (rule 126). Only before any knob is known.
+    pub fn takes_over(&mut self, at: impl Fn(Control) -> f32) {
+        for (knob, hand) in Knob::ALL.into_iter().zip(&mut self.hands) {
+            hand.starts(at(control(knob)).into());
+        }
+        self.cues = [Channel::A, Channel::B].map(|channel| at(Control::Cue(channel)) > 0.5);
+    }
+
     /// Something happened on the board. `turn` gets each number that the mixer has to know now.
     pub fn news(&mut self, news: &News, now: Micros, turn: &mut impl FnMut(Control, f32)) {
         match *news {

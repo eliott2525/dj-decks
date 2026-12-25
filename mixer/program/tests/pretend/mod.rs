@@ -1,9 +1,11 @@
-//! A pretended board of the mixer's knobs. It is made by hand and is no more than a list of numbers: it has no contacts and no
-//! trembling. The real rules of the board, `board/mixer-watch`, can take its place behind the same few calls.
+//! A pretended board of the mixer's knobs. Made by hand, it is no more than a list of numbers: it has no contacts and no
+//! trembling. Behind [`Board::real`] are the real rules of the board, `board/mixer-watch`, with voltages that tremble.
 #![allow(dead_code, reason = "each test uses a part of it")]
 
-use board_message::mixer::{Choice, KEPT, KNOBS, Key, Knob, Message};
+use board_message::mixer::{Choice, KEPT, KNOBS, Key, Knob, Message, Orders, PLACES};
 use board_message::{Change, Flags, SIZE};
+use board_mixer_watch::pins::{CHANNEL, EFFECT, Use, gp, way};
+use board_mixer_watch::{GROUND_WAY, LOOK, Looks, nominal};
 use mixer_live::Nanos;
 
 pub const MS: Nanos = 1_000_000;
@@ -18,6 +20,63 @@ pub struct Board {
     said: Option<Nanos>,
     /// It hangs: it is plugged in and says nothing.
     pub hangs: bool,
+    real: Option<Real>,
+}
+
+/// The rules that run on the chip, and what its converters and pins see.
+struct Real {
+    board: board_mixer_watch::Board,
+    /// The voltage at each way of each converter, in its own codes.
+    volts: [[u16; 8]; 3],
+    pins: u32,
+    turn: u8,
+    /// The next look and the next moment in which USB takes a message, on the board's clock.
+    look: u32,
+    usb: u32,
+    dice: Dice,
+}
+
+impl Real {
+    fn new(boot: u16) -> Real {
+        let mut volts = [[2048; 8]; 3];
+        volts.iter_mut().for_each(|ways| ways[GROUND_WAY] = 0);
+        volts[EFFECT.0][EFFECT.1] = nominal(0, 6);
+        volts[CHANNEL.0][CHANNEL.1] = nominal(0, 3);
+        let board = board_mixer_watch::Board::new(boot, Flags(Flags::SIMULATED));
+        Real { board, volts, pins: u32::MAX, turn: 0, look: 0, usb: 0, dice: Dice(boot.into()) }
+    }
+
+    fn says(&mut self, now: u32, hands: &Message, hangs: bool) -> Option<Message> {
+        for (knob, place) in Knob::ALL.into_iter().zip(hands.places) {
+            // A real knob stops a little before each end of its track: 30 codes. The board cuts off 61.
+            let (converter, way) = way(knob);
+            self.volts[converter][way] = match place {
+                0 => 30,
+                PLACES => 4_065,
+                place => 61 + (u32::from(place) * 3_973 / u32::from(PLACES)) as u16,
+            };
+        }
+        let answers = hands.flags.has(Flags::WHEEL);
+        while self.look <= now {
+            let codes = [0, 1].map(|i| {
+                [0, 1, 2].map(|converter: usize| {
+                    let volts: u16 = self.volts[converter][2 * usize::from(self.turn) + i];
+                    let noise = self.dice.from(0, 2) as u16;
+                    answers.then(|| (volts + noise).saturating_sub(1).min(4_095))
+                })
+            });
+            self.board.look(self.look, &Looks { pins: self.pins, turn: self.turn, codes });
+            self.turn = (self.turn + 1) % Looks::TURNS;
+            self.look += LOOK;
+        }
+        if hangs || now < self.usb {
+            return None;
+        }
+        let message = self.board.draft()?;
+        self.board.sent(&message);
+        self.usb = now + 1000;
+        Some(message)
+    }
 }
 
 impl Board {
@@ -40,14 +99,24 @@ impl Board {
             choice: Choice { effect: 1, channel: 1 },
             last: [None; KEPT],
         };
-        Board { start: now, message, made: Vec::new(), changed: true, said: None, hangs: false }
+        Board { start: now, message, made: Vec::new(), changed: true, said: None, hangs: false, real: None }
+    }
+
+    /// The same with the real rules.
+    pub fn real(now: Nanos, boot: u16) -> Board {
+        Board { real: Some(Real::new(boot)), ..Board::new(now, boot) }
+    }
+
+    /// The knobs of this board tremble, and its buttons need some milliseconds.
+    pub fn is_real(&self) -> bool {
+        self.real.is_some()
     }
 
     /// Starts again, as after its cable was out. The knobs stand where they stood.
     pub fn starts(&mut self, now: Nanos) {
         let places = self.message.places;
         let boot = self.message.boot.wrapping_add(1);
-        *self = Board::new(now, boot);
+        *self = if self.is_real() { Board::real(now, boot) } else { Board::new(now, boot) };
         self.message.places = places;
     }
 
@@ -60,6 +129,10 @@ impl Board {
         self.message.down = self.message.down & !(1 << key.number()) | u16::from(down) << key.number();
         self.made.push((key, down, self.time(now)));
         self.changed = true;
+        if let Some(real) = &mut self.real {
+            let pin = 1 << gp(Use::Key(key));
+            real.pins = if down { real.pins & !pin } else { real.pins | pin };
+        }
     }
 
     pub fn tap(&mut self, key: Key, now: Nanos) {
@@ -85,13 +158,22 @@ impl Board {
         self.message.flags.has(Flags::WHEEL)
     }
 
-    pub fn reply(&mut self, request: u16) {
-        self.changed |= self.message.reply != request;
-        self.message.reply = request;
+    /// The mixer says what the lights should do, and wants its number back.
+    pub fn ordered(&mut self, orders: &Orders, now: Nanos) {
+        self.changed |= self.message.reply != orders.request;
+        self.message.reply = orders.request;
+        let now = self.time(now);
+        if let Some(real) = &mut self.real {
+            real.board.orders(now, &orders.write()).expect("orders that the board can read");
+        }
     }
 
     /// As the real one: a message at each change, and at least every 10 ms.
     pub fn says(&mut self, now: Nanos) -> Option<[u8; SIZE]> {
+        let time = self.time(now);
+        if let Some(real) = &mut self.real {
+            return real.says(time, &self.message, self.hangs).map(|message| message.write());
+        }
         if self.hangs || !self.changed && self.said.is_some_and(|said| now < said + 10 * MS) {
             return None;
         }

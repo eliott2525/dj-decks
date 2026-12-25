@@ -59,6 +59,12 @@ impl Hand {
         self.now
     }
 
+    /// The control is there already, because somebody else had it. Where the knob stands isn't known yet.
+    pub(crate) fn starts(&mut self, at: f64) {
+        self.now = at.clamp(self.low, self.high);
+        (self.at, self.behind) = (Some(self.now), 0.0);
+    }
+
     /// The hand moved the knob. On a walk, the control moves by as much as the hand, and goes on walking.
     pub(crate) fn moved(&mut self, to: f64) {
         self.seen = Some(to);

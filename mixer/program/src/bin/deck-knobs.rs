@@ -181,7 +181,8 @@ mod program {
             let _ = writeln!(out, "{}", knob(view, marks, one));
         }
         out.push('\n');
-        for (key, count) in Key::ALL.into_iter().zip(view.presses) {
+        // TIME only turns.
+        for (key, count) in Key::ALL.into_iter().zip(view.presses).filter(|(key, _)| *key != Key::Time) {
             let down = view.reader.held() >> key.number() & 1 == 1;
             let _ = write!(
                 out,
@@ -341,6 +342,7 @@ mod program {
                     Done::Next => {}
                     Done::Knob(remarks) if remarks.is_empty() => println!("  {knob} is good.\n"),
                     Done::Knob(remarks) => println!("  {}\n", remarks.join("\n  ")),
+                    Done::Moves(why) => println!("  {why}\n"),
                     Done::Again(why) => println!("  {why}\n  Once more, or type skip.\n"),
                 },
                 "again" => measure.again(),

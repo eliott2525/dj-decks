@@ -143,6 +143,7 @@ dependencies = [
  "board-cable",
  "board-message",
  "board-mixer-watch",
+ "board-watch",
  "libc",
  "mixer-bench",
  "mixer-core",

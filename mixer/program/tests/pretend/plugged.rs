@@ -32,16 +32,21 @@ pub struct Plugged {
 }
 
 impl Plugged {
-    pub fn new(mut wire: impl Wire + 'static) -> Plugged {
+    /// With the real rules of the board.
+    pub fn new(wire: impl Wire + 'static) -> Plugged {
+        Plugged::with(wire, Board::real(0, std::process::id() as u16))
+    }
+
+    pub fn with(mut wire: impl Wire + 'static, board: Board) -> Plugged {
         let start = Instant::now();
-        let board = Arc::new(Mutex::new(Board::new(0, std::process::id() as u16)));
+        let board = Arc::new(Mutex::new(board));
         let (orders, stop) = (Arc::new(Mutex::new(None)), Arc::new(AtomicBool::new(false)));
         let (theirs, shown, stopped) = (Arc::clone(&board), Arc::clone(&orders), Arc::clone(&stop));
         let thread = std::thread::spawn(move || {
             while !stopped.load(Ordering::Relaxed) {
                 while let Some(bytes) = wire.heard() {
                     let orders = Orders::read(&bytes).expect("orders that the board can read");
-                    theirs.lock().unwrap().reply(orders.request);
+                    theirs.lock().unwrap().ordered(&orders, start.elapsed().as_nanos() as Nanos);
                     *shown.lock().unwrap() = Some(orders);
                 }
                 let message = theirs.lock().unwrap().says(start.elapsed().as_nanos() as Nanos);
