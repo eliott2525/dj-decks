@@ -935,9 +935,8 @@ impl Model {
         self.ended = None;
         self.wait = None;
         if self.plays() {
-            if let Some((start, length)) = self.looping
-                && n >= self.sounds
-            {
+            // The blend of a short loop can begin while the start still rises (rule 31).
+            if let Some((start, length)) = self.looping {
                 let ahead = self.gone(self.lap + 1) - self.gone(self.lap);
                 let left = start + self.gone(self.lap + 1) - (self.line(n) - self.base);
                 let end = n + (left / self.ratio / self.b - 1e-9).ceil() as u64;
