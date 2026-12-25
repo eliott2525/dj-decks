@@ -770,7 +770,9 @@ impl Judge {
     /// mixer has asked for.
     fn look_at_hands(&mut self, life: &Life, now: Nanos) {
         for ((control, told), hand) in Control::ALL.into_iter().zip(life.told).zip(&self.hands) {
-            let Some(hand) = hand.filter(|hand| (hand.value - told).abs() > 1e-6) else { continue };
+            let Some(hand) = hand.filter(|hand| (hand.value - told).abs() > 1e-6 * told.abs().max(1.0)) else {
+                continue;
+            };
             let what = || format!("{control:?} is at {told}, and the hand at {}", hand.value);
             if hand.since < life.woke && now.saturating_sub(life.woke) < HAND {
                 self.old_hands.add(now, what);
