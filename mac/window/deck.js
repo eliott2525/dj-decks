@@ -157,8 +157,10 @@ app.part('deck', () => {
     const [bpm, tone, time] = facts.children
     const slide = panel.querySelector('.slide'), [ratio, exact] = panel.firstElementChild.children
 
-    // The song that was asked for and isn't there yet, what went wrong, and until when to show that.
-    let coming = null, wrong = '', until = 0, id = null, source = ''
+    // What went wrong, until when to show that, the song on the deck, and the picture that is shown.
+    let wrong = '', until = 0, id = null, source = '', wanted = null
+    // The song that was asked for and isn't there yet.
+    const coming = () => app.loading[deck]
     // What the hand wants. The answers of the program count when they are newer.
     let looping = false, locked = false, quantized = true, pace = 0
     let hand = null, wish = null, grip = null, before = null
@@ -166,7 +168,11 @@ app.part('deck', () => {
     // song without a tempo.
     let fixing = false, told = '', home = null, first = null
 
-    const press = (what, value, event) => app.press(deck, what, value, event)
+    function press(what, value, event) {
+      // What the hand did with the slider before comes first.
+      flush()
+      return app.press(deck, what, value, event)
+    }
     // The other hand can be on the other deck already, so this doesn't choose a deck.
     function release(what, value, event) {
       const { active } = app
@@ -202,7 +208,7 @@ app.part('deck', () => {
     // Why this does nothing now, in words for the owner. Empty when it works.
     function against(what) {
       const on = app.decks[deck]
-      if (coming) return 'The song is still loading.'
+      if (coming()) return 'The song is still loading.'
       if (!on) return `Deck ${name} is empty. Drop a song here.`
       if (['play', 'cue', 'bend', 'tempo', 'lock', 'quantize'].includes(what)) return ''
       const song = app.songs.get(on.id)
@@ -495,13 +501,13 @@ app.part('deck', () => {
     const big = document.querySelector('#decks .big.' + 'ab'[deck])
     if (big) app.receive(big, receive)
 
-    const want = () => app.covers.want('deck' + deck, [coming?.id, app.decks[deck]?.id].filter(Boolean))
+    const want = () => app.covers.want('deck' + deck, [coming(), app.decks[deck]?.id].filter(Boolean))
 
     /* ---------- the picture ---------- */
 
     const words = () => {
       const on = app.decks[deck], song = on && app.songs.get(on.id)
-      if (coming) return 'Loading…'
+      if (coming()) return 'Loading…'
       if (wrong && app.now() < until) return wrong
       if (app.stale) return 'The decks don’t answer. This may be old. If it stays, quit Decks and open it again.'
       if (!on) return ''
@@ -513,15 +519,15 @@ app.part('deck', () => {
     }
 
     function draw() {
-      const on = app.decks[deck], song = app.songs.get(coming?.id ?? on?.id), grid = on?.grid
-      const said = words(), heading = (coming ? song?.title : on?.title) ?? 'Drop a song here', artist = on && !coming ? on.artist : ''
+      const on = app.decks[deck], soon = coming(), song = app.songs.get(soon ?? on?.id), grid = on?.grid
+      const said = words(), heading = (soon ? song?.title : on?.title) ?? 'Drop a song here', artist = on && !soon ? on.artist : ''
       text(title, heading)
       text(line, said || artist)
-      mark(who, 'title', on || coming ? [heading, artist, said].filter(Boolean).join('\n') : '')
-      for (const [style, is] of [['said', !!said], ['empty', !on && !coming], ['active', app.active === deck && app.view !== 'one']]) who.classList.toggle(style, is)
-      for (const box of [hands, usual, facts]) box.classList.toggle('waits', !!coming)
+      mark(who, 'title', on || soon ? [heading, artist, said].filter(Boolean).join('\n') : '')
+      for (const [style, is] of [['said', !!said], ['empty', !on && !soon], ['active', app.active === deck && app.view !== 'one']]) who.classList.toggle(style, is)
+      for (const box of [hands, usual, facts]) box.classList.toggle('waits', !!soon)
 
-      const image = app.covers.get(coming?.id ?? on?.id)?.data ?? ''
+      const image = app.covers.get(soon ?? on?.id)?.data ?? ''
       if (image !== source) {
         source = image
         picture.hidden = !image
@@ -557,7 +563,7 @@ app.part('deck', () => {
       text(tone.firstElementChild, on ? app.songs.get(on.id)?.key ?? '–' : '')
       text(tone.lastElementChild, locked && on ? 'locked' : 'key')
       mark(tone, 'title', locked ? 'Key lock is on: the key stays when the tempo changes (K)' : 'Key lock is off: the key moves with the tempo (K)')
-      for (const one of [bpm, tone]) mark(one, 'aria-disabled', !on || !!coming)
+      for (const one of [bpm, tone]) mark(one, 'aria-disabled', !on || !!soon)
       for (const one of [tone, key.lock]) mark(one, 'aria-pressed', locked)
       mark(key.quantize, 'aria-pressed', quantized)
 
@@ -581,20 +587,18 @@ app.part('deck', () => {
         else return false
         return true
       },
-      load(news) {
-        coming = news
-        wrong = ''
-        openPace(false)
+      loading() {
         want()
+        if (coming()) {
+          wanted = coming()
+          wrong = ''
+          openPace(false)
+        } else if (app.refused[deck]) {
+          // The deck still shows the song before, so say which one it was. A playing deck refuses all of them.
+          const song = app.decks[deck]?.busy ? null : app.songs.get(wanted)
+          complain((song ? short(song.title) + ': ' : '') + app.refused[deck])
+        }
         draw()
-      },
-      loaded(news) {
-        if (coming !== news) return
-        // The next answer that left after this moment has the new song.
-        if (!news.error) return void (news.done = app.now())
-        coming = null
-        want()
-        complain(`${short(app.songs.get(news.id)?.title ?? 'This song')}: ${news.error}`)
       },
       // Another song: nothing of the old one stays, and also the hand that held a control lets it go.
       change() {
@@ -609,7 +613,6 @@ app.part('deck', () => {
       },
       state(asked) {
         const on = app.decks[deck]
-        if (coming?.done && asked >= coming.done) coming = null
         if (on) take(on, asked)
         draw()
       },
@@ -632,9 +635,8 @@ app.part('deck', () => {
   /* ---------- what changes ---------- */
 
   const drawAll = () => { for (const side of sides) side.draw() }
-  let stale = false
-  app.on('load', news => sides[news.deck].load(news))
-  app.on('loaded', news => sides[news.deck].loaded(news))
+  app.on('loading', deck => sides[deck].loading())
+  app.on('stale', drawAll)
   app.on('decks', () => { for (const side of sides) side.change() })
   app.on('state', asked => { for (const side of sides) side.state(asked) })
   for (const what of ['song', 'cover']) app.on(what, drawAll)
@@ -651,12 +653,7 @@ app.part('deck', () => {
     drawAll()
     for (const side of sides) side.placePace()
   })
-  app.on('frame', at => {
-    for (const side of sides) side.paint(at)
-    if (stale === !!app.stale) return
-    stale = !!app.stale
-    drawAll()
-  })
+  app.on('frame', at => { for (const side of sides) side.paint(at) })
   app.on('closing', () => letAllGo(new Event('closing')))
 
   addEventListener('resize', () => { for (const side of sides) side.placePace() })
