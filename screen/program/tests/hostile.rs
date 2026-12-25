@@ -8,6 +8,8 @@
 #[path = "rules/robot.rs"]
 mod robot;
 
+#[path = "hostile/clock.rs"]
+mod clock;
 #[path = "hostile/evening.rs"]
 mod evening;
 #[path = "hostile/files.rs"]
@@ -18,6 +20,8 @@ mod hands;
 mod manual;
 #[path = "hostile/memory.rs"]
 mod memory;
+#[path = "hostile/prepared.rs"]
+mod prepared;
 #[path = "hostile/sounds.rs"]
 mod sounds;
 #[path = "hostile/stick.rs"]

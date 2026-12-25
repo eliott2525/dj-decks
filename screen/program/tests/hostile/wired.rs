@@ -53,7 +53,16 @@ impl Wired {
     }
 
     pub fn state(&mut self) -> Seen {
-        let seen = self.say("state");
+        let mut seen = self.say("state");
+        // On a busy computer, the first picture can take longer than the robot waits for it.
+        for _ in 0..40 {
+            if !seen.yes("/frozen") {
+                break;
+            }
+            self.wait(50);
+            seen = self.say("state");
+        }
+        assert!(!seen.yes("/frozen"), "the drawing stands still for 2 seconds\n{}", self.story());
         assert_eq!(seen.count("/panics"), 0, "a part crashed\n{}", self.story());
         seen
     }

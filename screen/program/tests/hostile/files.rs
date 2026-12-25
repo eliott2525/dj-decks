@@ -109,6 +109,20 @@ fn files_that_lie() {
     }
 }
 
+/// D9, D12: a head that promises 13 hours before 5 seconds of sound. The file is small, so there is room for it. A program
+/// that records a stream writes such heads.
+#[test]
+#[ignore = "shows a fault: the head is believed and not the size of the file, so a short song is refused for its length"]
+fn a_head_that_says_far_too_much() {
+    let dir = folder("too_much");
+    put(&dir, "song.wav", &[head(44_100, u32::MAX - 1), kicks(44_100, 5.0)].concat());
+    let mut robot = Robot::start(&["--folder", &text(&dir)]);
+    robot.wait(300);
+    robot.lists();
+    let (seen, landed) = outcome(&mut robot);
+    assert!(landed, "{:?}", seen.texts());
+}
+
 /// F2, N9, N10: names that Linux allows and nobody expects.
 #[cfg(unix)]
 #[test]
