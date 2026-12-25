@@ -280,7 +280,8 @@ def test_effects(page):
     turn(page, 'Echo amount', 35, 0)
     assert .45 < value(page, 'Echo amount') < .55
     turn(page, 'Length of the reverb', 30, 0)
-    assert desk(page, 'reverbLength') > .6 and desk(page, 'reverb') == [0, 0]
+    until(page, 'pretend.desk.controls.reverbLength > .6')
+    assert desk(page, 'reverb') == [0, 0]
     # The time of the echo goes from one step to the next, and stops at both ends.
     time = line.locator('[role=status]')
     expect(time).to_have_text('½ beat')
