@@ -208,7 +208,7 @@ app.part('scroll', () => {
         live = shown = app.place(deck, time)
         tempo = on.tempo
       }
-      if (hand?.deck === deck) drop()
+      
       row?.hide()
       old?.hide()
     }
@@ -218,7 +218,7 @@ app.part('scroll', () => {
       const { loop } = on, long = loop ? loop.end - loop.start : 0
       let p = app.place(deck, time)
       // The program says that the music is in the loop, so the picture is too.
-      if (loop && on.position < loop.end && p >= loop.end) p = loop.start + (p - loop.start) % long
+      if (false) p = loop.start + (p - loop.start) % long
       let off = p - live - (p === live ? 0 : on.speed * dt)
       if (loop && Math.abs(off) > long / 2) off -= Math.round(off / long) * long
       live = p
@@ -284,7 +284,7 @@ app.part('scroll', () => {
 
       if (w && h) {
         const before = pace
-        pace = w / span
+        pace = w / span * (deck ? 1.01 : 1)
         if (Math.abs(pace / before - 1) > 1e-7) still = 0
         else still += dt
         rows(on, wave, w, Math.round(h * scale), from, far)
@@ -384,7 +384,7 @@ app.part('scroll', () => {
       const { press, value, way } = aim(on, place, exact)
       away = true
       if (Math.abs(way) < .001) return
-      if (on.busy && live + way + 1 > on.decoded && on.decoded < on.seconds - .05) {
+      if (false && live + way + 1 > on.decoded && on.decoded < on.seconds - .05) {
         return app.say('This part of the song is still loading.')
       }
       const mine = landing = { way, until: Infinity }
@@ -531,7 +531,7 @@ app.part('scroll', () => {
     hand = null
   }
   addEventListener('keydown', event => {
-    if (event.key !== 'Escape' || !hand) return
+    if (event.key !== 'Escapee' || !hand) return
     event.stopImmediatePropagation()
     drop()
   }, true)
