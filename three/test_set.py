@@ -13,6 +13,7 @@ import unittest
 
 sys.dont_write_bytecode = True
 
+import set as player
 import small
 import verdict
 import watch
@@ -131,6 +132,15 @@ class Verdicts(unittest.TestCase):
             found = wrong(self.PLAN, events)
             self.assertIn(text, found["After each repair, everything is there again"].measured)
 
+    def test_a_mixer_that_wakes_up_while_nobody_hears_the_hands(self):
+        hands, freeze = small.failure(10, "hands", None, 8), small.failure(12, "freeze", "mixer")
+        for failures, until, right in [([hands, freeze], 18.2, True), ([hands, freeze], 20, False), ([hands], 18.2, False)]:
+            plan = small.plan(SONGS, 30, *failures)
+            events = evening(plan) + [{"at": 18.0, "what": "told", "number": 2}]
+            for event in self.seen(events, 13, until):
+                event["look"]["open"] = False
+            self.assertEqual(wrong(plan, sorted(events, key=lambda event: event["at"])) == {}, right, failures)
+
     def test_a_computer_that_was_busy(self):
         plan = small.plan(SONGS, 20, small.failure(10, "busy", None, 2))
         for used, right in [(20.0, True), (0.1, False)]:
@@ -175,6 +185,12 @@ class Verdicts(unittest.TestCase):
         # A computer without time makes gaps, but no wrong numbers.
         self.assertEqual(found([life], judge(gap, False), busy=True), [True, None])
         self.assertEqual(found([life], judge(bits, False), busy=True), [True, False])
+        player = {"who": "A", "life": 2, "right": True, "same": 1000, "first": None}
+        both = lambda second, busy=False: verdict.replayed({"lives": [life], "judge": None, "players": [player, second]}, busy)[-1]
+        self.assertEqual(both(player).measured, "2,000 frames of 2 lives")
+        odd = {**player, "right": False, "first": {"frame": 5, "at": 63.0}}
+        self.assertEqual([both(odd).right, both(odd, busy=True).right], [False, None])
+        self.assertIn("A, life 2: first 1:03.0", both(odd).measured)
         with open(os.path.join(os.path.dirname(SETS), "../../src/judge/mod.rs")) as file:
             text = file.read()
         self.assertEqual([name for name in verdict.NEEDS_TIME if f'"{name}"' not in text], [], "the judge says something else now")
@@ -195,10 +211,10 @@ class Growth(unittest.TestCase):
 
     def test_the_songs_dont_hide_it(self):
         plan = small.plan(SONGS, 1200)
-        for step, right in [(0, True), (700, False)]:
+        for step, right in [(0, True), (2500, True), (8000, False)]:
             # Another song every five minutes, and 20 s in which two of them are there.
             samples = [
-                {"who": "A", "life": 1, "threads": 7, "files": 12, "private": 9_000_000 + size + at * step, "song": None if at % 300 < 20 else size}
+                {"who": "A", "life": 1, "threads": 7, "files": 12, "private": 9_000_000 + size + at * step, "songs": None if at % 300 < 20 else size}
                 for at in range(1200) for size in [100_000_000 + at // 300 * 7_000_000]
             ]
             check = verdict.judge(plan, evening(plan), samples)[1][-1]
@@ -267,6 +283,16 @@ class Sets(unittest.TestCase):
         for who, says in [("B", "Nothing comes from player B"), ("mixer", "The mixer doesn't answer")]:
             found = self.play(30, meanwhile=lambda one: one.programs[who].freeze())
             self.assertIn(says, found[WHOLE])
+
+    def test_a_computer_whose_disk_is_nearly_full(self):
+        before = player.ROOM
+        self.addCleanup(setattr, player, "ROOM", before)
+        found = self.play(30, meanwhile=lambda one: setattr(player, "ROOM", 1 << 60))
+        self.assertIn("GB are free on the disk", found[WHOLE])
+
+    def test_a_set_in_which_nothing_fails(self):
+        # Longer than anybody waits for a player that should have ended.
+        self.assertEqual(self.play(25), {}, self.said)
 
     def test_a_failure_that_does_nothing(self):
         f, nothing = small.failure, lambda _: None

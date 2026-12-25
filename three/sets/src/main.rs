@@ -39,7 +39,12 @@ fn show_plan(words: &[String]) -> Result<(), String> {
     let (plan, others) = plan::read(words)?;
     let text = match others.iter().map(String::as_str).collect::<Vec<_>>()[..] {
         [] => plan.text(),
-        ["json"] => plan.json()?.to_string() + "\n",
+        ["json"] => {
+            let mut value = plan.json()?;
+            // With them, whoever has only the plan can make it again.
+            value["words"] = words.iter().filter(|word| *word != "json").cloned().collect();
+            value.to_string() + "\n"
+        }
         _ => return Err(format!("'plan' doesn't know '{}'", others.join(" "))),
     };
     // Whoever reads only the beginning closes the pipe early.
