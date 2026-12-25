@@ -119,9 +119,10 @@ impl Hand {
         self.behind = 0.0;
     }
 
-    /// The board sees the knobs again, and this one stands where it stood. Whether a walk that was stopped goes on.
+    /// The board sees the knobs again, and this one stands where it stood. Whether a walk that was stopped goes on. Nothing does
+    /// after a script.
     pub(crate) fn seen_again(&mut self) -> bool {
-        !self.aside && self.seen.filter(|seen| self.at != Some(*seen)).is_some_and(|seen| self.found(seen))
+        self.seen.filter(|seen| self.at != Some(*seen)).is_some_and(|seen| self.found(seen))
     }
 
     /// Whether the control isn't where the hand is, and goes there.

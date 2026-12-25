@@ -63,6 +63,8 @@ struct World {
     /// The largest step of a control from one block to the next while it could be heard, as a part of what the fastest hand
     /// does in that time (rule 123). The knobs are read up to 5 ms after or before a block.
     step: f32,
+    /// What a script has turned since the last block. That is no hand, and it may jump.
+    scripts: Vec<Control>,
     last_block: Nanos,
     said: Vec<String>,
 }
@@ -119,6 +121,7 @@ impl World {
             opened_with: None,
             told: Vec::new(),
             step: 0.0,
+            scripts: Vec::new(),
             last_block: now,
             said: Vec::new(),
         }
@@ -223,10 +226,11 @@ impl World {
         if made.open && !made.first && self.heard {
             for ((control, new), old) in self.desk.mixer.told().zip(&self.told) {
                 let (low, _, high) = control.range();
-                let Some(ms) = fastest(control) else { continue };
+                let Some(ms) = fastest(control).filter(|_| !self.scripts.contains(&control)) else { continue };
                 self.step = self.step.max((new - old).abs() / (high - low) * ms / time);
             }
         }
+        self.scripts.clear();
         (self.heard, self.told) = (made.open, told);
         if made.first {
             self.opened_with = Some(self.at(SLIDER));
@@ -292,6 +296,11 @@ impl World {
             assert!(self.now - start < most * MS, "it isn't heard within {most} ms");
         }
         (self.now - start) / MS
+    }
+
+    fn script(&mut self, control: Control, value: f32) {
+        self.desk.mixer.shared().turn(control, value);
+        self.scripts.push(control);
     }
 
     fn at(&self, control: Control) -> f32 {
@@ -902,6 +911,8 @@ struct Seen {
     pulls: u64,
     /// Looks at a slider that was closed.
     closed: u64,
+    /// Controls that a script turned.
+    scripts: u64,
     fastest: f32,
 }
 
@@ -923,15 +934,17 @@ fn random_evenings() {
             all.freezes += seen.freezes;
             all.pulls += seen.pulls;
             all.closed += seen.closed;
+            all.scripts += seen.scripts;
             all.fastest = all.fastest.max(seen.fastest);
         }
     });
     println!(
-        "{evenings} evenings of 20 s, {} freezes, {} cables pulled. {} looks at a closed slider, all silent. The fastest \
-         control: {:.0}% of the fastest hand",
+        "{evenings} evenings of 20 s, {} freezes, {} cables pulled. {} looks at a closed slider, all silent. \
+         {} controls turned by a script. The fastest control: {:.0}% of the fastest hand",
         all.freezes,
         all.pulls,
         all.closed,
+        all.scripts,
         all.fastest * 100.0
     );
     assert!(all.closed > evenings * 1000);
@@ -991,6 +1004,16 @@ fn evening(seed: u64) -> Seen {
                 seen.freezes += 1;
                 let reached = world.plugged && world.board.has_converter();
                 asleep = long > 100 && reached && world.board.place(Knob::SliderA) == 0;
+            }
+            // A script turns any control but the slider that is watched, and no effect on: it would ring on behind that slider.
+            77..=84 => {
+                let control = Control::ALL[world.dice.from(0, Control::ALL.len() as u64 - 1) as usize];
+                let (low, _, high) = control.range();
+                if control != SLIDER && !matches!(control, Control::Echo(_) | Control::Reverb(_)) {
+                    let value = low + (high - low) * world.dice.from(0, 4) as f32 / 4.0;
+                    world.script(control, value);
+                    seen.scripts += 1;
+                }
             }
             _ => {}
         }
