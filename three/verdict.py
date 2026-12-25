@@ -606,10 +606,13 @@ def _sent(evening, players):
     text = "; ".join(odd) or f"{sum(one['same'] for one in players):,} frames of {len(players)} lives"
     # Somebody should wonder when these numbers are high.
     count = lambda name: sum(len(one[name]) if isinstance(one.get(name), list) else one.get(name) or 0 for one in players)
-    latest = lambda name: max((abs(late[2]) for one in players for late in one.get(name) or ()), default=0) * 1000 / 48_000
+    moved = [late for one in players for late in one.get("moved") or ()]
+    loads, presses = [late for late in moved if late[3] == "loads"], [late for late in moved if late[3] != "loads"]
+    latest = lambda some: f"by {max((abs(late[2]) for late in some), default=0) / 48:.1f} ms at most"
     for many, what in [
-        (count("holes"), "holes"), (count("moved"), f"presses that counted at another moment, by {latest('moved'):.1f} ms at most"),
-        (count("late_hands"), f"times a hand on the wheel was read late, by {latest('late_hands_at'):.1f} ms at most"),
+        (count("holes"), "holes"), (len(presses), f"presses that counted at another moment, {latest(presses)}"),
+        (len(loads), f"songs that came late from the stick while another one played, {latest(loads)}"),
+        (count("late_hands"), f"times a hand on the wheel was read late, {latest([late for one in players for late in one.get('late_hands_at') or ()])}"),
     ]:
         text += f", {many:,} {what}" if many else ""
     # Some can't be compared, or not to their end.
