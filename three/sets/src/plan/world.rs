@@ -33,6 +33,18 @@ pub struct Loop {
     pub slip: bool,
 }
 
+impl Loop {
+    /// A billionth of a second early, so that the last digits of a number don't decide about a whole round.
+    fn end(&self) -> f64 {
+        self.start + self.long - 1e-9
+    }
+
+    /// The same moment of the loop in its first round.
+    fn fold(&self, place: f64) -> f64 {
+        place - ((place - self.start + 1e-9) / self.long).floor() * self.long
+    }
+}
+
 /// A hand on the wheel or on its edge.
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct Hand {
@@ -202,11 +214,11 @@ impl Deck {
         } else if self.sounds() {
             let before = self.place;
             self.place += way;
-            if let Some(l) = self.looping {
-                let end = l.start + l.long;
-                if before < end && self.place >= end {
-                    self.place -= ((self.place - l.start) / l.long).floor() * l.long;
-                }
+            if let Some(l) = self.looping
+                && before < l.end()
+                && self.place >= l.end()
+            {
+                self.place = l.fold(self.place);
             }
             if self.place >= self.seconds && self.looping.is_none() {
                 self.place = self.seconds;
@@ -230,7 +242,7 @@ impl Deck {
             if let Some(ghost) = self.ghost.filter(|_| !self.looping.is_some_and(|l| l.slip)) {
                 self.place = ghost;
                 self.ghost = None;
-            } else if self.looping.is_some_and(|l| self.place >= l.start + l.long) {
+            } else if self.looping.is_some_and(|l| self.place >= l.end()) {
                 self.looping = None;
                 self.marked = None;
             }
@@ -254,9 +266,9 @@ impl Deck {
 
     fn back_into_the_loop(&mut self) {
         if let Some(l) = self.looping
-            && self.place >= l.start + l.long
+            && self.place >= l.end()
         {
-            self.place -= ((self.place - l.start) / l.long).floor() * l.long;
+            self.place = l.fold(self.place);
         }
     }
 
@@ -299,7 +311,7 @@ impl Deck {
                 if self.playing || at_end {
                     self.playing = false;
                     self.place = self.cue;
-                    if self.looping.is_some_and(|l| self.cue >= l.start + l.long) {
+                    if self.looping.is_some_and(|l| self.cue >= l.end()) {
                         self.looping = None;
                     }
                 } else if (self.place - self.cue).abs() < 1.0 / 88_200.0 {
