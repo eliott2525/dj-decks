@@ -10,6 +10,15 @@
 extern void decks_interrupt(void);
 extern void decks_request(const char *json, const char *selectedFolder);
 
+extern void edge_note(const char *words);
+static BOOL held;
+@interface PageView : MusicView
+@end
+@implementation PageView
+- (void)mouseDown:(NSEvent *)event { held = YES; edge_note("view:down"); [super mouseDown:event]; }
+- (void)mouseUp:(NSEvent *)event { held = NO; edge_note("view:up"); [super mouseUp:event]; }
+@end
+
 @interface Decks : NSObject <NSApplicationDelegate, NSWindowDelegate, WKScriptMessageHandler, WKNavigationDelegate>
 @property(strong) NSWindow *window;
 @property(strong) WKWebView *web;
@@ -56,6 +65,27 @@ static double least(double a, double b) { return a < b ? a : b; }
     } else {
         decks_request(json.UTF8String, NULL);
     }
+}
+
+// WebKit doesn't always hear that the hand has let go. Then the next press is no new one for the page, and does nothing.
+- (void)letGo {
+    if (NSEvent.pressedMouseButtons & 1) {
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 16 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{ [self letGo]; });
+        return;
+    }
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 30 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
+        if (NSEvent.pressedMouseButtons & 1) return;
+        edge_note(held ? "over:held" : "over");
+#if LET_GO == 1
+        if (!held) return;
+#endif
+#if LET_GO
+        edge_note("repair");
+        [self.web mouseUp:[NSEvent mouseEventWithType:NSEventTypeLeftMouseUp location:self.window.mouseLocationOutsideOfEventStream
+            modifierFlags:0 timestamp:NSProcessInfo.processInfo.systemUptime windowNumber:self.window.windowNumber context:nil
+            eventNumber:self.press.eventNumber clickCount:1 pressure:0]];
+#endif
+    });
 }
 
 // What the page asks of its window: a hand at its top edge moves or zooms it, or the page shows another screen.
@@ -214,6 +244,7 @@ static double least(double a, double b) { return a < b ? a : b; }
         // WebKit tells the page of a press, and the page asks to move the window with it.
         [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskLeftMouseDown handler:^NSEvent *(NSEvent *event) {
             self.press = event;
+            [self letGo];
             return event;
         }];
     } else {
@@ -221,7 +252,7 @@ static double least(double a, double b) { return a < b ? a : b; }
         [self.window setFrameAutosaveName:@"Library"];
         [self.window center];
     }
-    self.web = [[MusicView alloc] initWithFrame:frame configuration:config];
+    self.web = [[PageView alloc] initWithFrame:frame configuration:config];
     self.web.navigationDelegate = self;
     self.window.contentView = self.web;
     [self.window makeFirstResponder:self.web];
