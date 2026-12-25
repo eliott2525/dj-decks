@@ -581,10 +581,14 @@ def test_the_keys_work_on_the_active_deck(page):
         (0, 'loopDouble', None), (0, 'loopExit', None), (0, 'keyLock', True), (0, 'quantize', False), (0, 'keyLock', False),
         (0, 'quantize', True), (1, 'play', None), (1, 'play', None)], got
     # With one deck on the screen, never on the other one.
+    page.evaluate("() => addEventListener('keydown', event => { window.mine = event.defaultPrevented })")
     page.evaluate('() => { app.active = 1; app.show("one") }')
     for key in ['x', 'm', ' ', ' ']:
         page.keyboard.press(key)
     assert presses(page) == [(0, 'play', None), (0, 'play', None)]
+    # A key without a button on this screen does nothing, and the songs don't take it as a letter to search for.
+    page.keyboard.press('m')
+    assert presses(page) == [] and page.evaluate('() => mine')
 
 
 @hands
