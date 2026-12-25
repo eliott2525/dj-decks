@@ -446,6 +446,33 @@ impl Comparing {
         if until > from && to <= until { Some(Why::Hole) } else { around.stood(from, to) }
     }
 
+    /// Blocks were left out while nothing reached the mixer, so the pieces can't show where. But when a processor stood still
+    /// for at least one block in that time, they are missing there. Gives how many of them have a place now.
+    fn while_lost(&mut self, blocks: u64, number: u64, around: &Around) -> u64 {
+        let Some((from, _)) = self.sent.lost.last().copied().filter(|(from, count)| from + count == number) else {
+            return 0;
+        };
+        let mut stood: Vec<&Stood> = around.stood.iter().filter(|stood| !stood.busy).collect();
+        stood.sort_by(|a, b| a.from.total_cmp(&b.from));
+        let mut placed = 0;
+        for stood in stood {
+            // The first block that was due while it stood still.
+            let after = (stood.from - AROUND / 10.0 - self.when(from)) / BLOCK;
+            let done = self.gone(number) - self.gone(from);
+            let at = from as i64 + after.ceil() as i64 * PIECE as i64 - done as i64;
+            if after < 0.0 || at >= number as i64 {
+                continue;
+            }
+            let at = at.max(from as i64) as u64;
+            let count = (((stood.to - self.when(at)) / BLOCK).floor().max(0.0) as u64).min(blocks - placed);
+            if count > 0 {
+                self.sent.holes.push((at, count * PIECE as u64));
+                placed += count;
+            }
+        }
+        placed
+    }
+
     fn is_lost(&self, number: u64) -> bool {
         self.sent.lost.iter().any(|(from, count)| (*from..from + count).contains(&number))
     }
@@ -496,9 +523,13 @@ impl Comparing {
         // Blocks are left out as a whole. What is less than that is only late.
         let blocks = (missing(self) + SAME).floor();
         if blocks >= 1.0 {
-            self.sent.holes.push((piece.number, blocks as u64 * PIECE as u64));
+            let placed = self.while_lost(blocks as u64, piece.number, around);
+            let rest = blocks as u64 - placed;
+            if rest > 0 {
+                self.sent.holes.push((piece.number, rest * PIECE as u64));
+            }
             let (from, to) = (self.when(piece.number) - blocks * BLOCK, self.when(piece.number));
-            if around.stood(from, to).is_none() {
+            if rest > 0 && around.stood(from, to).is_none() {
                 self.sent.alone.push((to, blocks as u64 * PIECE as u64));
             }
         }
