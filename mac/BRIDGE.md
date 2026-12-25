@@ -178,10 +178,12 @@ sounds.
 - `"mixLoad", {deck,id}` takes the song with its saved corrections. It returns
   true, or false when a newer wish replaced it. A playing deck refuses. An edit
   that is saved while the file opens still comes with the track.
-  Play belongs to the new song from the load on: pressed while the file opens,
-  it starts that song as soon as it is there, within a second. A second Play
-  takes it back. Cue is refused until then. When the file changes while it is
-  read, the deck says damaged, and note says why.
+  Play belongs to the newest load from the moment it is asked for: pressed
+  while the file opens, it starts that song as soon as it is there, within a
+  second. A second Play in that second takes it back, and a later one counts
+  anew. A song that a newer load replaced before it was open never sounds. Cue
+  is refused until the file is open. When the file changes while it is read, the
+  deck says damaged, and note says why.
 - `"mixPress", {deck,press,value,age}`: play, cueDown, cueUp, bend, tempo,
   keyLock, quantize, loop, loopHalve, loopDouble, loopExit, jump, seek. age is
   how many milliseconds ago the hand moved. bend holds until a bend of 0.
@@ -201,10 +203,11 @@ sounds.
 - `"mixHear", {id,start}` plays a song of the list in the headphones, beside the
   mix, as loud as a deck with cue. start is in seconds, and without it the song
   begins on its first beat. It returns true, or false when a newer wish replaced
-  it. It is only for "separate" on an output with four channels or more, and
-  refuses with a reason everywhere else: it can never reach the room. Meanwhile
-  the headphones have the song in place of their mix, and meters.phones is still
-  the mix. mixState.hear is null or {id,position,speed}.
+  it or something ended it before it began. It is only for "separate" on an
+  output with four channels or more, and refuses with a reason everywhere else:
+  it can never reach the room. Meanwhile the headphones have the song in place
+  of their mix, and meters.phones is still the mix. mixState.hear is null or
+  {id,position,speed}.
 - `"mixHush"` ends it. So do the end of the song, another output, another choice
   of `"mixListen"`, a sleep of the Mac, `"mixRest"`, and a page that goes away.
 - `"mixOutputs"` lists the outputs, and `"mixOutput", {id}` opens one. "" is the
