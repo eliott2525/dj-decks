@@ -19,7 +19,7 @@ seconds since the set began. The first line gives that moment on the clock of th
 
 | `what` | When | What else is in it |
 |---|---|---|
-| `set` | The first line, at 0 | `zero`: this moment on the clock of the computer, in seconds. `seed`, `seconds`: from the plan. `rate`, `block`, `piece`, `late`, `drift`: how each mixer is started |
+| `set` | The first line, at 0 | `zero`: this moment on the clock of the computer, in seconds. `seed`, `seconds`: from the plan. `rate`, `block`, `piece`, `late`, `drift`: how each mixer is started. `mount`: whether the logs are on a small disk of their own |
 | `starts` | Just before a program is started | `who`: `A`, `B` or `mixer`. `life`: 1 for its first one, then 2. `folder` for the mixer: `mixer-1`. `planned` for a player: when the deck should begin to run. It really begins about 0.1 s after `at` |
 | `clock` | Soon after a mixer has started | `life`, and `start`: when the clock of this mixer was at 0, in seconds of the set. So a moment of its tapes is `start` + nanoseconds / 1e9. `within`: it is at most so many seconds wrong |
 | `ends` | When a program has ended | `who`, `life`. `how`: `crash` when somebody planned it, `end` at the end of the set, `alone` when nobody did. `code`: its exit code, or minus the signal |
@@ -420,7 +420,7 @@ class Set:
         self.drift = round((plan.get("drifts") or {}).get("card", [[0, 0]])[0][1])
         self.log = Log(os.path.join(self.folder, "events.jsonl"), zero or now() + BEFORE + 0.5)
         self.log("set", at=0, zero=self.log.zero, seed=plan["seed"], seconds=plan["seconds"], rate=RATE, block=BLOCK,
-                 piece=PIECE, late=LATE, drift=self.drift)
+                 piece=PIECE, late=LATE, drift=self.drift, mount=self.logs.mounted)
         self.hands = Hands(os.path.join(self.at, "hands"), plan["turns"], self.log, self._waited)
         self.moved, self.heard = (None, 0.0), {"A": 0.0, "B": 0.0}
         self.over = threading.Event()
@@ -548,7 +548,7 @@ class Replay:
 
 
 def reports(one):
-    """What each player said about itself at the end of a life: (player, life) and the report. None when the disk was full."""
+    """What each player said about itself at the end of a life: (player, life) and the report. None when there is none."""
     found = {}
     for event in one.log.events:
         if event["what"] != "ends" or event["how"] != "end" or event["who"] == "mixer":
@@ -589,7 +589,7 @@ def main():
     parser.add_argument("--no-replay", action="store_true", help="doesn't play again what the mixer has kept")
     parser.add_argument("--keep", help="keeps everything in a new folder. That is 5.4 GB for each hour")
     parser.add_argument("--json", help="writes the results as JSON")
-    parser.add_argument("--events", help="copies plan.json, events.jsonl and samples.jsonl into this new folder, also when something went wrong")
+    parser.add_argument("--events", help="copies plan.json, events.jsonl, samples.jsonl and reports.json into this new folder, also when something went wrong")
     options = parser.parse_args()
     if options.build:
         build()
@@ -624,7 +624,10 @@ def main():
             samples = list(map(json.loads, file))
         if options.mount and options.keep:
             shutil.copytree(one.logs.folder, os.path.join(folder, "kept"))
-        failures, checks = verdict.judge(plan, one.log.events, samples, reports(one))
+        said = reports(one)
+        with open(os.path.join(folder, "reports.json"), "w") as file:
+            json.dump([[who, life, report] for (who, life), report in said.items()], file)
+        failures, checks = verdict.judge(plan, one.log.events, samples, said)
         if replay:
             print("Now everything is played again.", flush=True)
             checks += replay.checks(verdict.Evening(plan, one.log.events))
@@ -638,7 +641,7 @@ def main():
     finally:
         if options.events:
             os.makedirs(options.events)
-            for name in ("plan.json", "events.jsonl", "samples.jsonl"):
+            for name in ("plan.json", "events.jsonl", "samples.jsonl", "reports.json"):
                 if os.path.exists(path := os.path.join(guard.folder, name)):
                     shutil.copy(path, options.events)
         guard.end()

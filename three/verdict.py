@@ -120,6 +120,8 @@ class Evening:
         of = lambda what: [event for event in events if event["what"] == what]
         self.plan, self.seen, self.turns, self.told = plan, of("seen"), of("turn"), of("told")
         self.wrong, self.ends = of("wrong"), of("ends")
+        # Whether the logs have a small disk of their own. Without it, a program writes to a full disk all its life.
+        self.mount = next((one.get("mount") for one in of("set")), None)
         # In a long set there can be a hundred thousand of them.
         self.stands = sorted((one["at"], one["late"]) for one in of("stands"))
         self.end = max((event["at"] for event in events), default=0.0)
@@ -273,6 +275,94 @@ class Evening:
         return None
 
 
+    def slowed(self, who, since, until):
+        """Why this player can have been late in this time: `planned`, `busy` or None. A cable that is out is no reason."""
+        for one in self.failures:
+            slows = one.kind == "busy" or (one.kind, one.who) == ("freeze", who)
+            if slows and one.begins is not None and one.begins - 0.01 <= until and self._until(one) + BACK >= since:
+                return "planned"
+        return "busy" if self.stood(since - AROUND, until + AROUND) > STOOD_PIECE else None
+
+    def was_full(self, who, life):
+        """Whether the disk was full when this life of a player came to its end and wrote its report."""
+        since, until = self.ran[who, life]
+        since = until - BACK if self.mount else since
+        return any(one.kind == "disk" and one.begins is not None and one.begins <= until and self._until(one) >= since for one in self.failures)
+
+
+# What a player can say in its report beside its late blocks, and what it means. For the first ones somebody has to be slow.
+SLOW = [("/late/presses", "presses came late"), ("/late/hands", "movements of a hand came late"), ("/late/stood_still_ms", "ms its sound stood still")]
+NEVER = [("/missing_frames", "missing frames"), ("/memory/allocations", "times memory was reserved in its sound"), ("/sound/broken", "numbers that aren't numbers"),
+         ("/card_errors/xruns", "times its card had no sound"), ("/card_errors/other", "other errors of its card")]
+
+
+def _said(report, place):
+    for name in place.strip("/").split("/"):
+        report = report[name]
+    return report
+
+
+def _endings(evening, reports):
+    """How each program ended, and what the players said about themselves then."""
+    odd, slow, told, lost, late = [], [], 0, [], []
+    for end in evening.ends:
+        who, life, code = end["who"], end["life"], end["code"]
+        life_of = f"{name(who)}, life {life}"
+        if end["how"] == "crash":
+            if code != -9:
+                odd.append(f"{life_of} was gone with {code} before anybody ended it")
+            continue
+        if who == "mixer":
+            if code != 0:
+                odd.append(f"{life_of} ended with {code}")
+            continue
+        report = (reports or {}).get((who, life))
+        if reports is not None and report is None or code == 2:
+            # It says so with a 2.
+            full = evening.was_full(who, life)
+            (lost if full and code == 2 else odd).append(life_of if full and code == 2 else f"{life_of} ended with {code} and has no report")
+            continue
+        if code not in (0, 1):
+            odd.append(f"{life_of} ended with {code}")
+            continue
+        reason = evening.slowed(who, *evening.ran[who, life])
+        if report is None:
+            if code == 1:
+                slow.append((end["at"], f"{life_of} ended with 1", reason))
+            continue
+        told += 1
+        since = evening.lives[who][life - 1][0]
+        # It counts from the first block, about 0.1 s later.
+        late += [(since + one["at"], f"player {who} had {one['blocks']} late blocks", evening.slowed(who, *[since + one["at"]] * 2)) for one in report["late"]["events"]]
+        slows = [f"{count:,} {what}" for place, what in SLOW if (count := _said(report, place))]
+        # It lists only so many of them with their moment.
+        if (count := report["late"]["blocks"] - sum(one["blocks"] for one in report["late"]["events"])) > 0:
+            slows.append(f"{count:,} more late blocks")
+        nevers = [f"{count:,} {what}" for place, what in NEVER if (count := _said(report, place))]
+        odd += [f"{life_of}: {what}" for what in nevers]
+        if slows:
+            slow.append((end["at"], f"{life_of}: {', '.join(slows)}", reason))
+        if code == 1 and not (slows or nevers or report["late"]["blocks"]):
+            odd.append(f"{life_of} ended with 1, and its report doesn't say why")
+        if code == 0 and nevers:
+            odd.append(f"{life_of} ended with 0 all the same")
+    planned = [text for _, text, reason in slow if reason == "planned"]
+    slow = [one for one in slow if one[2] != "planned"]
+    if reports is None:
+        text = f"{len(evening.ends)} endings. Nobody has kept what the players said"
+    else:
+        text = f"{len(evening.ends)} endings, {told} reports"
+    text += f". Because of a failure of the plan: {'; '.join(planned)}" if planned else ""
+    text += f". No report, because the disk was full: {'; '.join(lost)}" if lost else ""
+    checks = [Check("Each program ended as it should, and no player says that something was wrong", False if odd else _worst(slow),
+                    "; ".join([*odd, *([_some(slow)] if slow else [])]) or text)]
+    late, planned = [one for one in late if one[2] != "planned"], sum(one[2] == "planned" for one in late)
+    if reports is not None:
+        checks.append(Check("The players had every block ready in time", _worst(late) if told else None,
+                            _some(late) if late else f"{told} reports, and {planned} times late because of a failure of the plan"))
+    return checks
+
+
 def _surprises(evening):
     """What was missing without a plan: when, what, and whether the computer was too busy."""
     found, gone = [], {}
@@ -411,24 +501,7 @@ def judge(plan, events, samples=None, reports=None):
     found = _surprises(evening)
     check("Nothing was missing that nobody had planned", _worst(found), _some(found))
 
-    late, broken, told = [], [], 0
-    for (who, life), report in (reports or {}).items():
-        if report is None:
-            continue
-        told += 1
-        since = evening.lives[who][life - 1][0]
-        # It counts from the first block, about 0.1 s later.
-        late += [(since + one["at"], f"player {who} had {one['blocks']} late blocks", evening.reason(since + one["at"], who)) for one in report["late"]["events"]]
-        for what, count in [("missing frames", report["missing_frames"]), ("times memory was reserved in its sound", report["memory"]["allocations"]),
-                            ("numbers that aren't numbers", report["sound"]["broken"])]:
-            if count:
-                broken.append(f"player {who}, life {life}: {count} {what}")
-    late = [one for one in late if one[2] != "planned"]
-    check("The players had every block ready in time", _worst(late), _some(late) if late else f"{told} reports")
-    check("They missed no frame of their songs, and reserved no memory for a block", not broken, "; ".join(broken) or f"{told} reports")
-    unsaid = [f"{who}, life {life}" for (who, life), report in (reports or {}).items() if report is None]
-    if unsaid:
-        check("Reports that couldn't be written, because the disk was full", True, "; ".join(unsaid))
+    checks += _endings(evening, reports)
 
     excused, longest = evening.excused(), max((late for _, late in evening.stands), default=0)
     check(HAD_TIME, True if excused < 0.5 else None,

@@ -35,7 +35,7 @@ def evening(plan, mixer_says=True):
         for number, life in enumerate(lives, 1):
             events.append({"at": life["at"] - 0.1, "what": "starts", "who": who, "life": number})
             how = "end" if life["until"] == end else "crash"
-            events.append({"at": life["until"], "what": "ends", "who": who, "life": number, "how": how, "code": 0})
+            events.append({"at": life["until"], "what": "ends", "who": who, "life": number, "how": how, "code": 0 if how == "end" else -9})
     connections, losses = {"A": 1, "B": 1}, 0
     at = 0.2
     failures = plan["failures"]
@@ -65,6 +65,7 @@ def evening(plan, mixer_says=True):
                 "players": players, "says": says if mixer_says else []}
         events.append({"at": round(at, 3), "what": "seen", "life": 1, "look": look})
         at += 0.05
+    events.append({"at": end + 0.1, "what": "ends", "who": "mixer", "life": 1, "how": "end", "code": 0})
     events.append({"at": end + 0.1, "what": "end", "whole": True})
     return sorted(events, key=lambda event: event["at"])
 
@@ -215,18 +216,67 @@ class Verdicts(unittest.TestCase):
         events += [{"at": 55, "what": "wrong", "why": "Player A ended with 101."}, {"at": 55, "what": "end", "whole": False}]
         self.assertIn("101", self.assertWrong(WHOLE, events))
 
-    def test_what_a_player_says_about_itself(self):
-        report = {"late": {"events": []}, "missing_frames": 0, "memory": {"allocations": 0}, "sound": {"broken": 0}}
-        good = {("B", 1): report, ("A", 2): None}
-        self.assertEqual(wrong(self.PLAN, evening(self.PLAN), reports=good), {})
-        missed = {("B", 1): {**report, "missing_frames": 3}}
-        self.assertIn("3 missing", self.assertWrong("They missed no frame of their songs, and reserved no memory for a block", evening(self.PLAN), reports=missed))
-        late = {("B", 1): {**report, "late": {"events": [{"at": 45.0, "blocks": 2}]}}}
-        self.assertIn("0:44.9 player B had 2 late", self.assertWrong("The players had every block ready in time", evening(self.PLAN), reports=late))
-        # Just after its cable was put back, nothing of the kind is expected either, but the plan explains it.
-        late = {("B", 1): {**report, "late": {"events": [{"at": 21.0, "blocks": 2}]}}}
-        self.assertEqual(wrong(self.PLAN, evening(self.PLAN), reports=late), {})
+    # What a player says when all was well.
+    REPORT = {"late": {"events": [], "blocks": 0, "presses": 0, "hands": 0, "stood_still_ms": 0.0}, "missing_frames": 0,
+              "memory": {"allocations": 0}, "sound": {"broken": 0}, "card_errors": {"xruns": 0, "other": 0}}
+    ENDED = "Each program ended as it should, and no player says that something was wrong"
 
+    def ended(self, plan, *odd, stands=(), mount=None, **said):
+        """An evening in which these ended with another code, (who, life, code), and with a change in what B says at its last end.
+        The report of a player that ended with 2 is lost."""
+        events = [*evening(plan), *({"at": at, "what": "stands", "cpu": 0, "late": late} for at, late in stands)]
+        next(one for one in events if one["what"] == "set")["mount"] = mount
+        ends = {(one["who"], one["life"]): one for one in events if one["what"] == "ends"}
+        for who, life, code in odd:
+            ends[who, life]["code"] = code
+        reports = {key: self.REPORT for key, one in ends.items() if one["how"] == "end" and one["who"] != "mixer"}
+        reports |= {(who, life): None for who, life, code in odd if code in (2, 101)}
+        last = max(life for who, life in reports if who == "B")
+        reports["B", last] = reports["B", last] and {**self.REPORT, **said}
+        return wrong(plan, events, reports=reports)
+
+    def test_how_a_program_ended(self):
+        plan = small.plan(SONGS, 60)
+        self.assertEqual(self.ended(plan), {})
+        for who, life, code in [("A", 1, 101), ("mixer", 1, -11), ("mixer", 1, 1), ("B", 1, 2), ("A", 1, 1), ("B", 1, -6)]:
+            found = self.ended(plan, (who, life, code))
+            self.assertEqual([(what, one.right) for what, one in found.items()], [(self.ENDED, False)], (who, code))
+        # It was gone before anybody crashed it.
+        plan = small.plan(SONGS, 60, small.failure(20, "crash", "A"))
+        self.assertIn("before anybody ended it", self.ended(plan, ("A", 1, 1))[self.ENDED].measured)
+
+    def test_a_report_that_is_lost(self):
+        # The disk was full at the end, or only before that.
+        for at, lasts, mount, right in [(50, 20, True, True), (20, 5, True, False), (20, 5, False, True)]:
+            found = self.ended(small.plan(SONGS, 60, small.failure(at, "disk", None, lasts)), ("B", 1, 2), mount=mount)
+            self.assertEqual(self.ENDED not in found, right, (at, mount, found))
+        found = self.ended(small.plan(SONGS, 60, small.failure(50, "disk", None, 20)), ("B", 1, 101), mount=True)
+        self.assertIs(found[self.ENDED].right, False)
+
+    def test_what_a_player_says_about_itself(self):
+        plan = small.plan(SONGS, 60)
+        for change in ({"missing_frames": 3}, {"memory": {"allocations": 1}}, {"sound": {"broken": 1}}, {"card_errors": {"xruns": 0, "other": 1}}):
+            self.assertIs(self.ended(plan, ("B", 1, 1), **change)[self.ENDED].right, False, change)
+        late = lambda **change: {**self.REPORT["late"], **change}
+        # Presses that count too late have a reason only when somebody was slow in this life.
+        slow, code = late(presses=2, stood_still_ms=12.5), ("B", 1, 1)
+        self.assertIs(self.ended(plan, code, late=slow)[self.ENDED].right, False)
+        self.assertIsNone(self.ended(plan, code, late=slow, stands=[(30.0, 0.006)])[self.ENDED].right)
+        self.assertEqual(self.ended(small.plan(SONGS, 60, small.failure(20, "freeze", "B")), code, late=slow), {})
+        self.assertIs(self.ended(small.plan(SONGS, 60, small.failure(20, "freeze", "A")), code, late=slow)[self.ENDED].right, False)
+        # It counts more late blocks than it lists.
+        self.assertIn("7 more late blocks", self.ended(plan, code, late=late(blocks=7))[self.ENDED].measured)
+
+    def test_blocks_that_were_late(self):
+        what, plan = "The players had every block ready in time", small.plan(SONGS, 60, small.failure(10, "freeze", "B"), small.failure(20, "cable", "B"))
+        late = lambda at: {**self.REPORT["late"], "blocks": 2, "events": [{"at": at, "blocks": 2}]}
+        found = self.ended(plan, ("B", 1, 1), late=late(45.0))
+        self.assertIn("0:44.9 player B had 2 late", found[what].measured)
+        self.assertIs(found[what].right, False)
+        self.assertIsNone(self.ended(plan, ("B", 1, 1), late=late(45.0), stands=[(44.9, 0.01)])[what].right)
+        self.assertEqual(self.ended(plan, ("B", 1, 1), late=late(10.5)), {})
+        # A cable that is out makes nobody late.
+        self.assertIs(self.ended(plan, ("B", 1, 1), late=late(20.5))[what].right, False)
 
     def test_how_it_ends(self):
         self.assertEqual(verdict.code(verdict.judge(self.PLAN, evening(self.PLAN))[1]), 0)
