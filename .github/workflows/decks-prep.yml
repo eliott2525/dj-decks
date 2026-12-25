@@ -5,6 +5,7 @@ on:
     #   export-check/page/...    the new window with a pretend program, in two browsers. No Rust, so it is the fastest
     #   export-check/rust/...    the Rust tests
     #   export-check/window/...  everything on Linux
+    #   export-check/stick/...   the new window with the real program, a pretend USB stick and the player
     #   export-check/app/...     builds the Mac app
     #   export-check/mac/...     builds it and starts it on a real Mac
     # The app has the new window there, and the old one for app/old... and mac/old...
@@ -202,6 +203,53 @@ jobs:
           name: Test-export-pictures
           path: ${{ runner.temp }}/shots
           retention-days: 7
+  # The kernel plays a USB stick, with a real FAT32 and a real exFAT. It is pulled out in the middle of a copy.
+  stick:
+    name: From the new window to a stick
+    if: ${{ !startsWith(github.ref, 'refs/heads/export-check/') || startsWith(github.ref, 'refs/heads/export-check/window/') || startsWith(github.ref, 'refs/heads/export-check/stick/') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v5
+      - run: rustup toolchain install 1.100.1 --profile minimal && rustup default 1.100.1
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+        with:
+          workspaces: |
+            mac
+            engine
+            screen
+      - run: |
+          cargo build --locked
+          cargo build --locked -p deck-play --manifest-path ../engine/Cargo.toml
+          cargo build --locked -p deck-screen --manifest-path ../screen/Cargo.toml
+      - id: ready
+        run: |
+          python3 -m venv "$RUNNER_TEMP/window"
+          "$RUNNER_TEMP/window/bin/pip" install --quiet playwright==1.56.0
+          "$RUNNER_TEMP/window/bin/playwright" install --with-deps webkit
+          sudo apt-get install -qy exfatprogs dosfstools
+          mkdir "$RUNNER_TEMP/shots"
+      # Each one also runs when another one failed. Only root can make and mount a disk.
+      - run: &stick |
+          sudo --preserve-env HOME="$HOME" SHOTS="$RUNNER_TEMP/shots" DECK_PLAY="$(realpath ../engine/target/debug/deck-play)" \
+            DECK_SCREEN="$(realpath ../screen/target/debug/deck-screen)" "$RUNNER_TEMP/window/bin/python" -u tests/stick.py "$KIND"
+        name: A folder that plays a stick
+        env: { KIND: folder }
+      - run: *stick
+        name: FAT32
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        env: { KIND: FAT32 }
+      - run: *stick
+        name: exFAT
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        env: { KIND: exFAT }
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: Stick-pictures
+          path: ${{ runner.temp }}/shots
+          retention-days: 7
+          if-no-files-found: ignore
   package:
     name: Apple Silicon bundle on Linux
     if: ${{ !startsWith(github.ref, 'refs/heads/export-check/') || startsWith(github.ref, 'refs/heads/export-check/app/') || startsWith(github.ref, 'refs/heads/export-check/mac/') }}
