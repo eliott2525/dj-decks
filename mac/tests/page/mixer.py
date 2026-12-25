@@ -518,7 +518,7 @@ CROWDED = """() => {
   if (innerWidth >= 1180 && on.scrollWidth > on.clientWidth) wrong.push('Which effects are on is cut')
   return wrong
 }"""
-FULL = """() => { const { desk } = pretend; desk.late = 1234; desk.output.name = 'Sound card with a long name'; desk.output.alone = true
+FULL = """() => { const { desk } = pretend; desk.times.whilePlaying = 1234; desk.output.name = 'Sound card with a long name'; desk.output.alone = true
   desk.listen = 'phones'; desk.meters.roomHeld = desk.meters.phonesHeld = .5; Object.assign(desk.controls, { echo: [1, 1], reverb: [1, 1] }) }"""
 
 
@@ -659,7 +659,11 @@ def test_late_blocks_the_limiter_and_silence(page):
     late, limits, output = page.locator('#late'), page.locator('.limits'), page.locator('#output')
     expect(late).to_be_hidden()
     expect(limits.first).to_be_hidden()
-    page.evaluate('() => { pretend.desk.late = 3 }')
+    # The program counts those in silence too, but there is nothing to hear.
+    page.evaluate('() => { pretend.desk.late = 2 }')
+    page.wait_for_timeout(200)
+    expect(late).to_be_hidden()
+    page.evaluate('() => { pretend.desk.late = 5; pretend.desk.times.whilePlaying = 3 }')
     expect(late).to_have_text('3 late')
     late.click()
     expect(page.locator(POP)).to_contain_text('Late blocks3')

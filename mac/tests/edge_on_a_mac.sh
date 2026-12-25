@@ -55,6 +55,7 @@ setInterval(() => {
   const free = x => !document.elementFromPoint(x, 12)?.closest('button, input, select, label, canvas, a, [role], [tabindex], #say, #side')
   for (let x = innerWidth - 40; x > 40 && !at.empty; x -= 20) if ([-40, -20, 0, 20, 40].every(n => free(x + n))) at.empty = [x, 12]
   out.postMessage(JSON.stringify({ view: app.view, open: app.open, size: [innerWidth, innerHeight], presses, at, rate, volume: +volume.ariaValueNow, effects: document.body.classList.contains('more'),
+    side: Math.round(document.getElementById('side').getBoundingClientRect().width),
     playing: [0, 1].filter(n => app.moving(n)).length,
     lists: app.playlists.map(one => [one.name, one.ids.length]), carrying: document.body.classList.contains('carrying'),
     typing: document.activeElement.matches('input'), shell: pretend.shell }))
@@ -178,13 +179,14 @@ quit() {
     pkill -x Decks
     return 1
 }
-# The window goes along with the hand. It starts a few points late, because the page is asked first.
+# The window goes along with the hand. It starts some points late, because the page is asked first: on a slow Mac with
+# macOS 26 the first time it went 43 of the 60.
 moved() {
     local before after
     before=$(bounds) && hand drag "$2" "$3" $(($2 + 40)) $(($3 + 60)) && sleep 0.6 && after=$(bounds)
     echo "$1: from $before to $after"
     if [[ ${4:-} == still ]]; then [[ $before == "$after" ]]; return; fi
-    [[ $(python3 -c "a, b = '$before'.split(), '$after'.split(); print(30 <= int(b[0]) - int(a[0]) <= 40 and 45 <= int(b[1]) - int(a[1]) <= 60 and a[2:] == b[2:])") == True ]]
+    [[ $(python3 -c "a, b = '$before'.split(), '$after'.split(); print(30 <= int(b[0]) - int(a[0]) <= 40 and 35 <= int(b[1]) - int(a[1]) <= 60 and a[2:] == b[2:])") == True ]]
 }
 
 hand screen
@@ -230,6 +232,16 @@ wait
 check "a song in the hand of a Mac goes into a playlist" "dict(s['lists'])['Warm-up'] == 41"
 hand key 6 command
 check "Command-Z takes it out again, once" "dict(s['lists'])['Warm-up'] == 40 and dict(s['lists'])['Friday at the Cellar'] == 24"
+# In the WebKit of Playwright 1.56 a window keeps the rules of its first width, because the page also uses `vh`. Here a hand
+# pulls the corner over that border and back, and then the window gets its size at once.
+corner() { local x y w h; read -r x y w h <<< "$(bounds)" && hand drag $((w - 2)) $((h - 2)) "$1" "$2" && sleep 0.5; }
+at_once() { osascript -e "tell application \"System Events\" to tell process \"Decks\" to set size of window 1 to {$1, $2}" > /dev/null; sleep 0.5; }
+for how in corner at_once; do
+    "$how" 1200 780
+    check "a narrow window has the narrow sidebar ($how)" "s['size'][0] <= 1280 and s['side'] == 190"
+    "$how" 1420 860
+    check "a wide one has the wide sidebar again ($how)" "s['size'][0] > 1280 and s['side'] == 218"
+done
 before=$(bounds)
 # The message of Undo can lie there for some seconds.
 true_soon "'empty' in s['at']" || true_soon "'empty' in s['at']"

@@ -115,6 +115,24 @@ def listen(page):
     return errors
 
 
+def settle(page):
+    """The WebKit of Playwright 1.56 keeps the rules for the width that a page had first, as soon as a style sheet uses
+    `vh`. A style sheet that goes off and on makes it look again. Then the test waits until a picture is drawn. What a real
+    Mac does is in edge_on_a_mac.sh."""
+    size = page.set_viewport_size
+
+    def resize(viewport):
+        size(viewport)
+        page.evaluate("""new Promise(done => {
+          const [sheet] = document.styleSheets
+          sheet.disabled = true
+          document.body.offsetWidth
+          sheet.disabled = false
+          requestAnimationFrame(() => requestAnimationFrame(done))
+        })""")
+    page.set_viewport_size = resize
+
+
 def begin(kind):
     if Path(kind.executable_path).exists() or os.getenv('CI'):
         return kind.launch()
@@ -145,6 +163,7 @@ def run(tests, names=sys.argv[1:]):
                 songs, (width, height), before, begins = getattr(test, 'opens', STANDARD)
                 page = browser.new_page(viewport={'width': width, 'height': height})
                 page.set_default_timeout(5000)
+                settle(page)
                 errors, start = listen(page), time.monotonic()
                 watch = threading.Timer(30, hangs, (kind, test))
                 watch.start()
