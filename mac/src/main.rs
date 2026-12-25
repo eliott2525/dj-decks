@@ -189,6 +189,7 @@ impl App {
                         }
                         Err(why) => Err(why),
                     },
+                    Ok(_) if decks.replaced(&request) => Ok(Value::Bool(false)),
                     Ok(catalog) if matches!(request.op.as_str(), "mixLoad" | "mixHear") => {
                         let found = catalog.song(request.id());
                         decks.song(request, found);
