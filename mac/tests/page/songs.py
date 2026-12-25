@@ -570,9 +570,16 @@ def test_the_plus_shows_where_a_song_already_is(page):
     quiet(page)
     assert playlist(page, 'Late <b>hours</b>') == ['12']
     assert page.evaluate('document.activeElement.id') == 'list'
-    # Escape and a click beside it change nothing.
+    # Escape and a click beside it change nothing, and a key that stays down doesn't either.
     sent = len(asked(page))
-    page.keyboard.press('Shift+Enter')
+    page.keyboard.down('Shift')
+    page.keyboard.down('Enter')
+    expect(menu).to_be_visible()
+    for _ in range(3):
+        page.keyboard.down('Enter')
+    page.keyboard.up('Enter')
+    page.keyboard.up('Shift')
+    expect(menu).to_be_visible()
     page.keyboard.press('Escape')
     expect(menu).to_be_hidden()
     assert [op for op, _ in asked(page)[sent:] if op.startswith('playlist')] == []
@@ -707,12 +714,14 @@ def test_the_list_stays_under_the_hand_when_songs_arrive(page):
 
 @opens(songs=0)
 def test_a_library_without_songs(page):
+    # The invitation to add music takes the place of the list, and nobody gets to what lies under it.
+    expect(page.locator('#first')).to_be_visible()
     assert page.locator('.row').count() == 0
-    expect(page.locator('#listNone')).to_contain_text('No songs yet')
+    assert page.evaluate("document.querySelector('#music').inert")
     for key in ('ArrowDown', 'End', 'Enter', 'Shift+Space', 'Shift+Enter', 'Backspace', 'Meta+a'):
         page.keyboard.press(key)
-    page.get_by_role('button', name='Covers', exact=True).click()
-    page.keyboard.press('PageDown')
+    expect(page.locator('#first')).to_be_visible()
+    assert page.evaluate("pretend.asks.every(([op]) => !['mixLoad', 'choose'].includes(op) && !op.startsWith('playlistA'))")
 
 
 def test_the_place_in_each_playlist_is_kept(page):
