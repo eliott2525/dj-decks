@@ -2,7 +2,16 @@
 
 **A small board of its own reads the knobs, the sliders and the buttons of the mixer, and tells the mixer over one USB cable. It works as [the button board](SPEC.md) of the player does.**
 
-This is the contract between the board and the mixer for chapters 9 and 10 of the [roadmap](../ROADMAP.md). It is written ahead of them, as a proposal: no part is bought, and nothing here has touched a real knob. The bytes are in [`message/src/mixer/`](message/src/mixer/message.rs).
+This is the contract between the board and the mixer for chapters 9 and 10 of the [roadmap](../ROADMAP.md). It is written ahead of them, as a proposal: no part is bought, and nothing here has touched a real knob.
+
+| Folder | What is for this board |
+|---|---|
+| [`message/src/mixer/`](message/src/mixer/message.rs) | The bytes, and `Reader`, which turns them into news. For the board and for the mixer |
+| [`mixer-watch/`](mixer-watch/src/board.rs) | The whole board without its chip: the knobs, the buttons, the lights, the display and the pin table |
+| [`mixer-firmware/`](mixer-firmware/src/main.rs) | The program for the Raspberry Pi Pico 2: joins the chip to `mixer-watch/` |
+| [`emulator/run-mixer.ts`](emulator/run-mixer.ts) | The chip and everything around it, pretended |
+
+What the mixer does with the news is in [the hands](../mixer/SPEC.md#the-hands), and the program that opens the cable in [`mixer/program`](../mixer/program/README.md).
 
 ## What is on the panel
 
@@ -15,6 +24,7 @@ This is the contract between the board and the mixer for chapters 9 and 10 of th
 | Button | 6 | Cue A, Cue B, `ON/OFF`, `TAP`, `BEAT ◀`, `BEAT ▶` |
 | Turning switch | 2 | Which effect (6 places, 2 of them used), which channel (3) |
 | Light | 64 | One each in Cue A, Cue B and `ON/OFF`. Four columns of 15 for A, B, room left and room right. One for the limiter |
+| Display | 1 | 128 x 64 dots, for the effect, its time and the tempo |
 
 ## The cable
 
@@ -27,7 +37,7 @@ The low byte comes first. The first 16 bytes are those of the button board, exce
 | Byte | Size | What |
 |---|---|---|
 | 0 | 1 | `0x81`: the mixer's board, version 1. The button board says 1 here, so neither is taken for the other |
-| 1 | 1 | Bits 0, 2 and 3 as on the button board. Bit 1: the converter answers, so the places mean something |
+| 1 | 1 | Bits 0, 2 and 3 as on the button board: simulated, started again after a hang, and nothing heard from the mixer for half a second. Bit 1: all three converters answer, so the places mean something |
 | 2 | 2 | Start number |
 | 4 | 2 | Message number |
 | 6 | 2 | The last request number, or 0 |
@@ -61,7 +71,7 @@ One change: bits 0 to 3 are the number of the button, bit 4 is 1 for down, and t
 | 2 | 2 | Request number: the board sends it back at once |
 | 4 | 2 | Which lights of the buttons are on |
 | 6 | 2 | Which blink. This counts more |
-| 8 | 4 x 1 | How loud: A, B, room left, room right. Half decibels above -60 dB, and 0 is dark. 120 is 0 dB |
+| 8 | 4 x 1 | How loud: A and B before their sliders, room left, room right. Half decibels above -60 dB, and 0 is dark. 120 is 0 dB, one track at full volume |
 | 12 | 1 | How much the limiter of the room takes away, in half decibels |
 | 13 | 1 | Which effect and which channel, as in byte 45 |
 | 14 | 1 | The echo time in the list of beats, counted from 1. 0: beside the beats |
@@ -69,7 +79,7 @@ One change: bits 0 to 3 are the number of the button, bit 4 is 1 for down, and t
 | 16 | 2 | The tempo in tenths of a beat per minute |
 | 18 | 2 | The time of the effect in ms |
 
-The board only shows this. It never decides anything.
+The mixer sends this every 10 ms. The board only shows it, and never decides anything.
 
 ## Reading the messages
 
@@ -86,9 +96,9 @@ The board only shows this. It never decides anything.
 
 R10 and R11 are about the tempo slider, and this board has none. It has rules of its own:
 
-- **K1.** When the board is there, first or again, the mixer is told at once where all 16 knobs and sliders and both switches stand, from the newest message. What the mixer does with a knob that was moved in the meantime is not decided here.
+- **K1.** When the board is there, first or again, the mixer is told at once where all 16 knobs and sliders and both switches stand, from the newest message. What it does with a knob that was moved in the meantime is [its own rule](../mixer/SPEC.md#exact-rules-how-fast-a-control-moves).
 - **K2.** After that, a knob is told when it stands somewhere else than was told last, and never twice. The board leaves out what only trembles, so the smallest step counts. In one message, the buttons come first, then `TIME`, the switches and the knobs. A lost message loses no place: the next one holds it.
-- **K3.** When the converter doesn't answer, the places in the message mean nothing. It shows once, no place is told, and the buttons go on. When it answers, all 16 are told, also those that stand where they stood: the mixer may have stopped a control on its way there.
+- **K3.** When a converter doesn't answer, the places in the message mean nothing. It shows once, no place is told, and the buttons go on. When all answer again, all 16 are told, also those that stand where they stood: the mixer may have stopped a control on its way there.
 - **K4.** `TIME` is told as clicks since the last message, also over a gap. What was turned while the board was gone is not done.
 - **K5.** A switch that stands between two places is not known for a moment. Then nothing is told, and the old place holds. Each switch is on its own.
 
@@ -100,11 +110,11 @@ R10 and R11 are about the tempo slider, and this board has none. It has rules of
 
 The code is [`mixer-watch/`](mixer-watch/src/board.rs). It looks at everything every 0.1 ms, as the button board does. In each look every converter measures two of its eight ways, so each knob is measured every 0.4 ms.
 
-1. **Only a whole round counts.** Way 7 of each converter must say the middle and way 6 of the first two must say 0. If not, or if one doesn't answer, nothing of this round is used. After 5 bad rounds (2 ms) the board says that it can't read its knobs, and after 50 good ones (20 ms) that it can.
+1. **Only a whole round counts.** Way 7 of each converter must say the middle and way 6 of the first two must say 0. Both may be 100 codes off. When a converter says something else there, or nothing, all that it said in this round is left out. After 5 bad rounds in a row (2 ms) the board says that it can't read its knobs, and after 50 good ones (20 ms) that it can again.
 2. **The middle one of three measurements** goes on. So a single wrong one never counts.
 3. **An average that follows the movement.** At rest a measurement counts for one part in 64. When the last few lie more than 4 codes beside the average, they count more, and 8 codes further they count whole.
 4. **The ends are cut off:** 61 of 4,096 codes, 1.5%, at each end. A real knob stops up to 1% before the end of its track ([Bourns PTV09](https://www.bourns.com/docs/Product-Datasheets/PTV09.pdf) and [PTA](https://www.bourns.com/docs/Product-Datasheets/PTA.pdf), first page), and the converter can be 8 codes off. The rest is stretched to 0 to 4,095, and both ends are told exactly.
-5. **What is told changes** when the average lies 1.5 steps beside it, and once more 100 ms later, to the nearest step.
+5. **What is told changes** when the average lies 1.5 steps beside it. 100 ms after the last change it goes to the nearest step once more, so that it doesn't stand at the edge of its band.
 
 Compared in [the test](mixer-watch/tests/places.rs), all with the same dead band, with noise of 1 code. The data sheet of the converter gives 0.5:
 
@@ -119,11 +129,11 @@ Compared in [the test](mixer-watch/tests/places.rs), all with the same dead band
 
 A turning switch stands somewhere when its voltage held for 20 ms. Between two places it says the old one, and after one second 0. Buttons and `TIME` go through [the same code](watch/src/contact.rs) as on the button board.
 
-It speaks as the button board does: at each change of a button, a switch or `TIME`, every millisecond while a knob moves, and at least every 10 ms. After the start it only looks for 30 ms, so its first message already knows everything.
+It speaks at each change of a button, a switch or `TIME`, at each new request, every millisecond while a knob moves, and at least every 10 ms. After the start it only looks for 30 ms, so its first message already knows everything.
 
-**The lights.** One light of a column is on when it is at least as loud as the light says. A and B go from -30 to +12 dB and the room from -33 to +9 dB, 3 dB apart, as on the DJM-A9 ([manual](https://www.bhphotovideo.com/lit_files/963732.pdf), p. 24). Without orders for 500 ms the lights of the three buttons blink and all others are dark.
+**The lights.** One light of a column is on when it is at least as loud as the light says. A and B go from -30 to +12 dB and the room from -33 to +9 dB, 3 dB apart, as on the DJM-A9 ([manual](https://www.bhphotovideo.com/lit_files/963732.pdf), p. 24). Without orders for 500 ms the lights of the three buttons blink, twice a second, and all others are dark.
 
-**The display** (128 x 64 dots, SSD1309, I2C) shows the effect and the tempo, the beats of the echo with the chosen one between its neighbours, the channel and the time in ms. Its bytes go out one by one between everything else, so nothing waits for it, also when it isn't there. A new picture takes about 25 ms. One that stays for 10 minutes gets dark, because it would burn in.
+**The display** (128 x 64 dots, SSD1309, I2C) shows the effect and the tempo, the beats of the echo with the chosen one between its neighbours, the channel and the time in ms. When the mixer is silent, it says `NO MIXER`. Its bytes go out one by one between everything else, so nothing waits for it, also when it isn't there. Then it is asked again every second. A new picture takes about 25 ms. One that stays for 10 minutes gets dim, because it would burn in.
 
 ## Pins
 
@@ -132,16 +142,17 @@ PROVISIONAL, nothing is wired. The table is [`mixer-watch/src/pins.rs`](mixer-wa
 | What | Pins | How |
 |---|---|---|
 | Six buttons, `TIME` A and B | GP2 to GP7, GP14, GP15 | To ground, 4.7 kΩ to 3.3 V |
-| Three converters | GP16 to GP18 their answers, GP19 select, GP20 clock, GP21 question | One question goes to all three, at 1 MHz |
+| Three converters | GP16 to GP18 their answers, GP19 select, GP20 clock, GP21 question | One question goes to all three, at 1 MHz at most |
 | Eight light chips in a chain | GP10 clock, GP11 data, GP12 latch, GP13 off | 5 MHz. 10 kΩ from GP13 to 3.3 V keeps them dark until the program runs |
 | Display | GP0 data, GP1 clock, GP9 reset | 400 kHz, 2.2 kΩ to 3.3 V |
-| For measuring | GP22 changes with each press that counts, GP26 is high while the board looks | |
+| For measuring | GP22 changes with each press and each release that counts, GP26 is high while the board looks | |
+| Free | GP8, GP27, GP28 | |
 
 | Way of the converter | 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 |
 |---|---|---|---|---|---|---|---|---|
 | Converter 1 | Gain A | High A | Mid A | Low A | Filter A | Slider A | ground | middle |
 | Converter 2 | Gain B | High B | Mid B | Low B | Filter B | Slider B | ground | middle |
-| Converter 3 | Main | Blend | Headphones | `LEVEL/DEPTH` | effect | channel | free, for a crossfader | middle |
+| Converter 3 | Main | Blend | Headphones | `LEVEL/DEPTH` | effect | channel | ground, until there is a crossfader | middle |
 
 A turning switch is one wire: 1 kΩ from ground to its first place, 2 kΩ from each place to the next, 1 kΩ from the last one to 3.3 V, and 47 kΩ from the wire to ground. With resistors of 1% at their worst, two places of the effect lie at least 590 codes apart (calculated).
 
@@ -155,7 +166,7 @@ Lights 0 to 14 are column A from the bottom, 15 is Cue A. 16 to 30 are B and 31 
 | 3 x [MCP3208](https://ww1.microchip.com/downloads/en/DeviceDoc/21298e.pdf) | A converter with 8 ways, 11.3 to 11.7 real bits (p. 2 and 10), and legs that a hand can solder. The Pico's own has 9.2 ([p. 964](https://datasheets.raspberrypi.com/rp2350/rp2350-datasheet.pdf)) and no promise for its bends |
 | 100 nF from each wiper to ground, at the converter | Holds the voltage while the converter takes its sample, and while a worn contact lifts. Not 10 nF: then a slider would move its neighbour by 8 codes (calculated) |
 | 8 x [TLC5916](https://www.ti.com/lit/ds/symlink/tlc5916.pdf), each with 5.6 kΩ | The same current for each light, 3.3 mA, without a resistor for each one and without flicker |
-| Display with an [SSD1309](https://www.hpinfotech.ro/SSD1309.pdf), 128 x 64 dots | Two wires for the bus and one for the reset. A chip that an SSD1306 can replace without a change |
+| Display with an [SSD1309](https://www.hpinfotech.ro/SSD1309.pdf), 128 x 64 dots | Two wires for the bus and one for the reset. An SSD1306 can take its place without a change |
 | [MCP1700-3302E](https://ww1.microchip.com/downloads/en/DeviceDoc/MCP1700-Low-Quiescent-Current-LDO-20001826E.pdf) | A supply of their own for the knobs and converters. The lights have a ground wire of their own |
 
 Everything together takes at most 400 mA of the 500 that USB gives, 80 of them for the display (calculated).
@@ -166,7 +177,7 @@ Everything together takes at most 400 mA of the 500 that USB gives, 80 of them f
   - Nobody touches the panel for a pretended hour, with noise of 1 code at all voltages: 360,000 messages, all the same. It stays calm up to noise of 2 codes, and with 3 codes of hum.
   - A slider goes from end to end in 50 ms: each message is at most 0.96 ms behind the hand. In the mixer it is at most 2.91 ms, with the wait for the cable and for the next message. When it takes 500 ms, 1.71 and 3.67 ms, which are 14 and 30 steps of 4,095.
   - A contact that lifts for 1 ms, single wrong measurements, converters without answer, supply or reference, turning switches that touch nothing on their way.
-- **[`emulator/run-mixer.ts`](emulator/run-mixer.ts):** the real file for the chip runs in an emulated Pico 2, with pretended converters, light chips and a pretended display at its pins. It turns knobs, presses, turns `TIME`, pulls out the converters, reads the lights, loses seven changes, and lets the program hang. It fails when the converters are asked faster than their data sheet allows.
+- **[`emulator/run-mixer.ts`](emulator/run-mixer.ts):** the real file for the chip runs in an emulated Pico 2, with pretended converters, light chips and a pretended display at its pins. It turns knobs, presses, turns `TIME`, pulls out the converters, reads the lights, loses seven changes, takes the display away, and stops the looks, so that the chip has to start again. It fails when the converters are asked faster than their data sheet allows.
   - 14,493 looks: half of them take less than 53 µs, the longest 88.8 µs of the 100 that there are.
   - One clock of the converters takes at least 1.11 µs, so they are asked at 0.90 MHz. Their data sheet allows 1 MHz at 2.7 V and more at a higher supply.
   - The display shows a change after 25.8 ms, and that the mixer is silent after 24.3 ms more than the half second.
