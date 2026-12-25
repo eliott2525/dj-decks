@@ -314,16 +314,24 @@ fn a_song_that_comes_late_from_the_stick_is_no_fault() {
     let mut plan = plan(5, 20.0);
     let life = &mut plan.lives[0][0];
     let step = |at, what| Step { at: life.at + at, what };
-    life.steps = vec![step(0.5, Do::Play), step(8.0, Do::Load(1)), step(10.0, Do::Play)];
-    for (ms, right) in [(0.7, true), (11.3, true), (90.0, true), (300.0, false)] {
+    let tempo = step(8.5, Do::Tempo(-2.4));
+    life.steps = vec![step(0.5, Do::Play), step(8.0, Do::Load(1)), tempo, step(11.0, Do::Play)];
+    // On a computer without time, pieces are late and missing while it waits for the song.
+    let cases = [0.7, 11.3, 90.0, 300.0, 700.0, 1900.0, 2100.0].map(|ms| [(ms, 0.0), (ms, 10.0)]);
+    for (ms, often) in cases.into_iter().flatten() {
+        let right = ms < 2000.0;
         let mut other = plan.lives[0][0].clone();
         other.steps[1].at += ms / 1000.0;
-        let sent = compare(&plan, &player(&plan, &other, &mut Dice::new(5), 0.0));
-        println!("{ms} ms: {:?} {:?} {:?}", sent.right(), sent.moved, sent.first);
+        other.steps.sort_by(|a, b| a.at.total_cmp(&b.at));
+        let (pieces, _, stood) = busy(&plan, &other, &mut Dice::new(ms as u64), often);
+        let sent = compare_on(&plan, &pieces, &stood);
+        println!("{ms} ms, {} holes: {:?} {:?} {:?}", sent.holes.len(), sent.right(), sent.moved, sent.first);
         assert_eq!(sent.is_right(), right, "{ms}");
         if right {
             assert_eq!((sent.moved.len(), sent.moved[0].1.why), (1, Why::Loads));
-            assert!((sent.moved[0].1.frames as f64 / 48.0 - ms).abs() < 0.1);
+            // Right at a hole, it counts later than it came.
+            let more = sent.moved[0].1.frames as f64 / 48.0 - ms;
+            assert!(more.abs() < if often > 0.0 { 20.0 } else { 0.1 }, "{more}");
         }
     }
 }

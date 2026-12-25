@@ -14,7 +14,7 @@
 //! with the next block. Nothing shows that, so it is found by trying too.
 //!
 //! And a song that is loaded comes when it was read from the stick. If another one plays then, it plays on until that moment.
-//! That is found by trying too, up to 0.2 s, and told.
+//! That is found by trying too, up to 2 s, and told.
 //!
 //! What moves a press after a hole? **When blocks were left out, the player holds every press back until four blocks in a row
 //! agree about the new time, so a press right before or after a hole counts up to 15 ms after the end of the hole, and from
@@ -67,8 +67,8 @@ const AROUND: f64 = 0.003;
 const TURNS: f64 = 0.02;
 /// After a hole, a press can count so late: the player waits for four blocks, and then the next one gets it.
 const HELD: f64 = 6.0 * BLOCK;
-/// So many frames after its moment a song may come from the stick. That is 0.2 s.
-const LOADS: i64 = RATE as i64 / 5;
+/// So many frames after its moment a song may come from the stick. That is 2 s, for a disk that others keep busy.
+const LOADS: i64 = 2 * RATE as i64;
 /// So many frames, 2 ms, a thread can wake up late without anything that others see.
 const AWAKE: u64 = RATE as u64 / 500;
 /// The first sound of the calculated deck is looked for this many frames after the one of the player.
@@ -761,6 +761,46 @@ impl Comparing {
                 None => self.late.remove(&number),
             };
         }
+        // A song that is loaded comes when it was read, and until then the old one plays on. So the moment is where what came
+        // stops being the old song. Late pieces and holes in between change nothing of its sound.
+        let mut long = [before, &piece.sound].concat();
+        for (next, number) in next.iter().zip((1..).map(|n| now + n * PIECE as u64)) {
+            if next.number != number || long.len() as i64 > LOADS + NEAR as i64 {
+                break;
+            }
+            long.extend_from_slice(&next.sound);
+        }
+        for i in near.iter().copied().filter(|i| matches!(self.life.steps[*i].what, Do::Load(_))) {
+            let mut life = self.life.clone();
+            let step = life.steps.remove(i);
+            let Some((without, _)) = self.play(&life, from, now, from + long.len() as u64, around) else { continue };
+            let Some(planned) = differ(&with, &without) else { continue };
+            // It may also have ended before the song came.
+            let later = differ(&long, &without).unwrap_or(long.len() as i64) - planned;
+            // When there was a hole in between, only the second look finds the exact frame.
+            let known = self.sent.moved.iter().position(|(moved, late)| {
+                moved.what == step.what
+                    && (moved.at + late.frames as f64 / f64::from(RATE) - step.at).abs() < 0.5 / f64::from(RATE)
+            });
+            let before = known.map_or(0, |known| self.sent.moved[known].1.frames);
+            for later in [0, 1, -1, 2, -2].map(|more| later + more) {
+                if !(1..=LOADS).contains(&(before + later)) || !self.may_guess() {
+                    continue;
+                }
+                let mut life = self.life.clone();
+                life.steps[i].at += later as f64 / f64::from(RATE);
+                // Other presses may come before it now.
+                life.steps.sort_by(|a, b| a.at.total_cmp(&b.at));
+                if explains(self, &life) {
+                    self.life = life;
+                    match known {
+                        Some(known) => self.sent.moved[known].1.frames += later,
+                        None => self.sent.moved.push((step, Late { at: step.at, frames: later, why: Why::Loads })),
+                    }
+                    return after(self);
+                }
+            }
+        }
         for i in near.into_iter().take(3) {
             if !self.may_guess() {
                 return None;
@@ -802,12 +842,11 @@ impl Comparing {
             // until four blocks agree about the new time. Or its hand was brought so late that the block was already made: then
             // it counts at the beginning of the next one.
             let counted = counts(&step).saturating_add_signed(later);
-            let loads = matches!(step.what, Do::Load(_)) && (1..=LOADS).contains(&later);
             // A press that comes late counts from the beginning of the next block on.
             let (from, to) = (pressed.min(counted_at), pressed.max(counted_at) - BLOCK);
             let why = self.why(from, to.max(from), around);
-            let Some(why) = why.or(loads.then_some(Why::Loads)) else { continue };
-            if why != Why::Hole && !loads && (later < 0 || (counted + 2) % PIECE as u64 > 4) {
+            let Some(why) = why else { continue };
+            if why != Why::Hole && (later < 0 || (counted + 2) % PIECE as u64 > 4) {
                 continue;
             }
             for more in [0, 1, -1, 2, -2] {
