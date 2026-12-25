@@ -351,6 +351,18 @@ def test_the_keyboard_does_all_of_it(page):
     expect(page.locator('#folders')).to_be_focused()
 
 
+def test_the_open_panel_leaves_the_decks_free(page):
+    missing(page, *range(100, 160))
+    dialog = folders(page)
+    for width, height in ((1440, 900), (1180, 760), (1728, 1080)):
+        page.set_viewport_size({'width': width, 'height': height})
+        for view in ('one', 'two', 'music'):
+            page.evaluate('view => app.show(view)', view)
+            panel, decks = dialog.bounding_box(), page.locator('#decks').bounding_box()
+            assert panel['y'] >= decks['y'] + decks['height'], (width, view, panel, decks)
+            assert panel['height'] > 200 and panel['y'] + panel['height'] <= height, (width, view, panel)
+
+
 def test_the_space_bar_stays_play_after_a_click(page):
     page.evaluate('app.load(0, "1")')
     until(page, 'app.decks[0]?.id === "1"')

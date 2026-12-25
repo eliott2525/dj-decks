@@ -14,7 +14,7 @@
 #drop p { padding: 12px 20px; background: #29292c; color: #fff; border-radius: 13px; font-size: 15px; font-weight: 600 }
 
 /* The folders, and the songs that need the owner. It lies over the songs, so the decks stay free. */
-#have { position: fixed; z-index: 8; left: 226px; bottom: 10px; width: 500px; max-height: calc(100vh - 66px); display: flex; flex-direction: column; background: var(--float); border: 1px solid var(--line); border-radius: 14px; box-shadow: 0 16px 40px #0003; outline: none }
+#have { grid-area: 3 / 2; align-self: end; z-index: 8; width: min(500px, 100% - 16px); min-height: 0; max-height: calc(100% - 20px); margin: 0 8px 10px; display: flex; flex-direction: column; background: var(--float); border: 1px solid var(--line); border-radius: 14px; box-shadow: 0 16px 40px #0003; outline: none }
 #have header { display: flex; align-items: center; gap: 4px; padding: 14px 12px 6px 18px } #have h2 { flex: 1; min-width: 0; font-size: 15px; letter-spacing: -.01em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
 #have .x { width: 28px; padding: 0; background: none; display: grid; place-items: center } #have .x:hover { background: var(--up) } #have .back { margin-left: -10px }
 #have .x svg { width: 18px; height: 18px; fill: none; stroke: var(--soft); stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round }
@@ -29,4 +29,3 @@
 #have select { height: 28px; font: inherit; color: inherit; background: var(--up); border: 0; border-radius: 9px; padding: 0 6px } #have select:focus-visible, #have summary:focus-visible { outline: 2px solid var(--head); outline-offset: 1px }
 #have details { padding: 5px 6px; color: var(--soft) } #have summary { color: var(--ink); cursor: pointer; border-radius: 6px } #have details .about { margin: 4px 0 0 16px }
 #have ul { margin: 4px 0 0; padding: 0 0 0 16px; list-style: none; max-height: 160px; overflow: auto; font-size: 12px } #have li { padding: 1px 0; overflow-wrap: anywhere }
-@media (max-width: 1280px) { #have { left: 198px } }
