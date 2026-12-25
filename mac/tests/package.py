@@ -1,6 +1,5 @@
 """Check the bundle, its model and the arm64 load commands on Linux."""
 from hashlib import sha256
-import os
 from pathlib import Path
 import plistlib
 import re
@@ -16,7 +15,7 @@ with zipfile.ZipFile(Path(__file__).parents[1] / 'target/Decks.zip') as archive:
     model = archive.read(root + 'Resources/beat_this.onnx')
     assert sha256(model).hexdigest() == '5f810debe53459b559127fb55bbad40035bb47cc567b20e501670f968c770f02'
     # The page that was asked for, with everything that it loads, and nothing that belongs to a test.
-    source = Path(__file__).parents[1] / os.getenv('DECKS_PAGE', 'ui')
+    source = Path(__file__).parents[1] / (Path(__file__).parents[1] / 'target/page').read_text().strip()
     page = archive.read(root + 'Resources/ui/index.html')
     assert page == (source / 'index.html').read_bytes()
     loads = re.findall(r'(?:src|href)="([\w.-]+\.(?:js|css))"', page.decode())

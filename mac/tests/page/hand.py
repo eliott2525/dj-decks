@@ -14,6 +14,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import traceback
 from playwright.sync_api import sync_playwright, expect
@@ -84,8 +85,12 @@ def drag(page, start, end, steps=8):
     def middle(what):
         if isinstance(what, tuple):
             return what
-        box = what.bounding_box()
-        return box['x'] + box['width'] / 2, box['y'] + box['height'] / 2
+        # A row can be made again at this moment, because its cover came.
+        for _ in range(100):
+            if box := what.bounding_box():
+                return box['x'] + box['width'] / 2, box['y'] + box['height'] / 2
+            page.wait_for_timeout(10)
+        raise AssertionError(f'{what} isn\'t on the page')
     page.mouse.move(*middle(start))
     page.mouse.down()
     page.mouse.move(*middle(end), steps=steps)
@@ -112,6 +117,12 @@ def begin(kind):
     return kind.launch(executable_path=chrome) if kind.name == 'chromium' and chrome.exists() else None
 
 
+def hangs(kind, test):
+    """A promise in the page that never ends would hold up everything, and nobody would know which one."""
+    print(f'FAILED  {kind:9}{test.__name__[5:]}\nIt still waits after 30 seconds. The tests after it did not run.', flush=True)
+    os._exit(1)
+
+
 def run(tests, names=sys.argv[1:]):
     chosen = [test for name, test in tests.items()
               if name.startswith('test_') and (not names or any(word in name for word in names))]
@@ -130,6 +141,8 @@ def run(tests, names=sys.argv[1:]):
                 page = browser.new_page(viewport={'width': width, 'height': height})
                 page.set_default_timeout(5000)
                 errors, start = listen(page), time.monotonic()
+                watch = threading.Timer(30, hangs, (kind, test))
+                watch.start()
                 try:
                     page.add_init_script(BEGIN % before)
                     page.goto((Path(folder) / 'index.html').as_uri() + f'?songs={songs}')
@@ -144,6 +157,7 @@ def run(tests, names=sys.argv[1:]):
                         print('The page said:', *errors[:5], sep='\n  ', flush=True)
                     if PICTURES:
                         page.screenshot(path=str(Path(PICTURES) / f'failed-{Path(sys.argv[0]).stem}-{test.__name__}-{kind}.png'))
+                watch.cancel()
                 page.close()
             browser.close()
     if failed:

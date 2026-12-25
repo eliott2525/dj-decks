@@ -26,4 +26,6 @@ if [[ $(uname -s) == Darwin ]]; then
 fi
 (cd "$work" && zip -qr Decks.zip Decks.app)
 mv "$work/Decks.zip" target/Decks.zip
+# For the tests, which must know which page they meet.
+echo "$page" > target/page
 echo "Built mac/target/Decks.zip with the page of mac/$page"
