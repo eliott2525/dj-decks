@@ -89,7 +89,7 @@ It sees numbers. It doesn't see sockets, knobs or switches. These are the ones o
 | White and red changed over | Left and right are changed over | Nothing |
 | A plug that is out, a player that is off, or a pause | Silence | Silence. All three are the same. An open cable can also hum. Above -60 dB the program takes that for sound, and says nothing |
 
-So these checks belong to a person, with a test tone, in the order of the study: the headphones first, then the room, then one player after the other.
+So these checks belong to a person. **There are no steps for them yet, so don't connect headphones or speakers with this page.** The study had an order for listening and withdrew it, because the headphones could become very loud. Checks in which the card measures itself come first.
 
 ## Not tried yet: real cards and connections
 
