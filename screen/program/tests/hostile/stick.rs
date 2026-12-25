@@ -164,6 +164,14 @@ fn it_hangs_for_five_seconds_and_goes_on() {
         // The hand asks for music meanwhile.
         stick.robot.all(&["wait 500", "tap play", "wait 4500"]);
         stick.hang(false);
+        // When the song was there before the stick hung, the deck may have played all it had, and stopped there (D10). The
+        // same with a made-up clock: `on_its_way::a_stick_that_hangs_while_the_first_seconds_play`.
+        stick.robot.wait(300);
+        let seen = stick.robot.state();
+        if seen.track().is_some() && !seen.plays() && seen.place() > 0.0 {
+            eprintln!("it stopped at {}", seen.place());
+            stick.robot.say("tap play");
+        }
         let seen = stick.until("the song is there and plays", 10.0, |seen| seen.track().is_some() && seen.plays());
         assert!(seen.at("/coming").is_null());
         stick.until("all of it was read", 20.0, |seen| seen.number("/deck/read") >= seen.number("/deck/length") - 0.01);

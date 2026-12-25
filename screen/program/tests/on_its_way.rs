@@ -299,7 +299,53 @@ fn a_pause_at_the_end_of_what_was_read_stays_a_pause() {
     }
 }
 
-/// A new sound card counts from the start again.
+/// D10: a stick hangs for 5 seconds after 4.5 seconds of the song were read, and Play is pressed meanwhile. The deck plays
+/// what it has. When the stick goes on before that ends, nothing is heard of it. Later, the deck has stopped there, and one
+/// Play goes on from that place. No Play is lost, and none counts twice.
+#[test]
+fn a_stick_that_hangs_while_the_first_seconds_play() {
+    for (hangs, stops) in [(3900, false), (4300, false), (4600, true), (6000, true)] {
+        let mut test = Test::new(256, &[], 0);
+        let (writer, track) = partly(9);
+        let mut writer = Some(writer);
+        let load = test.deck.load(track, None, OnDeck { rate: RATE, ..OnDeck::default() }, test.now);
+        test.wait(500);
+        let from = test.now;
+        test.down(Button::Play);
+        test.wait(500);
+        // The show says so when nothing came for a second.
+        test.deck.lost(load, true);
+        let mut states = vec![State::Playing];
+        while test.now < from + 12 * SECOND {
+            if test.now >= from + hangs * MS
+                && let Some(mut writer) = writer.take()
+            {
+                writer.push(&vec![[LOUD; 2]; 40 * RATE as usize]).expect("room");
+                writer.finish();
+                test.deck.lost(load, false);
+            }
+            test.wait(20);
+            let state = test.deck().state;
+            if states.last() != Some(&state) {
+                states.push(state);
+            }
+        }
+        if !stops {
+            assert_eq!(states, [State::Playing], "{hangs}");
+            assert!((test.place() / 2.0 - 12.0).abs() < 0.05, "{hangs}: {}", test.place());
+            continue;
+        }
+        assert_eq!(states, [State::Playing, State::Paused], "{hangs}");
+        assert!((4.4..=4.5).contains(&(test.place() / 2.0)), "{hangs}: {}", test.place());
+        let place = test.place();
+        test.down(Button::Play);
+        test.wait(1000);
+        assert_eq!(test.deck().state, State::Playing);
+        assert!((test.place() - place - 2.0).abs() < 0.05, "{hangs}: {place} {}", test.place());
+    }
+}
+
+/// A new sound card goes on with what was on its way, and counts from the start again.
 #[test]
 fn another_engine_begins_with_nothing_on_its_way() {
     let mut test = Test::new(256, &[], 0);
