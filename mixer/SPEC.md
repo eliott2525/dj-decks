@@ -304,13 +304,14 @@ Calculated hands, from the converter to the card: the knob trembles by 3 places 
 | The same with nothing for 10 ms in the middle | -87 dB (`LEVEL/DEPTH`) | 5.0 dB below |
 | Nothing for 100 ms, then all of it at once | -88 dB (Gain) | 3.3 dB below |
 | Blocks of 256 frames | -82 dB (`LEVEL/DEPTH`) | 1.8 dB below |
-| Blocks of 512 frames | **-79 dB** (`LEVEL/DEPTH`), -89 dB (the others) | **8.4 dB above** |
+| Blocks of 480, 512 and 1,024 frames, hands of 1, 50 and 300 ms | -80.4 dB (Mid with the Low off, 1 ms), -87 dB (`LEVEL/DEPTH`), -88 dB (Gain) | 3.3 dB below |
+| Fault on purpose: the same without the steps of a long block | **-75 dB** (Gain, 1 ms), **-79 dB** (`LEVEL/DEPTH`) | **8.4 dB above** |
 | The board comes back, and one knob stands at its other end | -91 dB (EQ), -97 dB (slider) | -114 dB, far below |
 | A press or a turned switch, also while the echo or the reverb is on | -92 dB (the effect switch, when only the effect is heard) | |
 | Fault on purpose: without rule 123, after a gap of 100 ms | -68 dB (`LEVEL/DEPTH`) | 11.6 dB above |
 
 - **The steps of the board aren't heard.** With perfect places and a card that asks eight times as often, Gain, the bass and the filter change by less than 2 dB with a hand of 50 ms. The followers of rule 5 smooth both.
-- **A card with blocks of more than 256 frames is too slow for the filter and for `LEVEL/DEPTH`,** because the mixer reads its controls once in each block. The repair would be in `live`: read them again within a long block.
+- **Long blocks.** The mixer reads its controls once in each block of the card, because a block is made in one go. In a block of more than 128 frames, Gain, the filter and the amount of an effect go to their new place in equal steps, one for each 128 frames. They arrive later by that: 8 ms with 512 frames, and 19 ms with 1,024, at 48,000 (calculated). All other controls are quiet enough without steps and go at once, so no slider closes later. Up to 128 frames, no bit changes. Behind the closed outputs of rule 114 everything goes at once.
 - **The whole way,** from the news to the numbers for the card, with noise on both channels: silent before the hands are known. A gap of a second changes no bit. The twin tests of the room find no bit of a channel that was closed by the hand, while the cable was out or while the converter was silent, from 44 ms after the news on. That holds for a chosen case and for 40 random ones of 3 seconds with moving knobs, cables that come out, buttons and switches. Other hands on the headphones side change no bit of the room.
 - **Seven faults on purpose** are all found: sliders that are open before anybody said so, no walk, a walk that also slows closing, a walk that goes on without the board, a panel that forgets its buttons with the cable, a press that counts twice, and the headphones volume on the room.
 

@@ -22,6 +22,16 @@ const PART: usize = 4096;
 /// that was closed must be closed before the first sound.
 const SHUT_MS: u32 = 40;
 
+/// The controls are read once in a block. In one that is longer than this, those of [`walks`] get to their new place in equal
+/// steps, one for each so many frames. Two reads would find the same place twice, because a block is made in one go.
+const STRIDE: usize = 128;
+
+/// The controls that can be heard when they make one large step for each 512 frames. All others go to their place at once, so
+/// a slider doesn't close later in a long block.
+fn walks(control: Control) -> bool {
+    matches!(control, Control::Gain(_) | Control::Filter(_) | Control::EchoAmount | Control::ReverbAmount)
+}
+
 const CONTROLS: usize = Control::ALL.len();
 
 /// Where the sound of a player comes from.
@@ -289,12 +299,7 @@ impl LiveMixer {
             self.back();
         }
         self.last = Some(now);
-        for ((control, told), new) in Control::ALL.into_iter().zip(&mut self.told).zip(&shared.controls) {
-            let new = new.load(Ordering::Relaxed);
-            if new != *told && self.mixer.turn(Move { control, value: f32::from_bits(new), at: 0 }).is_ok() {
-                *told = new;
-            }
-        }
+        self.turn(shared.controls.each_ref().map(|new| new.load(Ordering::Relaxed)), frames);
         let trims = shared.trims.each_ref().map(get);
         let mut done = 0;
         for out in out.chunks_mut(PART * outs) {
@@ -328,6 +333,29 @@ impl LiveMixer {
         set(&shared.unfed, self.unfed as f32 / self.rate.max(1) as f32);
         shared.outs.store(outs as u32, Ordering::Relaxed);
         shared.blocks.fetch_add(1, Ordering::Release);
+    }
+
+    /// Tells the mixer which controls stand somewhere else, for a block of so many frames.
+    fn turn(&mut self, news: [u32; CONTROLS], frames: usize) {
+        // Behind closed outputs, every control has to arrive as soon as it can (rule 114).
+        let steps = if self.shut > 0 { 1 } else { frames.min(PART).div_ceil(STRIDE) };
+        let begin = self.mixer.frame();
+        // The mixer takes its moves in the order of their moments.
+        for step in 1..=steps {
+            for ((control, told), new) in Control::ALL.into_iter().zip(&mut self.told).zip(news) {
+                if new == *told {
+                    continue;
+                }
+                let (old, to) = (f32::from_bits(*told), f32::from_bits(new));
+                // The first block knows no old place.
+                let last = !walks(control) || !(to - old).is_finite() || step == steps;
+                let value = if last { to } else { old + (to - old) * step as f32 / steps as f32 };
+                let at = begin + ((step - 1) * STRIDE) as u64;
+                if self.mixer.turn(Move { control, value, at }).is_ok() && last {
+                    *told = new;
+                }
+            }
+        }
     }
 
     /// The card was away and is back. What was on its way then is old, so it goes nowhere. The outputs stay closed until every

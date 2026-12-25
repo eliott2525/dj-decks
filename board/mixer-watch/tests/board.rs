@@ -139,9 +139,10 @@ fn a_turning_switch_goes_from_place_to_place_without_a_wrong_one() {
     }
     heard.dedup();
     assert_eq!(heard, [1, 2, 3, 4, 5, 6, 5, 3, 1, 6, 2]);
-    // Its wire breaks: a hand may stay between two places for a moment, but not for ever.
+    // A hand stays between two places for almost a second, and the effect doesn't end. Then its wire breaks for good. The
+    // second is written out here, because this must not follow a number in the program.
     bench.volts[pins::EFFECT.0][pins::EFFECT.1] = 0.0;
-    assert!(bench.run(NOWHERE - 10_000).iter().all(|(_, m)| m.choice.effect == 2));
+    assert!(bench.run(990_000).iter().all(|(_, m)| m.choice.effect == 2));
     assert_eq!(bench.run(20_000).last().unwrap().1.choice, Choice { effect: 0, channel: 1 });
 }
 
