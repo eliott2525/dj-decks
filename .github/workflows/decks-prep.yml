@@ -371,7 +371,7 @@ jobs:
     steps:
       - uses: actions/checkout@v5
       - name: Folders and songs from Finder, in the panel and dropped on the window
-        timeout-minutes: 5
+        timeout-minutes: 7
         run: tests/drop_on_a_mac.sh "$RUNNER_TEMP/pictures"
       - name: The edge of the window, its menu, and a song in the hand
         if: ${{ !cancelled() }}

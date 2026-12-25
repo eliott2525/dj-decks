@@ -109,8 +109,14 @@ open "$app"
 sleep 1
 rm -f "$got"
 hand click "Add music"
-sleep 2
-[[ $(hand words) == *"music to analyse"* ]] && result "the panel opens" yes || result "the panel opens" "NO. $(hand words)"
+# The first panel of a Mac that has just started: macOS 26 held the whole window for 55 seconds on a slow one with Intel.
+# The page had its click at once (run 51729099525).
+from=$SECONDS opens=NO
+while ((SECONDS - from < 120)); do
+    sleep 1
+    [[ $(hand words) == *"music to analyse"* ]] && opens="yes, after $((SECONDS - from)) seconds" && break
+done
+result "the panel opens" "$opens"
 script 'tell application "System Events" to keystroke "g" using {command down, shift down}'
 sleep 2
 script "tell application \"System Events\" to keystroke \"$music/Bought today\""
