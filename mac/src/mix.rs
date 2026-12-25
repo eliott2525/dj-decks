@@ -28,7 +28,7 @@ use deck_core::Track;
 use deck_decode::Decoding;
 use deck_live::Nanos;
 use decks_types::Grid;
-use desk::{Desk, LIST, Songs};
+use desk::{Desk, LIST, REPLACED, Songs};
 use serde_json::Value;
 use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
@@ -280,13 +280,11 @@ fn answer(desk: &mut Desk, ask: Ask, asks: &mpsc::Sender<Ask>, waiting: &AtomicI
             });
         }
         Ask::Song(request, found) => {
-            if let (Some(load), Ok(at)) = (&request.coming, deck(&request))
-                && !desk.newest(at, load)
-            {
-                return request.reply(Ok(Value::Bool(false)));
-            }
             let song = found.as_ref().ok().map(|(_, song)| song);
             let wish = deck(&request).and_then(|at| desk.wish(at, song));
+            if wish == Ok(REPLACED) {
+                return request.reply(Ok(Value::Bool(false)));
+            }
             let (wish, (source, song)) = match wish.and_then(|wish| Ok((wish, found?))) {
                 Ok(both) => both,
                 Err(why) => return request.reply(Err(why)),

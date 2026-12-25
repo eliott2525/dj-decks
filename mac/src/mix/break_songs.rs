@@ -365,7 +365,6 @@ fn b8_a_second_play_after_more_than_a_second_counts() {
 /// The wrong row is on a disk that has to wake up, and the right one isn't. The right song is on the deck and on the
 /// screen, while the other file still opens for seconds. Nobody waits for that one any more.
 #[test]
-#[ignore = "open: a wrong row that opens slowly blocks Play and Cue on the right song, until its own file is open"]
 fn b9_a_slow_wrong_row_does_not_hold_the_right_song() {
     let mut t = Trial::new(&[SPEAKERS]);
     let (wrong, right) = (level("wrong", 5.0, 9000), level("right", 5.0, 3000));
@@ -599,7 +598,6 @@ fn both_decks(shelf: &Shelf, steps: [&[Step]; 2], dice: &mut Dice) -> Result<(),
 /// Two loads in every order with hands at every point in between, and some of the many more with three. Files open at once
 /// or after more than a second. The other deck does something else at the same time.
 #[test]
-#[ignore = "open: b7, b8 and b9, in every order in which they can happen"]
 fn b10_loads_and_hands_in_every_order() {
     let hands: [&[Step]; 8] =
         [&[Play], &[Cue], &[Play, Play], &[Play, Cue], &[Cue, Play], &[Play, Slow], &[Slow, Play], &[Play, Slow, Play]];

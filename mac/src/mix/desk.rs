@@ -35,6 +35,9 @@ const NEAR: f64 = deck_core::BEATS_MIN;
 
 pub const NAMES: [&str; 2] = ["A", "B"];
 
+/// The number of a wish that a newer one has replaced. No other wish has it.
+pub const REPLACED: u64 = 0;
+
 /// The number of the player for a song of the list, after the two decks.
 pub const LIST: usize = 2;
 
@@ -89,8 +92,9 @@ struct Deck {
     wish: u64,
     /// Its song, while the file opens, with the beats as they were saved last.
     opening: Option<(String, Option<Grid>)>,
-    /// The newest load, from the hand until its answer. It has replaced all others.
-    coming: Weak<()>,
+    /// The loads that the library still looks up, in the order of the hand. It finds them in the same order. Each one ends
+    /// when somebody has answered it.
+    coming: Vec<Weak<()>>,
     /// When Play was pressed for the song that opens.
     eager: Option<Nanos>,
     /// The wish that brought the song, and whether its file has changed while it was read.
@@ -104,8 +108,9 @@ struct Deck {
 
 impl Deck {
     /// Whether another song is on its way to this deck.
-    fn next(&self) -> bool {
-        self.opening.is_some() || self.coming.strong_count() > 0
+    fn next(&mut self) -> bool {
+        self.coming.retain(|load| load.strong_count() > 0);
+        self.opening.is_some() || !self.coming.is_empty()
     }
 }
 
@@ -259,7 +264,7 @@ impl Desk {
                 loads: 0,
                 wish: 0,
                 opening: None,
-                coming: Weak::new(),
+                coming: Vec::new(),
                 eager: None,
                 from: 0,
                 changed: false,
@@ -546,25 +551,31 @@ impl Desk {
     /// ends when this has an answer. A song that isn't open yet has lost its place to this one, also when this one fails.
     pub fn coming(&mut self, at: usize, load: Weak<()>) {
         let deck = &mut self.decks[at];
-        deck.coming = load;
+        deck.coming.push(load);
         deck.wish += 1;
         deck.opening = None;
         // A Play before it was for the song before.
         deck.eager = None;
     }
 
-    /// Whether no other load of this deck was asked for after this one.
-    pub fn newest(&self, at: usize, load: &Arc<()>) -> bool {
-        self.decks[at].coming.ptr_eq(&Arc::downgrade(load))
-    }
-
-    /// The owner wants a track on a deck, if the library has it. The number belongs to this wish.
+    /// The library has looked for the track that the owner wants on a deck, and `song` is what it found. The number belongs
+    /// to this wish. It is [`REPLACED`] when another load was asked for after this one.
     pub fn wish(&mut self, at: usize, song: Option<&Song>) -> Result<u64, String> {
+        let deck = &mut self.decks[at];
+        deck.coming.retain(|load| load.strong_count() > 0);
+        let announced = !deck.coming.is_empty();
+        if announced {
+            deck.coming.remove(0);
+        }
+        let replaced = !deck.coming.is_empty();
         self.free(at)?;
+        if replaced {
+            return Ok(REPLACED);
+        }
         let deck = &mut self.decks[at];
         deck.opening = song.map(|song| (song.id.clone(), song.grid));
         // There is nothing to play, or this one was never announced, and the Play was for the one before.
-        if song.is_none() || deck.coming.strong_count() == 0 {
+        if song.is_none() || !announced {
             deck.eager = None;
         }
         deck.wish += 1;
