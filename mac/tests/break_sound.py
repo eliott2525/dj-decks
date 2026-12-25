@@ -12,6 +12,7 @@ import random
 import shutil
 import statistics
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -37,12 +38,49 @@ def song(path, seconds, loud, bpm=120):
             out.writeframes(data)
 
 
+# A disk that wakes up: while the file `asleep` holds a number, opening "slow.wav" takes so many milliseconds.
+ASLEEP = r"""
+#define _GNU_SOURCE
+#include <dlfcn.h>
+#include <fcntl.h>
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+static void wait_for(const char *path) {
+    size_t n = strlen(path);
+    if (n < 9 || strcmp(path + n - 9, "/slow.wav")) return;
+    FILE *file = fopen(getenv("DECKS_ASLEEP"), "r");
+    int ms = 0;
+    if (!file) return;
+    if (fscanf(file, "%d", &ms) != 1) ms = 0;
+    fclose(file);
+    usleep(ms * 1000);
+}
+#define OPEN(name) int name(const char *path, int flags, ...) { \
+    static int (*real)(const char *, int, ...); \
+    if (!real) real = dlsym(RTLD_NEXT, #name); \
+    va_list more; va_start(more, flags); mode_t mode = va_arg(more, mode_t); va_end(more); \
+    wait_for(path); return real(path, flags, mode); }
+OPEN(open)
+OPEN(open64)
+"""
+
+
 class Program:
     def __init__(self, root):
         self.replies, self.twice, self.number = {}, 0, 0
         self.news = threading.Condition()
+        env = dict(os.environ)
+        self.asleep = Path(root) / 'asleep'
+        if sys.platform == 'linux' and shutil.which('cc'):
+            (Path(root) / 'asleep.c').write_text(ASLEEP)
+            shim = Path(root) / 'asleep.so'
+            subprocess.run(['cc', '-shared', '-fPIC', '-o', shim, Path(root) / 'asleep.c'], check=True)
+            env |= {'LD_PRELOAD': str(shim), 'DECKS_ASLEEP': str(self.asleep)}
         self.child = subprocess.Popen([PROGRAM, '--test-fixture', root], text=True, stdin=subprocess.PIPE,
-                                      stdout=subprocess.PIPE)
+                                      stdout=subprocess.PIPE, env=env)
         self.reader = threading.Thread(target=self.read, daemon=True)
         self.reader.start()
 
@@ -141,6 +179,56 @@ def load_then_play(p, ids, loud):
           f'times the new song starts. Open: after a wrong row and the right one, {stolen} of 4 times the wrong one starts')
 
 
+def a_disk_that_sleeps(p, ids, loud):
+    """One song is on a disk that has to wake up. Deck B plays all the time and must not notice it."""
+    before = p.ask('mixState')
+    p.ask('mixListen', to='separate')
+    for control, value in [('cue', 1), ('phones', 1), ('fader', 0)]:
+        p.ask('mixTurn', control=control, deck=1, value=value)
+    p.ask('mixLoad', deck=1, id=ids['two'])
+    p.ask('mixPress', deck=1, press='play')
+    late, told = p.ask('mixState')['late'], {}
+
+    def case(name, wake, hands, expected):
+        """Hands are (seconds after the one before, request, song). Gives what the room hears when all is answered."""
+        p.ask('mixLoad', deck=0, id=ids['one'])
+        p.asleep.write_text(str(wake))
+        asked, waits = [], []
+        for pause, op, song in hands:
+            time.sleep(pause)
+            args = {'id': ids[song]} if song else {'press': 'play'}
+            asked.append(p.send(op, deck=0, **args))
+            # A knob in between. It must not wait for the disk.
+            start = time.monotonic()
+            p.ask('mixTurn', control='low', deck=1, value=0)
+            waits.append((time.monotonic() - start) * 1000)
+        time.sleep(.15)
+        soon = which(p.heard()[0], loud)
+        for number in asked:
+            p.reply(number)
+        levels = p.heard()
+        got = soon, which(levels[0], loud)
+        assert which(levels[2], loud) == 'two', f'{name}: deck B has {levels}'
+        assert max(waits) < 100, f'{name}: a knob waits {max(waits):.0f} ms'
+        told[name] = 'right' if got == expected else f'{got} is heard, not {expected}'
+        if p.deck(0)['state'] == 'playing':
+            p.ask('mixPress', deck=0, press='play')
+        p.asleep.unlink()
+        time.sleep(.1)
+
+    # What the room hears in the second after the last hand, and when the disk is awake.
+    case('Play, and the disk needs 0.6 s', 600, [(0, 'mixLoad', 'slow'), (.1, 'mixPress', None)], ('slow', 'slow'))
+    case('Play again after 1.3 s (b8)', 1700,
+         [(0, 'mixLoad', 'slow'), (.1, 'mixPress', None), (1.3, 'mixPress', None)], (None, 'slow'))
+    case('a sleeping wrong row, then the right one and Play (b9)', 1500,
+         [(0, 'mixLoad', 'slow'), (.2, 'mixLoad', 'five'), (.4, 'mixPress', None)], ('five', 'five'))
+    print(f'a disk that sleeps: {told}. {p.ask("mixState")["late"] - late} late blocks')
+    p.ask('mixPress', deck=1, press='play')
+    p.ask('mixListen', to=before['listen'])
+    for control in ['cue', 'fader']:
+        p.ask('mixTurn', control=control, deck=1, value=float(before['controls'][control][1]))
+
+
 def files_that_change(p, source, ids, loud):
     """Deleted, renamed, replaced and written over, before and while a deck opens them."""
     p.ask('mixLoad', deck=0, id=ids['one'])
@@ -189,6 +277,8 @@ def cables(p, ids, dice):
     p.ask('mixLoad', deck=1, id=ids['five'])
     p.ask('mixTurn', control='cue', deck=1, value=1)
     p.ask('mixTurn', control='phones', value=1)
+    # The room has heard deck A until now. From here on, only what comes next counts.
+    p.ask('mixTest')
     looks = heard = 0
     for step in range(70):
         what = dice.randrange(8)
@@ -386,6 +476,8 @@ def main():
         source.mkdir()
         for name, level in loud.items():
             song(source / f'{name}.wav', 600 if name == 'long' else 60, level)
+        loud['slow'] = .029
+        song(source / 'slow.wav', 60, loud['slow'])
         p = Program(root)
         try:
             p.ask('choose')
@@ -394,6 +486,8 @@ def main():
             p.ask('mixOpen')
             p.ask('mixOutput', id='interface')
             load_then_play(p, ids, loud)
+            if p.asleep.with_suffix('.so').exists():
+                a_disk_that_sleeps(p, ids, loud)
             files_that_change(p, source, ids, loud)
             cables(p, ids, dice)
             down_the_list(p, ids, loud, dice)
