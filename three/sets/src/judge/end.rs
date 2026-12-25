@@ -1,0 +1,352 @@
+//! What the judge says when the set is over. Only here everything that happened is held against the failures, so it doesn't
+//! matter when the judge heard of them.
+
+use super::{Channel, Check, Event, Failure, Found, Gap, Judge, Nanos, Recovery, Second, Sounds, State, Verdict};
+use super::{What, Who, check, index};
+use mixer_core::CEILING;
+use mixer_live::Card;
+
+/// So long after a failure is over it may still be the reason of something: a new connection, a reserve that fills.
+const AFTER: f64 = 1.0;
+/// Moments of a real run are written down a little early or late.
+const BEFORE: f64 = 0.05;
+/// The clock of a player is learned in about ten seconds (rule 102). Until then its delay may move a little.
+const LEARNS: usize = 15;
+/// How far the delay may be from its line, in frames: in one block, and on average over a minute of the set.
+const FAR: f32 = 240.0;
+const MEAN: f64 = 6.0;
+/// The longest time until everything is back, in seconds.
+const BACK: f64 = 1.0;
+
+/// What a failure can be the reason of.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Of {
+    /// A piece of this player that didn't come, or a sound of it that ended.
+    Loss(Channel),
+    /// Silence of one channel or of the room.
+    Silence(Option<Channel>),
+    /// This player is later than it was.
+    Behind(Channel),
+    /// The mixer isn't where the hands are.
+    Hands,
+}
+
+fn explains(what: What, of: Of) -> bool {
+    use What::{Busy, Cable, CardStalls, Crash, Disk, Freeze, Hands, Stick};
+    let everybody = matches!(what, Busy | Crash(Who::Mixer) | Freeze(Who::Mixer));
+    match of {
+        Of::Loss(c) => {
+            let own = matches!(what, Crash(Who::Player(x)) | Freeze(Who::Player(x)) | Cable(x) if x == c);
+            everybody || own || matches!(what, What::Card | CardStalls)
+        }
+        Of::Silence(c) => {
+            let own = |x: Channel| c.is_none_or(|c| c == x);
+            let player = matches!(what, Crash(Who::Player(x)) | Freeze(Who::Player(x)) | Cable(x) if own(x));
+            everybody || player || !matches!(what, Crash(_) | Freeze(_) | Cable(_) | Stick(_) | Disk)
+        }
+        Of::Behind(c) => what == Busy || matches!(what, Crash(Who::Player(x)) | Freeze(Who::Player(x)) if x == c),
+        Of::Hands => everybody || what == Hands,
+    }
+}
+
+fn seconds(now: Nanos) -> f64 {
+    now as f64 / 1e9
+}
+
+/// `1:02:03.456`, as a person reads a long set.
+pub(super) fn clock(now: Nanos) -> String {
+    let all = now / 1_000_000;
+    format!("{}:{:02}:{:02}.{:03}", all / 3_600_000, all / 60_000 % 60, all / 1000 % 60, all % 1000)
+}
+
+impl Found {
+    fn check(&self, what: &'static str, measured: String) -> Check {
+        if self.count == 0 {
+            return Check { what, right: true, measured };
+        }
+        let first: Vec<String> = self.first.iter().map(|(now, what)| format!("at {} {what}", clock(*now))).collect();
+        Check { what, right: false, measured: format!("{} times, {}", self.count, first.join("; ")) }
+    }
+}
+
+fn hours(frames: u64, rate: u32) -> String {
+    format!("{:.2} minutes", frames as f64 / f64::from(rate) / 60.0)
+}
+
+impl Judge {
+    fn is_explained(&self, from: Nanos, to: Nanos, of: Of) -> bool {
+        self.failures.iter().any(|failure| {
+            explains(failure.what, of)
+                && seconds(to) >= failure.at - BEFORE
+                && seconds(from) <= failure.at + failure.lasts + AFTER
+        })
+    }
+
+    /// The events without a reason, and how many had one.
+    fn events(&self, events: &[Event], of: impl Fn(Option<Channel>) -> Of) -> (Found, usize) {
+        let mut found = Found::default();
+        for event in events {
+            if !self.is_explained(event.now, event.now, of(event.channel)) {
+                found.add(event.now, || event.what.clone());
+            }
+        }
+        let with_reason = events.len() - found.count as usize;
+        (found, with_reason)
+    }
+
+    /// The set is over.
+    pub fn finish(mut self) -> Verdict {
+        self.mixer_ends(self.end);
+        // What is silent at the very end stays silent, because the set is over.
+        self.gaps_now = [None; 3];
+        let copies = std::mem::replace(&mut self.copies, super::Copies::start(self.rate, None)).finish();
+        let rate = self.rate;
+        let time = |frames| hours(frames, rate);
+        let mut checks = vec![
+            copies.bits.check(check::BITS, format!("the same in every bit, {}", time(copies.frames))),
+            copies.leaks.check(
+                check::LEAK,
+                format!(
+                    "not one bit, A closed for {}, B for {}, {} twins",
+                    time(copies.looked[0]),
+                    time(copies.looked[1]),
+                    copies.twins
+                ),
+            ),
+            copies.ears_in_room.check(
+                check::EARS,
+                format!("not one bit, {} with both sliders open and the rest above", time(copies.looked[2])),
+            ),
+            copies.room_in_ears.check(check::CUE, format!("not one bit, {}", time(copies.looked[3]))),
+            copies.not_zero.check(
+                check::ZERO,
+                format!("exactly 0, the room {}, the headphones {}", time(copies.zeros[0]), time(copies.zeros[1])),
+            ),
+            copies.loud.check(check::LOUD, format!("{} at most, and {CEILING} is allowed", copies.loudest)),
+            copies.limiter.check(
+                check::LIMITER,
+                format!("at work for {} in the room, {} in the headphones", time(copies.held[0]), time(copies.held[1])),
+            ),
+            self.alone.check(check::ALONE, "the same in every bit as without the other one".into()),
+        ];
+
+        let mut place =
+            self.place.check(check::PLACE, format!("compared {} times", self.compared[0] + self.compared[1]));
+        if place.right && self.compared == [0; 2] {
+            (place.right, place.measured) = (false, "never compared".into());
+        }
+        checks.push(place);
+        let pieces = self.numbers[0].pieces + self.numbers[1].pieces;
+        let loss = |c: Option<Channel>| Of::Loss(c.unwrap_or(Channel::A));
+        let (found, reason) = self.events(&self.jumps, loss);
+        checks.push(found.check(check::PIECES, format!("{pieces} pieces, {reason} jumps with a reason")));
+        let (found, reason) = self.events(&self.waits, |c| Of::Behind(c.unwrap_or(Channel::A)));
+        checks.push(found.check(check::WAITS, format!("{reason} times later than before, all with a reason")));
+        let (found, reason) = self.events(&self.stops, loss);
+        checks.push(found.check(check::STOPS, format!("{reason} ends, all with a reason")));
+
+        let mut found = Found::default();
+        let mut silent = 0;
+        for gap in &self.gaps {
+            if !self.is_explained(gap.from, gap.to, Of::Silence(gap.channel)) {
+                let who = gap.channel.map_or("the room".into(), |c| format!("{c:?}"));
+                found.add(gap.from, || format!("{who} for {:.1} ms", self.long(gap) * 1000.0));
+            } else if gap.channel.is_none() {
+                silent += gap.frames;
+            }
+        }
+        let silent = silent as f64 / f64::from(rate);
+        checks.push(found.check(check::SILENCE, format!("{silent:.1} s of silence, all with a reason")));
+        checks.push(
+            self.unheard.check(check::HEARD, format!("A for {}, B for {}", time(self.heard[0]), time(self.heard[1]))),
+        );
+        checks.extend(self.look_at_delays());
+        checks.push(self.gate.check(check::GATE, "always".into()));
+        let (mut found, reason) = self.events(&self.late_hands, |_| Of::Hands);
+        found.count += self.old_hands.count;
+        found.first.extend(self.old_hands.first.iter().take(3).cloned());
+        checks.push(found.check(check::HANDS, format!("within 0.25 s, and {reason} times later with a reason")));
+
+        let failures: Vec<Recovery> = self.failures.iter().map(|failure| self.recovery(failure)).collect();
+        let slow: Vec<&Recovery> = failures.iter().filter(|one| one.back.is_some_and(|back| back > BACK)).collect();
+        let slowest = failures.iter().filter_map(|one| one.back).fold(0.0, f64::max);
+        checks.push(Check {
+            what: check::RECOVERY,
+            right: slow.is_empty(),
+            measured: match slow.first() {
+                None => format!("{} failures, {slowest:.3} s at most", failures.len()),
+                Some(one) => {
+                    let when = clock((one.failure.at * 1e9) as Nanos);
+                    format!("{} times too late, first {:?} at {when}: {slowest:.3} s", slow.len(), one.failure.what)
+                }
+            },
+        });
+        checks.extend(self.look_at_memory());
+        Verdict { checks, failures }
+    }
+
+    fn long(&self, gap: &Gap) -> f64 {
+        gap.frames as f64 / f64::from(self.rate)
+    }
+
+    /// Whether nothing has moved the delay of this player lately.
+    fn is_calm(&self, c: Channel, second: usize) -> bool {
+        let started = self.says_new(c, second);
+        !started
+            && !self.failures.iter().any(|failure| {
+                let ends = (failure.at + failure.lasts) as usize + LEARNS;
+                explains(failure.what, Of::Loss(c)) && (failure.at as usize..=ends).contains(&second)
+            })
+    }
+
+    /// Whether this player has only begun to play in the last seconds before this one.
+    fn says_new(&self, c: Channel, second: usize) -> bool {
+        (second.saturating_sub(LEARNS)..second)
+            .any(|before| self.delays[index(c)].get(before).is_none_or(|s| s.blocks == 0))
+    }
+
+    fn look_at_delays(&self) -> [Check; 2] {
+        let (mut far, mut mean) = (Found::default(), Found::default());
+        let (mut worst, mut most, mut minutes) = (0.0_f32, 0.0_f64, 0);
+        for c in Channel::ALL {
+            let all: &[Second] = &self.delays[index(c)];
+            for (minute, all) in all.chunks(60).enumerate() {
+                let (mut sum, mut blocks) = (0.0, 0_u64);
+                for (i, second) in all.iter().enumerate() {
+                    let place = minute * 60 + i;
+                    if second.blocks == 0 || !self.is_calm(c, place) {
+                        continue;
+                    }
+                    sum += f64::from(second.sum);
+                    blocks += u64::from(second.blocks);
+                    worst = worst.max(second.worst.abs());
+                    if second.worst.abs() > FAR {
+                        far.add(place as Nanos * 1_000_000_000, || format!("{c:?} {:.0} frames", second.worst));
+                    }
+                }
+                // Half a minute of blocks. In less, the clock of a player may just have changed.
+                if blocks * 128 < 30 * u64::from(self.rate) {
+                    continue;
+                }
+                minutes += 1;
+                let here = sum / blocks as f64;
+                most = most.max(here.abs());
+                if here.abs() > MEAN {
+                    mean.add(minute as Nanos * 60_000_000_000, || format!("{c:?} {here:.1} frames on average"));
+                }
+            }
+        }
+        [
+            mean.check(
+                check::DELAY,
+                format!("{most:.2} frames away at most, on average over each of {minutes} minutes"),
+            ),
+            far.check(check::RESERVE, format!("{worst:.0} frames away at most in one block")),
+        ]
+    }
+
+    fn look_at_memory(&self) -> Option<Check> {
+        let (first, last) = (self.memory.first()?.0, self.memory.last()?.0);
+        let part = |from: u64| {
+            let quarter = |k: u64| first + (last - first) * k / 4;
+            let inside = self.memory.iter().filter(|(now, _)| (quarter(from)..=quarter(from + 1)).contains(now));
+            inside.map(|(_, bytes)| *bytes).max().unwrap_or(0)
+        };
+        // The first quarter still reserves things.
+        let (second, last) = (part(1), part(3));
+        let mb = |bytes: u64| bytes as f64 / 1e6;
+        Some(Check {
+            what: check::MEMORY,
+            // What a list of single events may need, and a page here and there.
+            right: last <= second + 2_000_000,
+            measured: format!("{:.1} MB at most in the second quarter, {:.1} MB in the last one", mb(second), mb(last)),
+        })
+    }
+
+    fn at(&self, now: f64) -> Option<Sounds> {
+        let place = self.sounds.partition_point(|(moment, _)| seconds(*moment) <= now);
+        self.sounds.get(place.checked_sub(1)?).map(|(_, sounds)| *sounds)
+    }
+
+    fn recovery(&self, failure: &Failure) -> Recovery {
+        let (at, ends) = (failure.at, failure.at + failure.lasts);
+        let player = match failure.what {
+            What::Crash(Who::Player(c)) | What::Freeze(Who::Player(c)) | What::Cable(c) => Some(c),
+            _ => None,
+        };
+        let later = |now: &Nanos| seconds(*now) >= at;
+        let gone = |state: State| !matches!(state, State::Playing | State::Filling);
+        let said = match (failure.what, player) {
+            (_, Some(c)) => self.says.iter().find(|(now, _, states)| later(now) && gone(states[index(c)])),
+            (What::Card | What::CardStalls, _) => {
+                self.says.iter().find(|(now, card, _)| later(now) && *card == Card::Gone)
+            }
+            _ => None,
+        };
+        let said = said.map(|(now, ..)| *now).or_else(|| {
+            // A mixer that was frozen says that its outputs are closed.
+            let closes = matches!(failure.what, What::Freeze(Who::Mixer));
+            let closed = |(now, sounds): &&(Nanos, Sounds)| later(now) && !sounds.open;
+            self.sounds.iter().find(closed).filter(|_| closes).map(|(now, _)| *now)
+        });
+        // Another failure of the same kind that begins before this one is over decides then.
+        let said = said.map(|now| seconds(now) - at).filter(|said| *said < failure.lasts + BACK);
+
+        // What was heard before has to be heard again: the player that failed, or everybody who plays.
+        let is_back = |sounds: &Sounds| match player {
+            Some(c) => sounds.plays[index(c)],
+            None => sounds.open && Channel::ALL.into_iter().all(|c| sounds.plays[index(c)] || !self.was_there(c, at)),
+        };
+        let matters = !matches!(failure.what, What::Stick(_) | What::Disk);
+        let back = if !matters {
+            None
+        } else if self.at(ends).is_some_and(|now| is_back(&now)) {
+            Some(0.0)
+        } else {
+            let after = self.sounds.iter().find(|(now, sounds)| seconds(*now) >= ends && is_back(sounds));
+            after.map(|(now, _)| seconds(*now) - ends)
+        };
+        // When the next failure comes before everything is back, that one decides.
+        let again = |other: &Failure| {
+            let begins = other.at;
+            back.is_some_and(|back| begins > at && begins <= ends + back)
+                || begins < at && begins + other.lasts > ends
+                || begins == at && other.lasts > failure.lasts
+        };
+        let alone = !self.failures.iter().any(again);
+        let gap = |gap: &&Gap| gap.channel.is_none() && seconds(gap.to) >= at && seconds(gap.from) <= ends + AFTER;
+        let gap = self.gaps.iter().filter(gap).map(|gap| self.long(gap)).fold(0.0, f64::max);
+        Recovery {
+            failure: failure.clone(),
+            said,
+            back: back.filter(|_| alone),
+            gap,
+            delay: self.delay_moved(failure, player),
+        }
+    }
+
+    /// Whether this player was heard by the mixer in the second before.
+    fn was_there(&self, c: Channel, at: f64) -> bool {
+        self.at((at - 0.01).max(0.0)).is_some_and(|sounds| sounds.plays[index(c)])
+    }
+
+    /// The delay from 5 to 15 s after the failure against the 10 s before, when nothing else happened in that time.
+    fn delay_moved(&self, failure: &Failure, player: Option<Channel>) -> Option<f64> {
+        let ends = failure.at + failure.lasts;
+        let near = |other: &Failure| other.at < ends + 16.0 && other.at + other.lasts > failure.at - 11.0;
+        if self.failures.iter().filter(|other| near(other)).count() > 1 {
+            return None;
+        }
+        let mean = |c: Channel, from: f64, to: f64| {
+            let all = self.delays[index(c)].get(from.max(0.0) as usize..to as usize)?;
+            let blocks: u64 = all.iter().map(|second| u64::from(second.blocks)).sum();
+            let sum: f64 = all.iter().map(|second| f64::from(second.sum)).sum();
+            (blocks > 1000).then(|| sum / blocks as f64)
+        };
+        let moved = Channel::ALL
+            .into_iter()
+            .filter(|c| player.is_none_or(|player| player == *c))
+            .filter_map(|c| Some(mean(c, ends + 5.0, ends + 15.0)? - mean(c, failure.at - 10.0, failure.at.floor())?));
+        moved.reduce(|worst, one| if one.abs() > worst.abs() { one } else { worst })
+    }
+}

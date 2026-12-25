@@ -5,7 +5,11 @@
 
 mod chunk;
 mod dj;
+pub mod follow;
 mod json;
+mod moves;
+mod rescue;
+mod trouble;
 pub mod world;
 
 use mixer_core::{Channel, Control};

@@ -1,0 +1,290 @@
+//! Plays again what the real programs have kept: `sets replay FOLDER`.
+//!
+//! The folder is one that `deck-mixer --save` wrote, or the one of a whole set from `three/set.py`. In a set, each life of
+//! the mixer has files of its own, and the judge hears everything that happened, as it does in a calculated evening.
+
+pub mod events;
+pub mod file;
+pub mod life;
+
+use crate::judge::{Judge, Verdict};
+use events::{Events, LATER, moment};
+use life::{Ear, Life, Report, Setup, Step};
+use mixer_core::{Channel, Frame};
+use mixer_live::{Blocks, LiveMixer, Nanos};
+use mixer_program::desk::Made;
+use serde_json::{Value, json};
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+pub const HELP: &str = "\
+sets replay FOLDER [--follow] [--json] [rate=48000] [block=128] [piece=256] [late=480]
+  Plays again what `deck-mixer --save FOLDER` or `three/set.py` kept, and compares every number that the card got.
+  --follow reads behind the programs while they still run, and gives the room on the disk back. The sound is gone then.
+  The numbers say how the mixer was started. A set knows them itself.";
+
+/// How long it waits when there is nothing to do, and how long nothing may come for a folder that no set belongs to.
+const NAP: Duration = Duration::from_millis(50);
+const QUIET: Duration = Duration::from_secs(30);
+
+/// Everything that was found.
+#[derive(Debug)]
+pub struct Found {
+    /// The name of the folder of each life, and what came out.
+    pub lives: Vec<(String, Setup, Report)>,
+    pub verdict: Option<Verdict>,
+    /// Why the set was stopped early.
+    pub wrong: Vec<String>,
+    /// How long the replay took, in seconds.
+    pub took: f64,
+}
+
+impl Found {
+    pub fn is_right(&self) -> bool {
+        !self.lives.is_empty()
+            && self.lives.iter().all(|(_, setup, report)| report.is_right(*setup))
+            && self.verdict.as_ref().is_none_or(Verdict::is_right)
+            && self.wrong.is_empty()
+    }
+}
+
+/// The judge, in the time of one mixer.
+struct Listens<'a> {
+    judge: &'a mut Judge,
+    events: &'a mut Events,
+    zero: Nanos,
+}
+
+impl Ear for Listens<'_> {
+    fn connects(&mut self, channel: Channel, rate: u32, now: Nanos) {
+        self.judge.connects(channel, rate, self.zero + now);
+    }
+    fn piece(&mut self, channel: Channel, number: u64, sound: &[Frame], now: Nanos) {
+        self.judge.piece(channel, number, sound, self.zero + now);
+    }
+    fn ends(&mut self, channel: Channel, now: Nanos) {
+        self.judge.ends(channel, self.zero + now);
+    }
+    fn card_gone(&mut self, now: Nanos) {
+        self.judge.card_gone(self.zero + now);
+    }
+    fn asks(&mut self, now: Nanos) {
+        self.events.tell(self.judge, self.zero + now);
+    }
+    fn block(&mut self, number: u64, now: Nanos, made: Made, inside: &LiveMixer, out: &[f32]) {
+        self.judge.block(number, self.zero + now, made, inside, out);
+    }
+}
+
+/// One folder of a mixer, without a set around it. While it is followed, it ends when nothing has come for 30 s.
+pub fn alone(folder: &Path, setup: Setup, follow: bool) -> Result<Report, String> {
+    let mut quiet = Instant::now();
+    let mut life = loop {
+        match Life::open(folder, setup, follow)? {
+            Some(life) => break life,
+            None if follow && quiet.elapsed() < QUIET => std::thread::sleep(NAP),
+            None => return Err(format!("'{}' has no files of a mixer", folder.display())),
+        }
+    };
+    loop {
+        match life.step(!follow || quiet.elapsed() > QUIET, &mut ())? {
+            Step::Block => quiet = Instant::now(),
+            Step::NotYet => std::thread::sleep(NAP),
+            Step::End => return Ok(life.report),
+        }
+    }
+}
+
+fn set(folder: &Path, mut events: Events, follow: bool) -> Result<Found, String> {
+    let begun = Instant::now();
+    let whole = |name: &str| events.set[name].as_u64().ok_or_else(|| format!("the set doesn't say '{name}'"));
+    let blocks =
+        Blocks { piece: whole("piece")? as usize, card: whole("block")? as usize, late: whole("late")? as usize };
+    let setup = Setup { rate: whole("rate")? as u32, blocks };
+    let mut judge = Judge::new(setup.rate, blocks);
+    let mut lives = Vec::new();
+    for number in 1.. {
+        // One mixer after the other, for as long as there are any.
+        let (mixer, zero) = loop {
+            events.read()?;
+            // A mixer that ended before it said when its clock was at 0 was heard by nobody.
+            let next = events.mixers.get(&number).cloned();
+            let ended = !follow || events.over || next.as_ref().is_some_and(|mixer| mixer.ends.is_some());
+            match next {
+                Some(mixer) if mixer.clock.is_some() || ended => {
+                    let zero = moment(mixer.clock.unwrap_or(mixer.starts));
+                    break (Some(mixer), zero);
+                }
+                None if ended => break (None, 0),
+                _ => std::thread::sleep(NAP),
+            }
+        };
+        let Some(mixer) = mixer else { break };
+        let path = folder.join(&mixer.folder);
+        let life = Life::open(&path, setup, follow)?;
+        let mut life = life.ok_or_else(|| format!("'{}' has no files of a mixer", path.display()))?;
+        events.tell(&mut judge, zero);
+        judge.mixer_starts(zero);
+        let mut over = !follow;
+        loop {
+            let step = life.step(over, &mut Listens { judge: &mut judge, events: &mut events, zero })?;
+            match step {
+                Step::Block => (),
+                Step::NotYet => {
+                    std::thread::sleep(NAP);
+                    events.read()?;
+                    // Whoever has ended has written everything that it will ever write.
+                    over = events.over || events.mixers.get(&number).is_some_and(|mixer| mixer.ends.is_some());
+                }
+                Step::End => break,
+            }
+        }
+        let ends = events.mixers.get(&number).and_then(|mixer| mixer.ends).map_or(0, moment);
+        let ends = ends.max(zero + life.report.until);
+        events.tell(&mut judge, ends);
+        judge.mixer_ends(ends);
+        lives.push((mixer.folder, setup, life.report));
+    }
+    while !events.over && follow {
+        std::thread::sleep(NAP);
+        events.read()?;
+    }
+    if !events.over {
+        events.wrong.push("the file 'events.jsonl' has no end".into());
+    }
+    events.finish(folder, &mut judge)?;
+    let (verdict, wrong) = (Some(judge.finish()), std::mem::take(&mut events.wrong));
+    Ok(Found { lives, verdict, wrong, took: begun.elapsed().as_secs_f64() })
+}
+
+/// Plays a folder again, whichever of the two kinds it is.
+pub fn replay(folder: &Path, setup: Setup, follow: bool) -> Result<Found, String> {
+    let begun = Instant::now();
+    loop {
+        if let Some(events) = Events::open(folder)? {
+            return set(folder, events, follow);
+        }
+        if folder.join("desk").exists() {
+            let report = alone(folder, setup, follow)?;
+            let name = folder.file_name().map_or_else(String::new, |name| name.to_string_lossy().into_owned());
+            let lives = vec![(name, setup, report)];
+            return Ok(Found { lives, verdict: None, wrong: Vec::new(), took: begun.elapsed().as_secs_f64() });
+        }
+        if !follow || begun.elapsed() > QUIET {
+            return Err(format!("'{}' has neither 'events.jsonl' of a set nor 'desk' of a mixer", folder.display()));
+        }
+        std::thread::sleep(NAP);
+    }
+}
+
+impl std::fmt::Display for Found {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let mut seconds = 0.0;
+        for (name, setup, report) in &self.lives {
+            let time = |frames: u64| frames as f64 / f64::from(setup.rate);
+            let sound = time(report.frames);
+            seconds += sound;
+            let word = if report.is_right(*setup) { "yes" } else { "NO " };
+            writeln!(
+                f,
+                "{word} {name}: {} blocks, {sound:.1} s, {} of them open, {} and {} pieces",
+                report.blocks, report.open, report.pieces[0], report.pieces[1]
+            )?;
+            if let Some(d) = &report.first {
+                let at = d.now as f64 / 1e9;
+                let (block, frame, output) = (d.block, d.frame, d.output);
+                writeln!(
+                    f,
+                    "    {} blocks are different. The first is block {block}, at {at:.3} s:",
+                    report.different
+                )?;
+                writeln!(f, "    frame {frame}, output {output} was {:e} and is {:e} now", d.kept, d.made)?;
+                d.just.iter().try_for_each(|line| writeln!(f, "      {line}"))?;
+            }
+            if let Some(odd) = &report.first_odd {
+                let at = odd.now as f64 / 1e9;
+                writeln!(
+                    f,
+                    "    {} times the files don't fit together. First at block {}, at {at:.3} s:",
+                    report.odd, odd.block
+                )?;
+                writeln!(f, "    {}", odd.why)?;
+                odd.just.iter().try_for_each(|line| writeln!(f, "      {line}"))?;
+            }
+            if report.cut > 0 {
+                let cut = time(report.cut * setup.blocks.card as u64);
+                writeln!(
+                    f,
+                    "    the last {} blocks, {cut:.3} s, aren't in all files and can't be compared",
+                    report.cut
+                )?;
+            }
+        }
+        if let Some(verdict) = &self.verdict {
+            writeln!(f, "\nWhat the judge says, whose clock is {LATER} s later than the one of the set:\n{verdict}")?;
+            writeln!(f, "{}", verdict.table())?;
+        }
+        self.wrong.iter().try_for_each(|why| writeln!(f, "NO  the set was stopped early: {why}"))?;
+        write!(f, "{seconds:.0} s of sound in {:.1} s, {:.0} times as fast", self.took, seconds / self.took.max(1e-9))
+    }
+}
+
+impl Found {
+    pub fn json(&self) -> Value {
+        let life = |(name, setup, r): &(String, Setup, Report)| {
+            json!({
+                "folder": name, "right": r.is_right(*setup), "blocks": r.blocks, "open": r.open, "frames": r.frames,
+                "pieces": r.pieces, "different": r.different, "odd": r.odd, "cut": r.cut,
+                "first": r.first.as_ref().map(|d| json!({
+                    "block": d.block, "at": d.now as f64 / 1e9, "frame": d.frame, "output": d.output,
+                    "kept": d.kept, "made": d.made, "just": d.just,
+                })),
+                "first_odd": r.first_odd.as_ref().map(|odd| json!({
+                    "block": odd.block, "at": odd.now as f64 / 1e9, "why": odd.why, "just": odd.just,
+                })),
+            })
+        };
+        let judge = self.verdict.as_ref().map(|verdict| {
+            let check = |c: &crate::judge::Check| json!({ "what": c.what, "right": c.right, "measured": c.measured });
+            json!({
+                "right": verdict.is_right(), "later": LATER,
+                "checks": verdict.checks.iter().map(check).collect::<Vec<_>>(), "table": verdict.table(),
+            })
+        });
+        json!({
+            "right": self.is_right(), "lives": self.lives.iter().map(life).collect::<Vec<_>>(), "judge": judge,
+            "wrong": self.wrong, "took": self.took,
+        })
+    }
+}
+
+/// `sets replay ...`. Says whether everything was right.
+pub fn word(words: &[String]) -> Result<bool, String> {
+    let (mut folder, mut follow, mut as_json, mut setup) = (None, false, false, Setup::default());
+    for word in words {
+        let bad = || format!("'replay' doesn't know '{word}'\n\n{HELP}");
+        match word.split_once('=') {
+            None if word == "--follow" => follow = true,
+            None if word == "--json" => as_json = true,
+            None if folder.is_none() && !word.starts_with("--") => folder = Some(PathBuf::from(word)),
+            Some((name, value)) => {
+                let value = value.parse::<usize>().map_err(|_| bad())?;
+                match name {
+                    "rate" => setup.rate = value as u32,
+                    "block" => setup.blocks.card = value,
+                    "piece" => setup.blocks.piece = value,
+                    "late" => setup.blocks.late = value,
+                    _ => return Err(bad()),
+                }
+            }
+            _ => return Err(bad()),
+        }
+    }
+    let found = replay(&folder.ok_or(HELP)?, setup, follow)?;
+    if as_json {
+        println!("{}", found.json());
+    } else {
+        println!("{found}");
+    }
+    Ok(found.is_right())
+}

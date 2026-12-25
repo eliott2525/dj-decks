@@ -1,6 +1,6 @@
 //! Each word is a program of its own. `three/README.md` says what they show.
 
-use deck_sets::{plan, same, stick};
+use deck_sets::{evening, plan, replay, same, stick};
 use std::process::ExitCode;
 
 fn main() -> ExitCode {
@@ -10,10 +10,16 @@ fn main() -> ExitCode {
         "plan" => show_plan(rest).map(|()| true),
         "stick" => stick::word(rest).map(|()| true),
         "same" => same::word(rest),
-        _ => Err("sets plan [seed=7] [minutes=120] [trouble=random:6] [json]\n\
+        "replay" => replay::word(rest),
+        "evening" => evening::word::run(rest),
+        _ => Err(format!(
+            "sets plan [seed=7] [minutes=120] [trouble=random:6] [json]\n\
              sets stick [seed=7] [minutes=120] [trouble=random:6] FOLDER-A FOLDER-B\n\
-             sets same FOLDER [player=PROGRAM] [to=nowhere] [seed=1] [lives=10] [seconds=60]"
-            .into()),
+             sets same FOLDER [player=PROGRAM] [to=nowhere] [seed=1] [lives=10] [seconds=60]\n\n\
+             {}\n\n{}",
+            evening::word::HELP,
+            replay::HELP
+        )),
     };
     match done {
         Ok(true) => ExitCode::SUCCESS,

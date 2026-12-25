@@ -70,6 +70,8 @@ pub enum Act {
     Main(Channel),
     /// A blend from one deck to the other begins, or is over.
     Blend(Option<(Channel, Channel)>),
+    /// This deck stays in a loop until the next song is ready.
+    Hold(Option<Channel>),
 }
 
 #[derive(Debug, Clone)]

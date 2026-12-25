@@ -38,7 +38,8 @@ def _entries(path, width):
 
 def pieces(path, start):
     """What came in from one player. `start` is when the clock of this mixer was at 0."""
-    return [Piece(a, b, c, start + d / 1e9, sound) for (a, b, c, d), sound in _entries(path, FRAME)]
+    # Without a sound it only says that a connection began or ended.
+    return [Piece(a, b, c, start + d / 1e9, sound) for (a, b, c, d), sound in _entries(path, FRAME) if c]
 
 
 def blocks(folder, start):
