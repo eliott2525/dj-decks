@@ -10,6 +10,9 @@ SONGS = """pretend => {
   set(26, null, { waiting: 'analysis' }); set(27, 120, { available: false })
 }"""
 hands = opens(before=SONGS)
+# The first is the smallest window that `window.m` allows. A Mac whose whole screen is smaller gets the second.
+SMALLEST, SMALL_SCREEN = (1180, 680), (1024, 640)
+SIZES = [(1440, 900), (1728, 1080), SMALLEST, SMALL_SCREEN]
 
 
 def near(a, b, by=1e-6):
@@ -297,7 +300,7 @@ def test_the_tempo_slider_stays_open_while_the_decks_are_used(page):
         expect(panel).to_be_visible()
         page.locator('#count').click()
         expect(panel).to_be_hidden()
-        for size in [(1440, 900), (1180, 760), (960, 560)]:
+        for size in SIZES:
             page.set_viewport_size({'width': size[0], 'height': size[1]})
             for view in ['one', 'music', 'two']:
                 page.evaluate('view => app.show(view)', view)
@@ -673,7 +676,7 @@ def test_grid_in_a_narrow_window_and_in_the_library(page):
     put(page, 0, 20)
     put(page, 1, 21)
     # The buttons of the other deck stay under the hand.
-    for width in [960, 1050, 1080, 1100, 1180, 1440]:
+    for width in [1024, 1100, 1180, 1260, 1290, 1440]:
         page.set_viewport_size({'width': width, 'height': 700})
         places = []
         for n in [0, 1]:
@@ -682,7 +685,7 @@ def test_grid_in_a_narrow_window_and_in_the_library(page):
             on(page, 0, 'done' if n else 'grid').click()
         assert abs(places[0] - places[1]) < 1, (width, places)
     page.evaluate('() => { app.active = 0 }')
-    page.set_viewport_size({'width': 1100, 'height': 700})
+    page.set_viewport_size({'width': 1180, 'height': 680})
     page.keyboard.press('g')
     expect(on(page, 0, 'here')).to_be_visible()
     # The facts are away, and the tempo still opens next to the deck.
@@ -732,7 +735,7 @@ def test_pictures_of_all_states(page):
     put(page, 0, 20)
     put(page, 1, 25)
     page.evaluate('() => { pretend.tracks[21].title = "A song with a very long title that never ends".repeat(4) }')
-    for size in [(1440, 900), (1180, 760), (1728, 1080), (1050, 700), (960, 560)]:
+    for size in SIZES:
         page.set_viewport_size({'width': size[0], 'height': size[1]})
         for view in names:
             page.evaluate("view => app.show(view.split(' ')[0])", view)
