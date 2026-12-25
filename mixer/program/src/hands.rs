@@ -196,16 +196,17 @@ impl Hands {
     }
 
     fn json(&self, answer: u64, view: &View, now: Nanos) -> String {
-        let of = |count: &AtomicU64| count.load(Ordering::Relaxed);
+        // The card raises `overslept` first. So nobody reads that a block is missing and not yet why.
+        let of = |count: &AtomicU64| count.load(Ordering::Acquire);
+        let (late, left_out) = (of(&self.told.late), of(&self.told.left_out));
         let open = self.told.open.load(Ordering::Relaxed);
         let mut text = format!(
-            "{{\"answer\": {answer}, \"now\": {now}, \"open\": {open}, \"card\": \"{}\", \"losses\": {}, \"blocks\": {}, \"late\": {}, \"left_out\": {}, \
-             \"closed\": {}, \"not_saved\": {}, \"players\": [",
+            "{{\"answer\": {answer}, \"now\": {now}, \"open\": {open}, \"card\": \"{}\", \"losses\": {}, \"blocks\": {}, \"late\": {late}, \"left_out\": {left_out}, \
+             \"overslept\": {}, \"closed\": {}, \"not_saved\": {}, \"players\": [",
             view.card,
             view.losses,
             self.shared.blocks(),
-            of(&self.told.late),
-            of(&self.told.left_out),
+            of(&self.told.overslept),
             of(&self.told.closed),
             of(&self.not_saved)
         );
