@@ -94,6 +94,8 @@ pub struct Events {
     pub words: Vec<String>,
     pub plan: Value,
     last: f64,
+    /// When a processor of the computer stood still: from, to.
+    stood: Vec<(f64, f64)>,
 }
 
 fn number(value: &Value, name: &str) -> Result<f64, String> {
@@ -191,6 +193,7 @@ impl Events {
             words,
             plan: plan.clone(),
             last: 0.0,
+            stood: Vec::new(),
         }))
     }
 
@@ -247,6 +250,8 @@ impl Events {
                     self.times.insert(place()?, (at, None));
                     self.stick(place()?, at, true);
                 }
+                // Shorter ones cost neither a block nor a piece.
+                "stands" if number(&event, "late")? > 0.0025 => self.stood.push((at - number(&event, "late")?, at)),
                 "failed" if event["proof"] == false => self.never.push(place()?),
                 "mended" => {
                     if let Some(times) = self.times.get_mut(&place()?) {
@@ -287,6 +292,10 @@ impl Events {
     /// Tells the judge which failures there were and when they really were, and how much memory the mixer had.
     pub fn finish(&mut self, folder: &Path, judge: &mut Judge) -> Result<(), String> {
         self.tell(judge, None, Nanos::MAX);
+        judge.plays_until(moment(number(&self.set, "seconds")?));
+        for (from, to) in self.stood.drain(..) {
+            judge.stood(moment(from), moment(to));
+        }
         for (i, (from, to)) in &self.times {
             let planned = self.failures.get(*i).ok_or_else(|| format!("failure {i} isn't in the plan"))?;
             if !self.never.contains(i) {
