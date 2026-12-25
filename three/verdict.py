@@ -17,10 +17,12 @@ Check = namedtuple("Check", "what right measured")
 # 0.1 s to be sure that a player is gone and 0.2 s for its card, and a new player 0.2 s until its first sound.
 BACK, SAYS = 1.0, 0.5
 # A piece may come 10 ms late, and a block of the card lasts 2.7 ms. When a processor of the computer stood still for longer
-# than that, a gap says nothing about the programs.
-STOOD_PIECE, STOOD_BLOCK = 0.005, 0.0025
-# How far around such a moment its effect can be seen.
-AROUND = 0.3
+# than that, a gap says nothing about the programs. A piece is missed up to so many seconds later. A block is counted by the
+# mixer, and the hands ask it every 0.02 s.
+STOOD_PIECE, STOOD_BLOCK = 0.005, watch.LATE
+AROUND, JUST_BEFORE = 0.3, 0.06
+# So many bytes more or less can a player need with another song. Measured: 0.5 million at most.
+SONGS = 1_000_000
 # Shorter lives say nothing about growth: so many samples, one a second.
 ENOUGH = 240
 
@@ -38,6 +40,9 @@ KINDS = {
 
 
 def clock(at):
+    if at < 0:
+        # The mixer starts a little before the set.
+        return f"-{clock(-at)}"
     return f"{int(at // 60)}:{at % 60:04.1f}"
 
 
@@ -70,9 +75,13 @@ class Failure:
         # What the mixer said, and how long after the beginning. How long after the repair everything was there again.
         self.says = self.said_after = self.back_after = None
         self.is_back = None
+        # Whether the outputs stay closed for as long as nobody hears the hands.
+        self.closes = False
 
     def players(self):
         """Whose sound can be missing because of it."""
+        if self.closes:
+            return "AB"
         if self.kind in ("stick", "disk", "hands"):
             return ""
         return self.who if self.who in ("A", "B") else "AB"
@@ -106,6 +115,12 @@ class Evening:
                 self.lives[start["who"]].append((start["at"], next(over, self.end)))
         self.mixers = [one["at"] for one in of("starts") if one["who"] == "mixer"]
         self.failures = [Failure(number, one, events) for number, one in enumerate(plan["failures"])]
+        for one in self.failures:
+            # A mixer that starts or wakes up plays nothing and takes nothing until the hands have said where they are.
+            one.closes = one.kind == "hands" and one.begins is not None and any(
+                other.who == "mixer" and other.begins is not None and other.begins <= self._until(one) and self._until(other) >= one.begins
+                for other in self.failures
+            )
         for one in self.failures:
             if one.begins is not None:
                 self._proof(one)
@@ -150,7 +165,9 @@ class Evening:
             if changed(lambda look: look["players"][player]["connections"]):
                 one.proof = True
             elif f"player {one.who}" not in self.missing(first) and any(a <= one.begins < b for a, b in self.lives[one.who]):
-                one.proof = False
+                # A cable that is out until the end of the set never connects again.
+                gone = any(at["look"]["players"][player]["state"] != "playing" for at in after)
+                one.proof = gone and self._until(one) > self.end - BACK
         if one.kind in ("card", "card_stalls") and first:
             if changed(lambda look: look["losses"]) or any("the sound card" in self.missing(at) for at in after):
                 one.proof = True
@@ -198,8 +215,19 @@ class Evening:
                 until = max(until, at + AROUND)
         return some / max(self.end, 1)
 
-    def reason(self, at, players="AB", stood=STOOD_PIECE):
+    def lost_a_block(self, at):
+        """Why the card can have missed a block that the mixer has counted by now."""
+        # While nobody was connected, nobody asked.
+        away = [one.begins for one in self.failures if one.kind == "hands" and one.begins is not None and one.begins <= at <= self._until(one) + BACK]
+        stood = self.stood(min([at - JUST_BEFORE, *away]), at + 0.005) >= STOOD_BLOCK
+        return self.planned(at, "AB") or ("busy" if stood else None)
+
+    def reason(self, at, players="AB"):
         """Why something can be missing at this moment: `planned`, `busy` when the computer had no time, or None."""
+        return self.planned(at, players) or ("busy" if self.stood(at - AROUND, at + AROUND) > STOOD_PIECE else None)
+
+    def planned(self, at, players):
+        """Why something can be missing at this moment, when somebody planned it: `planned`, or None."""
         for one in self.failures:
             if one.begins is not None and set(one.players()) & set(players) and one.begins - 0.01 <= at <= self._until(one) + BACK:
                 return "planned"
@@ -207,8 +235,6 @@ class Evening:
         moments = [moment for who in players for life in self.lives[who] for moment in life] + self.mixers
         if any(-0.05 <= at - moment <= BACK for moment in moments):
             return "planned"
-        if self.stood(at - AROUND, at + AROUND) > stood:
-            return "busy"
         return None
 
 
@@ -233,7 +259,7 @@ def _surprises(evening):
                     found.append((after["at"], f"player {who} {text}", reason))
         for count, text in [("losses", "the card was gone"), ("left_out", "the card got no block"), ("late", "a block came too late")]:
             if after["look"][count] > before["look"][count]:
-                reason = evening.reason(after["at"], "AB", STOOD_BLOCK)
+                reason = evening.lost_a_block(after["at"])
                 if reason != "planned":
                     found.append((after["at"], text, reason))
     return sorted(found, key=lambda one: one[0])
@@ -321,14 +347,14 @@ def judge(plan, events, samples=(), reports=None):
     for one in samples:
         if one["who"] != "mixer":
             # A song needs a hundred times more memory than everything else, and each one has another length.
-            if one.get("song") is None:
+            if one.get("songs") is None:
                 continue
-            one = {**one, "private": one["private"] - one["song"]}
+            one = {**one, "private": one["private"] - one["songs"]}
         by_life.setdefault((one["who"], one["life"]), []).append(one)
     for (who, life), some in sorted(by_life.items()):
         if len(some) >= ENOUGH:
             judged += 1
-            grown += [f"{name(who)}, life {life}: {what} from {before:,.0f} to {after:,.0f}" for what, before, after in watch.grows(some)]
+            grown += [f"{name(who)}, life {life}: {what} from {before:,.0f} to {after:,.0f}" for what, before, after in watch.grows(some, SONGS if who != "mixer" else 0)]
     check("No program needs more and more memory, threads or files", not grown if judged else None if plan["seconds"] >= 2 * ENOUGH else True,
           "; ".join(grown) or (f"{judged} lives of at least {ENOUGH // 60} minutes" if judged else "every life was too short to say it"))
     return evening.failures, checks
@@ -351,6 +377,12 @@ def replayed(found, busy):
     for one in (found["judge"] or {"checks": []})["checks"]:
         right = None if busy and one["right"] is False and one["what"] in NEEDS_TIME else one["right"]
         checks.append(Check(f"The judge: {one['what']}", right, one["measured"]))
+    if players := found.get("players"):
+        # Its own sound follows from its script alone. So nothing that fails around it may change a number of it.
+        odd = [one for one in players if not one["right"]]
+        text = "; ".join(f"{one['who']}, life {one['life']}" + (f": first {clock(one['first']['at'])}" if one["first"] else "") for one in odd)
+        same = f"{sum(one['same'] for one in players):,} frames of {len(players)} lives"
+        checks.append(Check("Each player sent exactly what the calculated one plays", True if not odd else None if busy else False, text or same))
     return checks
 
 

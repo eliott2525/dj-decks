@@ -1,5 +1,6 @@
 //! What `three/set.py` writes into `events.jsonl` while a set runs, as the judge needs it.
 
+use super::sent::Players;
 use crate::judge::Judge;
 use crate::plan::{Failure, What, Who};
 use mixer_core::{Channel, Control};
@@ -17,6 +18,11 @@ pub const LATER: f64 = 60.0;
 /// A moment of the set as the judge has it.
 pub fn moment(seconds: f64) -> Nanos {
     ((seconds + LATER).max(0.0) * 1e9).round() as Nanos
+}
+
+/// The other way round.
+pub fn seconds(moment: Nanos) -> f64 {
+    moment as f64 / 1e9 - LATER
 }
 
 /// One life of the mixer.
@@ -61,6 +67,10 @@ impl Lines {
 enum Does {
     Turn(Control, f32),
     Look(Box<View>),
+    /// This life of a player begins, counted from 1.
+    Starts(Channel, usize),
+    /// The stick of a player is out, or in again.
+    Stick(Channel, bool),
 }
 
 #[derive(Debug)]
@@ -80,7 +90,12 @@ pub struct Events {
     next: VecDeque<(Nanos, Does)>,
     /// Why the set was stopped early.
     pub wrong: Vec<String>,
+    /// What `sets plan` was asked for, if the plan says it, and the plan itself.
+    pub words: Vec<String>,
+    pub plan: Value,
     last: f64,
+    /// When a processor of the computer stood still: from, to.
+    stood: Vec<(f64, f64)>,
 }
 
 fn number(value: &Value, name: &str) -> Result<f64, String> {
@@ -161,6 +176,8 @@ impl Events {
         let Some(set) = events.next()? else { return Ok(None) };
         let plan = std::fs::read(folder.join("plan.json")).map_err(|err| format!("can't read the plan: {err}"))?;
         let plan: Value = serde_json::from_slice(&plan).map_err(|err| format!("the plan: {err}"))?;
+        let words = plan["words"].as_array().into_iter().flatten();
+        let words = words.filter_map(|word| word.as_str().map(String::from)).collect();
         let failures = plan["failures"].as_array().ok_or("the plan has no failures")?;
         Ok(Some(Events {
             events,
@@ -173,7 +190,10 @@ impl Events {
             never: Vec::new(),
             next: VecDeque::new(),
             wrong: Vec::new(),
+            words,
+            plan: plan.clone(),
             last: 0.0,
+            stood: Vec::new(),
         }))
     }
 
@@ -191,6 +211,9 @@ impl Events {
                     if who == "mixer" {
                         let folder = text(&event, "folder")?.to_string();
                         self.mixers.insert(life()?, Mixer { folder, starts: at, ..Mixer::default() });
+                    }
+                    for channel in Channel::ALL.into_iter().filter(|c| who == format!("{c:?}")) {
+                        self.next.push_back((moment(at), Does::Starts(channel, life()? as usize)));
                     }
                     // A crash is over when the program is started again.
                     let back = event["planned"].as_f64().unwrap_or(at);
@@ -225,12 +248,16 @@ impl Events {
                 "seen" => self.next.push_back((moment(at), Does::Look(Box::new(view(&event["look"])?)))),
                 "fails" => {
                     self.times.insert(place()?, (at, None));
+                    self.stick(place()?, at, true);
                 }
+                // Shorter ones cost neither a block nor a piece.
+                "stands" if number(&event, "late")? > 0.0016 => self.stood.push((at - number(&event, "late")?, at)),
                 "failed" if event["proof"] == false => self.never.push(place()?),
                 "mended" => {
                     if let Some(times) = self.times.get_mut(&place()?) {
                         times.1 = Some(at);
                     }
+                    self.stick(place()?, at, false);
                 }
                 "wrong" => self.wrong.push(text(&event, "why")?.to_string()),
                 "end" => self.over = true,
@@ -240,19 +267,35 @@ impl Events {
         Ok(())
     }
 
-    /// Tells the judge everything that was done until this moment of its clock.
-    pub fn tell(&mut self, judge: &mut Judge, until: Nanos) {
+    fn stick(&mut self, failure: usize, at: f64, out: bool) {
+        if let Some(What::Stick(channel)) = self.failures.get(failure).map(|f| f.what) {
+            self.next.push_back((moment(at), Does::Stick(channel, out)));
+        }
+    }
+
+    /// Tells the judge, and whoever knows the calculated decks, everything that was done until this moment of the judge.
+    pub fn tell(&mut self, judge: &mut Judge, players: Option<&Players>, until: Nanos) {
         while let Some((at, does)) = self.next.pop_front_if(|(at, _)| *at <= until) {
             match does {
                 Does::Turn(control, value) => judge.turn(control, value, at),
                 Does::Look(view) => judge.says(at, &view),
+                Does::Starts(channel, life) => {
+                    players.inspect(|players| players.starts(channel, life, seconds(at)));
+                }
+                Does::Stick(channel, out) => {
+                    players.inspect(|players| players.stick(channel, out, seconds(at)));
+                }
             }
         }
     }
 
     /// Tells the judge which failures there were and when they really were, and how much memory the mixer had.
     pub fn finish(&mut self, folder: &Path, judge: &mut Judge) -> Result<(), String> {
-        self.tell(judge, Nanos::MAX);
+        self.tell(judge, None, Nanos::MAX);
+        judge.plays_until(moment(number(&self.set, "seconds")?));
+        for (from, to) in self.stood.drain(..) {
+            judge.stood(moment(from), moment(to));
+        }
         for (i, (from, to)) in &self.times {
             let planned = self.failures.get(*i).ok_or_else(|| format!("failure {i} isn't in the plan"))?;
             if !self.never.contains(i) {

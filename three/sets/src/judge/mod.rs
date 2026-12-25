@@ -14,6 +14,8 @@
 //! 4. [`Judge::card_gone`] when the driver has said it, and [`Judge::block`] after each block of the card.
 //! 5. [`Judge::turn`] when a hand moves, whether or not the mixer hears of it.
 //! 6. [`Judge::mixer_ends`] when the program ends, also by a crash. Another one may start then.
+//! 7. [`Judge::plays_until`] with the planned end of the players, and [`Judge::stood`] when the computer itself had no time.
+//!    Both at any time before the end.
 
 mod copies;
 mod end;
@@ -74,6 +76,8 @@ pub struct Recovery {
     pub back: Option<f64>,
     /// How long the room was silent in one go although something should have been heard.
     pub gap: f64,
+    /// All of the room's silence that belongs to this failure. Each silence counts once: for the last failure before it.
+    pub lost: f64,
     /// How much longer a sound waits afterwards than before, in frames.
     pub delay: Option<f64>,
 }
@@ -97,7 +101,7 @@ impl Verdict {
     /// One line for each failure.
     pub fn table(&self) -> String {
         let mut text = String::from(
-            "when          lasts  what                     said after  back after  room silent  delay moved\n",
+            "when          lasts  what                     said after  back after  room silent    room lost  delay moved\n",
         );
         let ms = |time: Option<f64>| time.map_or("-".into(), |time| format!("{:.0} ms", time * 1000.0));
         for one in &self.failures {
@@ -105,12 +109,13 @@ impl Verdict {
             let delay = one.delay.map_or("-".into(), |frames| format!("{frames:+.1} frames"));
             let _ = writeln!(
                 text,
-                "{when} {:7.3}  {:23}  {:>10}  {:>10}  {:>11}  {delay:>11}",
+                "{when} {:7.3}  {:23}  {:>10}  {:>10}  {:>11}  {:>11}  {delay:>11}",
                 one.failure.lasts,
                 format!("{:?}", one.failure.what),
                 ms(one.said),
                 ms(one.back),
                 ms(Some(one.gap)),
+                ms(Some(one.lost)),
             );
         }
         text
@@ -159,6 +164,8 @@ struct Event {
     now: Nanos,
     /// Whose sound it was, or nobody's.
     channel: Option<Channel>,
+    /// How much of the sound it was, in frames.
+    size: f64,
     what: String,
 }
 
@@ -222,6 +229,8 @@ struct Numbers {
     expected: Option<u64>,
     pulse: Pulse,
     pieces: u64,
+    /// When the last one came.
+    last: Nanos,
     /// The mixer has played it at least once.
     heard: bool,
 }
@@ -231,6 +240,11 @@ pub struct Judge {
     rate: u32,
     blocks: Blocks,
     failures: Vec<Failure>,
+    /// When the computer stood still, and nothing of the set was the reason: from, to, in seconds.
+    stood: Vec<(f64, f64)>,
+    until: Option<Nanos>,
+    /// When blocks of the card weren't made, and how many frames that were.
+    left_out: Vec<(Nanos, u64)>,
     copies: Copies,
     wrong: Option<Wrong>,
     life: Option<Life>,
@@ -289,6 +303,9 @@ impl Judge {
             rate,
             blocks,
             failures: Vec::new(),
+            stood: Vec::new(),
+            until: None,
+            left_out: Vec::new(),
             copies: Copies::start(rate, wrong.clone(), quick),
             wrong,
             life: None,
@@ -320,6 +337,17 @@ impl Judge {
     /// Something went wrong, at these moments. The list decides which gaps have a reason.
     pub fn failure(&mut self, failure: &Failure) {
         self.failures.push(failure.clone());
+    }
+
+    /// The players end at this moment, because the set is over. What is silent from then on needs no reason.
+    pub fn plays_until(&mut self, end: Nanos) {
+        self.until = Some(end);
+    }
+
+    /// The computer did nothing between these two moments for a thread that wanted to run. Only a set in real time has that.
+    /// A short one costs a block or a piece at most, so it excuses much less than a failure.
+    pub fn stood(&mut self, from: Nanos, to: Nanos) {
+        remember(&mut self.stood, (from as f64 / 1e9, to as f64 / 1e9));
     }
 
     /// A mixer program begins. Its own clock was 0 at `now`.
@@ -366,10 +394,16 @@ impl Judge {
     pub fn piece(&mut self, channel: Channel, number: u64, sound: &[Frame], now: Nanos) {
         let numbers = &mut self.numbers[index(channel)];
         numbers.pieces += 1;
-        let event = |from, what| Event { from, now, channel: Some(channel), what };
+        // What is missing before this piece was lost at some time since the last one.
+        let before = std::mem::replace(&mut numbers.last, now);
+        let event = |from, size, what| Event { from, now, channel: Some(channel), size, what };
         match numbers.expected {
             Some(expected) if expected != number => {
-                let what = event(now, format!("{:?}: {number} in place of {expected}", channel));
+                let what = event(
+                    before,
+                    number.abs_diff(expected) as f64,
+                    format!("{:?}: {number} in place of {expected}", channel),
+                );
                 remember(&mut self.jumps, what);
                 if number < expected {
                     // A new life of this player begins to count again.
@@ -381,11 +415,14 @@ impl Judge {
         let end = number + sound.len() as u64;
         numbers.expected = Some(end);
         let moved = numbers.pulse.see(end, now, self.rate);
-        // 2 ms, and what clocks can do in a second is a hundredth of that. A player can't run ahead either.
-        if let Some((moved, from)) = moved.filter(|(moved, _)| moved.abs() > f64::from(self.rate) / 500.0) {
+        // 2 ms, and what two clocks do meanwhile: 300 millionths, because each one may be 150 wrong. In a second that is next to
+        // nothing, but no pieces may have come for a minute. A player can't run ahead either.
+        let rate = f64::from(self.rate);
+        let most = |from: Nanos| rate / 500.0 + now.saturating_sub(from) as f64 / 1e9 * rate * 300e-6;
+        if let Some((moved, from)) = moved.filter(|(moved, from)| moved.abs() > most(*from)) {
             remember(
                 &mut self.waits,
-                event(from, format!("{channel:?} is {moved:.0} frames later than a second before")),
+                event(from, moved.abs(), format!("{channel:?} is {moved:.0} frames later than a second before")),
             );
         }
         if let Some(life) = &mut self.life {
@@ -459,6 +496,9 @@ impl Judge {
                 (frames as u64).saturating_sub(n as u64)
             }),
         };
+        if left_out > 0 && life.last.is_some() {
+            remember(&mut self.left_out, (now, left_out));
+        }
         let stood_still = life.last.is_none_or(|(_, last)| now.saturating_sub(last) > STOOD_STILL);
         if stood_still {
             life.woke = now;
@@ -497,7 +537,7 @@ impl Judge {
                 if seen.ended || seen.faded {
                     let what = if seen.ended { "has ended" } else { "began to fade" };
                     let what = format!("{c:?} {what}");
-                    remember(&mut self.stops, Event { from: now, now, channel: Some(c), what });
+                    remember(&mut self.stops, Event { from: now, now, channel: Some(c), size: 0.0, what });
                 }
                 if let Some(far) = seen.far {
                     let second = (now / 1_000_000_000) as usize;
@@ -521,7 +561,11 @@ impl Judge {
                 if seen.loud && seen.missing == 0 && life.shut == 0 && clear && !wet && slider > 0.1 && main > 0.1 {
                     let hears = |since: Option<Hand>| since.is_none_or(|hand| now > hand.since + HAND);
                     if hears(self.hands[at(Control::Slider(c))]) && hears(self.hands[at(Control::Main)]) {
-                        let peak = out.chunks_exact(OUTS).fold(0.0_f32, |peak, x| peak.max(x[0].abs()).max(x[1].abs()));
+                        let peak = out
+                            .as_chunks::<OUTS>()
+                            .0
+                            .iter()
+                            .fold(0.0_f32, |peak, x| peak.max(x[0].abs()).max(x[1].abs()));
                         if peak < 1e-9 && !made.stale {
                             self.unheard.add(now, || {
                                 format!("{c:?} sends, its slider is at {slider}, and the room has {peak:e}")
@@ -586,7 +630,7 @@ impl Judge {
             if hand.since < life.woke && now.saturating_sub(life.woke) < HAND {
                 self.old_hands.add(now, what);
             } else if now > hand.since + HAND {
-                let event = Event { from: hand.since, now, channel: None, what: what() };
+                let event = Event { from: hand.since, now, channel: None, size: 0.0, what: what() };
                 // Once for each hand is enough.
                 if self.late_hands.last().is_none_or(|last| last.what != event.what) {
                     remember(&mut self.late_hands, event);

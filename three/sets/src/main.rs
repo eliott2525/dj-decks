@@ -12,6 +12,7 @@ fn main() -> ExitCode {
         "same" => same::word(rest),
         "replay" => replay::word(rest),
         "evening" => evening::word::run(rest),
+        "table" => evening::table::run(rest),
         _ => Err(format!(
             "sets plan [seed=7] [minutes=120] [trouble=random:6] [json]\n\
              sets plan [seed=1] [minutes=120] [trouble=worst] count=100\n\
@@ -41,7 +42,12 @@ fn show_plan(words: &[String]) -> Result<(), String> {
     let plan = |seed| plan::Plan::make(seed, minutes, trouble);
     let text = match others.iter().map(|word| word.split_once('=').unwrap_or((word, ""))).collect::<Vec<_>>()[..] {
         [] => plan(seed).text(),
-        [("json", "")] => plan(seed).json()?.to_string() + "\n",
+        [("json", "")] => {
+            let mut value = plan(seed).json()?;
+            // With them, whoever has only the plan can make it again.
+            value["words"] = words.iter().filter(|word| *word != "json").cloned().collect();
+            value.to_string() + "\n"
+        }
         [("count", many)] => {
             let many = many.parse().map_err(|_| "'count' needs a number, such as 'count=100'")?;
             plan::count::count(many, |number| plan(seed + number)).text()

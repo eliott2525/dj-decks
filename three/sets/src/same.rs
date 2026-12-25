@@ -351,6 +351,26 @@ fn value<'a>(words: &'a [String], name: &str) -> Option<&'a str> {
     words.iter().find_map(|word| word.strip_prefix(name)?.strip_prefix('='))
 }
 
+/// How many times faster than real time a calculated deck is. Ten minutes in which a lot happens.
+fn speed() -> f64 {
+    let (songs, life) = wild(1, 4, 600.0);
+    let begun = std::time::Instant::now();
+    let mut deck = Deck::new(&life, Shelf::new(&songs));
+    let mut out = [SILENCE; PIECE];
+    for frame in (0..total(&life)).step_by(PIECE) {
+        deck.piece(moment(frame), &mut out);
+        std::hint::black_box(&out);
+    }
+    600.0 / begun.elapsed().as_secs_f64()
+}
+
+/// The player that `three/set.py --build` made next to this program, or the installed one.
+fn built() -> PathBuf {
+    let checkout = std::env::current_exe().ok().and_then(|sets| Some(sets.ancestors().nth(5)?.to_path_buf()));
+    let player = checkout.map(|checkout| checkout.join("engine/target/release/deck-play"));
+    player.filter(|player| player.exists()).unwrap_or_else(|| "deck-play".into())
+}
+
 /// `sets same FOLDER [player=PROGRAM] [to=nowhere] [seed=1] [lives=10] [seconds=60]` plays lives with the real player, in which
 /// everything happens, and compares them. With `minutes=`, and `trouble=` if you like, it plays the lives of such a plan.
 /// With `to=clock` it plays them in real time, and says where the two part and how. `plant=1` moves one press of the
@@ -360,7 +380,7 @@ pub fn word(words: &[String]) -> Result<bool, String> {
     let number = |name: &str, usual: f64| {
         value(words, name).map_or(Ok(usual), |text| text.parse().map_err(|_| format!("'{name}' needs a number")))
     };
-    let player = Player { program: value(words, "player").unwrap_or("deck-play").into(), folder };
+    let player = Player { program: value(words, "player").map_or_else(built, PathBuf::from), folder };
     let first = number("seed", 1.0)? as u64;
     let lives: Vec<(String, Vec<Song>, Life)> = if value(words, "minutes").is_some() {
         let ours = ["player=", "to=", "plant="];
@@ -407,6 +427,7 @@ pub fn word(words: &[String]) -> Result<bool, String> {
     }
     if frames > 0 {
         println!("{frames} frames were the same");
+        println!("one calculated deck plays {:.0} times as fast as in real time, with its songs", speed());
     }
     Ok(right)
 }

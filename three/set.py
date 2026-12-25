@@ -29,7 +29,7 @@ seconds since the set began. The first line gives that moment on the clock of th
 | `mends` | Just before it is repaired | `failure` |
 | `mended` | As soon as it surely is | `failure`. A program that is started again needs some more time after that. `used` for `busy`: how many seconds of all processors the other programs got |
 | `seen` | When the mixer has answered `look`: when something has changed, once a second, and just after each failure and repair | `life`, and its whole answer in `look`: `mixer/program/src/hands.rs`, `json` |
-| `stands` | When a processor of the computer did nothing for a program that wanted to run | `cpu`, and `late`: for how many seconds. `at` is when it went on |
+| `stands` | When a processor of the computer did nothing for a program that wanted to run | `late`: for how many seconds. `at` is when it went on. `cpu` when a small process of our own had to wait there, and null when it was a thread of the mixer |
 | `wrong` | When this program sees that something can't go on | `why`, in words. The set ends early then |
 | `end` | The last line | `whole`: false when the set was stopped early |
 
@@ -67,6 +67,17 @@ BEFORE = 2.0
 STUCK = 5.0
 # So long after it was chosen, a song is surely read, and the one before is forgotten.
 SETTLED = 15.0
+# Everything above 64 kB goes back to the system as soon as it is free. A song is read in pieces of 256 kB, and otherwise the
+# library of C keeps some of them for later, up to 150 MB after a few songs. Then nobody could see from outside whether a
+# program needs more and more.
+MEMORY = {"MALLOC_MMAP_THRESHOLD_": "65536"}
+# `deck-play` ends by itself when it finds after a longer standstill that its card hasn't asked for 5 s, unless the card asks
+# again just before it looks (`STALLED` in engine/play/src/play.rs). Until that is repaired, no player freezes for longer.
+FROZEN = 4.5
+# With less room than this on the disk of the computer the set ends early, before the tapes of the mixer have filled it.
+ROOM = 1 << 30
+# How often it says that it still plays.
+SAYS = 600
 # How much room there is for logs, on a disk that is easily filled.
 LOGS = 4 << 20
 
@@ -116,6 +127,12 @@ class Logs:
         if not self.mounted:
             # Each program that lives now has been writing to a full disk all its life.
             return True
+        page = os.sysconf("SC_PAGE_SIZE")
+        for name in os.listdir(self.folder):
+            if name.endswith(".txt"):
+                # Memory is given in pages. A few more lines would still fit into the last page of a log.
+                with open(os.path.join(self.folder, name), "ab", buffering=0) as file:
+                    file.write(b"\n" * (-os.fstat(file.fileno()).st_size % page))
         with open(os.path.join(self.folder, "full"), "ab", buffering=0) as file:
             for size in (1 << 16, 1):
                 try:
@@ -165,6 +182,7 @@ class Set:
         # When something was last repaired or started. Until some time after that, nobody can expect anything.
         self.repaired = 0.0
         self.busy = []
+        self.full = None
         self.why = None
 
     def _sizes(self):
@@ -176,17 +194,23 @@ class Set:
             sizes.update(zip(songs, (2 * os.path.getsize(os.path.join(music, file)) for file in sorted(os.listdir(music)))))
         return sizes
 
-    def _song(self, who, at):
-        """The song that is on this deck, and since when it should be there."""
+    def _songs(self, who, at):
+        """How much memory the songs of this player need, or None while one is read. `deck-play` keeps the first song of a run
+        for its report, so a second one comes on top of it, also when it is the same one again. Before the second one nobody
+        needs to know it: that one brings 6 MB more, once."""
         life = max((life for life in self.plan["lives"][who] if life["at"] - LEAD <= at), key=lambda life: life["at"], default=None)
         if life is None:
-            return None, at
-        found = life["first"], life["at"]
+            return None
+        gone = [(one["at"], one["at"] + one["lasts"]) for one in self.plan["failures"] if (one["what"], one["who"]) == ("stick", who)]
+        needs, since = None, life["at"]
         for line in life["script"].splitlines():
             when, _, action = line.strip().partition(" ")
             if action.startswith("load ") and life["at"] + float(when) <= at:
-                found = action[5:].strip(), life["at"] + float(when)
-        return found
+                since = life["at"] + float(when)
+                # Without its stick a player keeps what it has, and nobody here knows what that is.
+                there = not any(out <= since <= back for out, back in gone)
+                needs = self.sizes[life["first"]] + self.sizes[action[5:].strip()] if there else None
+        return needs if at - since > SETTLED else None
 
     # Programs.
 
@@ -196,7 +220,7 @@ class Set:
         # The mixer ends when its input ends. A player reads none.
         given = subprocess.PIPE if who == "mixer" else subprocess.DEVNULL
         self.log("starts", who=who, life=self.lives[who], **more)
-        self.programs[who].process = subprocess.Popen(list(map(str, command)), stdin=given, stdout=out, stderr=out)
+        self.programs[who].process = subprocess.Popen(list(map(str, command)), stdin=given, stdout=out, stderr=out, env={**os.environ, **MEMORY})
         os.close(out)
         self.running.add(who)
         self.repaired = self.log.now()
@@ -210,6 +234,7 @@ class Set:
         command = [MIXER, "--at", self.at, "--rate", RATE, "--block", BLOCK, "--piece", PIECE, "--late", LATE]
         command += [*(["--drift", self.drift] if self.drift else []), *(["--save", keep] if self.save else [])]
         self._start("mixer", command, self.logs.path(f"{name}.txt", since, until), folder=name)
+        self.waits = watch.Waits(self.programs["mixer"].process.pid)
         self.hands.mixer_starts(self.lives["mixer"])
 
     def start_player(self, who, life):
@@ -345,9 +370,8 @@ class Set:
                 self.ended(who, "alone" if early or who == "mixer" else "end")
                 if early or who == "mixer":
                     return f"{self.name(who)} ended with {code}, and nobody had planned it"
-        for who, problem in [("The hands", self.hands.problem), *self.watchers]:
-            if problem:
-                return problem
+        if problem := self.hands.problem or self.full:
+            return problem
         # What fails now. A player that is away for an hour excuses nobody else.
         failing = {one["who"] or one["what"] for one in self.active.values() if one["what"] not in ("stick", "disk")}
         if self.log.now() - self.repaired < STUCK or failing - {"A", "B"}:
@@ -375,13 +399,15 @@ class Set:
     def timeline(self):
         """What to do when, in the order of time."""
         end = self.plan["seconds"]
-        moments = [(-BEFORE, self.start_mixer, ())]
+        # At the end there is nothing to do but to be there: the last failure can be an hour before it.
+        moments = [(-BEFORE, self.start_mixer, ()), (end, lambda: None, ())]
         for who, lives in self.plan["lives"].items():
             moments += [(life["at"] - LEAD, self.start_player, (who, life)) for life in lives]
         for number, one in enumerate(self.plan["failures"]):
             if one["at"] < end:
                 moments.append((one["at"], self.fail, (number,)))
-                moments.append((min(one["at"] + one["lasts"], end), self.mend, (number,)))
+                lasts = min(one["lasts"], FROZEN) if one["what"] == "freeze" and one["who"] in ("A", "B") else one["lasts"]
+                moments.append((min(one["at"] + lasts, end), self.mend, (number,)))
         return sorted(moments, key=lambda one: one[0])
 
     def play(self, zero=None):
@@ -391,9 +417,8 @@ class Set:
         self.log = Log(os.path.join(self.folder, "events.jsonl"), zero or now() + BEFORE + 0.5)
         self.log("set", at=0, zero=self.log.zero, seed=plan["seed"], seconds=plan["seconds"], rate=RATE, block=BLOCK,
                  piece=PIECE, late=LATE, drift=self.drift)
-        self.hands = Hands(os.path.join(self.at, "hands"), plan["turns"], self.log)
+        self.hands = Hands(os.path.join(self.at, "hands"), plan["turns"], self.log, self._waited)
         self.moved, self.heard = (None, 0.0), {"A": 0.0, "B": 0.0}
-        self.watchers = []
         self.over = threading.Event()
         threads = [threading.Thread(target=one, daemon=True) for one in (self._samples, self._computer)]
         for one in [self.hands, *threads]:
@@ -441,20 +466,31 @@ class Set:
             self.ended("mixer", "end")
         return None
 
+    def _waited(self):
+        """Asked by the hands with each answer, about fifty times a second."""
+        late = self.waits.longest()
+        if late > watch.LATE:
+            self.log("stands", cpu=None, late=round(late, 5))
+
     # Two threads that only look.
 
     def _samples(self):
         with open(os.path.join(self.folder, "samples.jsonl"), "w", buffering=1) as file:
+            says = SAYS
             while not self.over.wait(1):
+                free = shutil.disk_usage(self.folder).free
+                if free < ROOM:
+                    self.full = f"Only {free / 1e9:.1f} GB are free on the disk"
+                if self.log.now() >= says:
+                    print(f"{verdict.clock(says)} are played. {free / 1e9:.1f} GB are free on the disk.", flush=True)
+                    says += SAYS
                 for who in list(self.running):
                     seen, at = watch.look(self.programs[who].process.pid), self.log.now()
                     if not seen:
                         continue
                     more = {"at": round(at, 3), "who": who, "life": self.lives[who]}
                     if who != "mixer":
-                        song, since = self._song(who, at)
-                        # Until it is read, two songs share the memory.
-                        more["song"] = self.sizes.get(song) if at - since > SETTLED else None
+                        more["songs"] = self._songs(who, at)
                     file.write(json.dumps({**more, **seen}) + "\n")
 
     def _computer(self):
@@ -544,6 +580,7 @@ def main():
     parser.add_argument("--no-replay", action="store_true", help="doesn't play again what the mixer has kept")
     parser.add_argument("--keep", help="keeps everything in a new folder. That is 5.4 GB for each hour")
     parser.add_argument("--json", help="writes the results as JSON")
+    parser.add_argument("--events", help="copies plan.json, events.jsonl and samples.jsonl into this new folder, also when something went wrong")
     options = parser.parse_args()
     if options.build:
         build()
@@ -590,6 +627,11 @@ def main():
             with open(options.json, "w") as file:
                 json.dump({"checks": [check._asdict() for check in checks], "table": verdict.table(failures).splitlines()}, file, indent=1)
     finally:
+        if options.events:
+            os.makedirs(options.events)
+            for name in ("plan.json", "events.jsonl", "samples.jsonl"):
+                if os.path.exists(path := os.path.join(guard.folder, name)):
+                    shutil.copy(path, options.events)
         guard.end()
     answers = [check.right for check in checks]
     print("\nNothing was played, and no real device was used.")

@@ -9,8 +9,9 @@ import statistics
 import sys
 import time
 
-# A piece may come 10 ms late, and a block of the card lasts 2.7 ms. What is shorter than this disturbs nobody.
-LATE = 0.0025
+# A block of the card lasts 2.7 ms, and a pause of the computer that is as long can begin up to 1 ms before this process wants
+# to wake up. So what comes less late than this has cost no block.
+LATE = 0.0016
 
 
 def _file(path):
@@ -37,6 +38,25 @@ def look(number):
         return None
 
 
+class Waits:
+    """How long the threads of a program had to wait for a processor, although they wanted to run. Linux counts it itself."""
+
+    def __init__(self, number):
+        self.number, self.before = number, {}
+
+    def longest(self):
+        """The longest wait of one thread since the last question, in seconds."""
+        now = {}
+        try:
+            for one in os.listdir(f"/proc/{self.number}/task"):
+                now[one] = int(_file(f"/proc/{self.number}/task/{one}/schedstat").split()[1])
+        except (OSError, IndexError):
+            # It has ended, or this Linux doesn't count.
+            pass
+        before, self.before = self.before, now
+        return max((wait - before.get(one, wait) for one, wait in now.items()), default=0) / 1e9
+
+
 def is_frozen(number):
     """Whether every thread of a program stands still."""
     try:
@@ -52,14 +72,14 @@ def is_frozen(number):
 MORE = {"private": 300_000, "threads": 0, "files": 0}
 
 
-def grows(samples):
-    """What a program needs more of in the last quarter of these samples than in the second one: name, before, after. They
-    are the values in the middle, so a short peak changes nothing. A slow growth moves all of them."""
+def grows(samples, songs=0):
+    """What a program needs more of in the last quarter of these samples than in the second one: name, before, after. `songs` is
+    how many bytes its songs can change by themselves. They are the values in the middle, so a short peak changes nothing. A slow growth moves all of them."""
     quarter = len(samples) // 4
     found = []
     for name, more in MORE.items():
         before, after = (statistics.median(one[name] for one in part) for part in (samples[quarter : 2 * quarter], samples[-quarter:]))
-        if after - before > more:
+        if after - before > more + (songs if name == "private" else 0):
             found.append((name, before, after))
     return found
 
