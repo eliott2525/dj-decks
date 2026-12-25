@@ -803,6 +803,7 @@ def _sent(evening, players):
         (count("holes"), "holes"), (len(presses), f"presses that counted at another moment, {latest(presses)}"),
         (len(loads), f"songs that came late from the stick while another one played, {latest(loads)}"),
         (count("late_hands"), f"times a hand on the wheel was read late, {latest([late for one in players for late in one.get('late_hands_at') or ()])}"),
+        (sum(bool(one.get("again")) for one in players), "times a player measured the delay of its card again"),
     ]:
         text += f", {many:,} {what}" if many else ""
     # Some can't be compared, or not to their end.

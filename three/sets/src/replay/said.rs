@@ -37,7 +37,8 @@ impl Sent {
             "unknown": self.unknown, "gave_up": self.gave_up, "guessed": self.guessed.get(),
             "started": self.started, "planned": self.planned, "came": self.came, "arrived": self.arrived,
             "frames": self.frames, "same": self.same, "lost": self.lost,
-            "earlier": self.earlier, "holes": self.holes, "holes_alone": self.alone, "placed": self.placed,
+            "earlier": self.earlier, "again": self.again.map(|again| [again.to, again.earlier]),
+            "holes": self.holes, "holes_alone": self.alone, "placed": self.placed,
             "moved": self.moved.iter().map(|(step, one)| late(format!("{:?}", step.what), one)).collect::<Vec<_>>(),
             "late_hands": self.late_hands.len(),
             "late_hands_at": self.late_hands.iter().map(|one| late("hand".into(), one)).collect::<Vec<_>>(),
@@ -75,6 +76,13 @@ impl std::fmt::Display for Sent {
             self.holes.len(),
             self.placed
         )?;
+        if let Some(again) = self.again {
+            writeln!(
+                f,
+                "    from its frame {} on each press counts {} frames earlier, because it has measured the delay of its card again",
+                again.to, again.earlier
+            )?;
+        }
         if !self.alone.is_empty() {
             writeln!(
                 f,
