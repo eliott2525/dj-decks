@@ -89,7 +89,7 @@ app.part('side', () => {
   const side = document.getElementById('side'), lists = document.getElementById('lists')
   const icon = path => `<svg viewBox="0 0 22 22" aria-hidden="true"><path d="${path}"/></svg>`
   lists.innerHTML = `
-    <button class="item" data-key="all">${icon('M8 16V5l10-2v11M8 16a2.6 2.6 0 1 1-5 0 2.6 2.6 0 0 1 5 0ZM18 14a2.6 2.6 0 1 1-5 0 2.6 2.6 0 0 1 5 0Z')}<span class="cut">All music</span><em></em></button>
+    <div class="item" role="link" data-key="all">${icon('M8 16V5l10-2v11M8 16a2.6 2.6 0 1 1-5 0 2.6 2.6 0 0 1 5 0ZM18 14a2.6 2.6 0 1 1-5 0 2.6 2.6 0 0 1 5 0Z')}<span class="cut">All music</span><em></em></div>
     <h2 id="ownTitle">Playlists</h2>
     <div id="own" role="group" aria-labelledby="ownTitle"></div>
     <button class="item" id="fresh">${icon('M11 5v12M5 11h12')}<span class="cut">New playlist</span></button>
@@ -280,8 +280,10 @@ app.part('side', () => {
     pictures()
   }, { root: lists })
 
+  // A playlist is a link and no button. A button that was clicked takes the space bar, and that has to stay Play.
   function build(box) {
-    const row = app.element('<div class="pl"><button class="item" tabindex="-1"><span class="quilt"></span><span class="cut"></span><em></em></button></div>')
+    const row = app.element(`<div class="pl"><div class="item" role="${box === thrown ? 'button' : 'link'}" tabindex="-1">
+      <span class="quilt"></span><span class="cut"></span><em></em></div></div>`)
     if (box === own) app.element(`<button class="more" tabindex="-1" aria-haspopup="menu">${icon('M5 11h.01M11 11h.01M17 11h.01')}</button>`, row)
     if (box !== thrown) watch.observe(row)
     return row
@@ -421,6 +423,8 @@ app.part('side', () => {
     // One without its key yet opens by itself.
     else if (!(key in drafts) || born.has(key)) app.browse(item.dataset.key)
   }
+  // These leave the keys where they are.
+  lists.onmousedown = event => { if (event.target.closest('button') || thrown.contains(event.target)) event.preventDefault() }
   lists.ondblclick = event => { if (own.contains(event.target) && event.target.closest('.item')) rename(listOf(event.target)) }
   lists.addEventListener('contextmenu', event => {
     if (!own.contains(event.target) || event.target.matches('input')) return
@@ -444,6 +448,7 @@ app.part('side', () => {
       if (to?.dataset.key) app.browse(to.dataset.key)
     } else if (event.key === 'F2') { if (key) rename(key) }
     else if (['Backspace', 'Delete'].includes(event.key)) { if (key && !event.repeat) remove(key) }
+    else if (event.key === 'Enter' && !item.matches('button')) item.click()
     else return
     event.preventDefault()
     event.stopPropagation()
@@ -472,7 +477,7 @@ app.part('side', () => {
     }
   }
   app.receive(lists, {
-    lists: true, scroll: lists,
+    lists: true, scroll: () => lists,
     over(load, event) {
       const at = aim(load, event)
       mark(at)

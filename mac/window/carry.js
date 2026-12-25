@@ -19,7 +19,7 @@
     return around.width && x >= around.left && x < around.right && y >= around.top && y < around.bottom
   })
 
-  app.receive = (element, { over = () => true, leave = () => {}, drop, scroll = null, lists = false }) =>
+  app.receive = (element, { over = () => true, leave = () => {}, drop, scroll = () => null, lists = false }) =>
     places.push({ element, over, leave, drop, scroll, lists })
 
   app.carry = (event, load) => {
@@ -51,8 +51,8 @@
     const next = under(at, load), takes = next?.over(load, at) ? next : null
     if (hand.place && hand.place !== takes) hand.place.leave(load)
     hand.place = takes
-    // Past the edge, the last place still scrolls.
-    if (next) hand.sheet = next.scroll ?? (takes && next.element)
+    // Past the edge, such as below the window, the last place still scrolls.
+    if (next) hand.sheet = next.scroll(load)
     else if (hand.sheet) {
       const { left, right } = hand.sheet.getBoundingClientRect()
       if (at.clientX < left || at.clientX >= right) hand.sheet = null

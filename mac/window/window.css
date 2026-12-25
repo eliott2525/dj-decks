@@ -8,9 +8,9 @@ body { display: grid; grid-template: 46px auto minmax(0, 1fr) / 218px minmax(0, 
 #side { grid-area: 1 / 1 / 4 / 2; display: flex; flex-direction: column; background: var(--side); padding: 46px 0 10px; min-height: 0 }
 #lists { flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain; padding: 0 8px } #lists h2 { font-size: 12px; font-weight: 500; color: var(--faint); margin: 16px 10px 5px }
 #in, #out { padding: 0 8px }
-#side button { display: flex; align-items: center; gap: 10px; width: 100%; background: none; color: inherit; height: 36px; padding: 0 10px; text-align: left; border-radius: 10px; font-weight: 600; flex: none }
-#side button:hover { background: #0000000a } #side :is([aria-pressed=true], [aria-current=true]) { background: #0000000f }
-#side em { font-style: normal; font-weight: 400; color: var(--faint); margin-left: auto } #side button:focus-visible { outline-offset: -2px }
+#side :is(button, .item) { display: flex; align-items: center; gap: 10px; width: 100%; background: none; color: inherit; height: 36px; padding: 0 10px; text-align: left; border-radius: 10px; font-weight: 600; flex: none; cursor: pointer }
+#side :is(button, .item):hover { background: #0000000a } #side :is([aria-pressed=true], [aria-current=true]) { background: #0000000f }
+#side em { font-style: normal; font-weight: 400; color: var(--faint); margin-left: auto } #side :is(button, .item):focus-visible { outline-offset: -2px }
 #side svg { width: 18px; height: 18px; margin: 0 3px; flex: none; fill: none; stroke: var(--soft); stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round }
 .pl { position: relative } .pl .cut { flex: 0 1 auto }
 .quilt { display: grid; grid-template: repeat(2, 11px) / repeat(2, 11px); gap: 2px; width: 24px; height: 24px; flex: none; border-radius: 3px; overflow: hidden }
@@ -23,7 +23,7 @@ body { display: grid; grid-template: 46px auto minmax(0, 1fr) / 218px minmax(0, 
 /* Songs go into it, or a playlist goes before or after it. */
 #side .over { box-shadow: inset 0 0 0 2px var(--head); border-radius: 10px } .pl:is(.before, .after)::before { content: ""; position: absolute; z-index: 1; left: 8px; right: 8px; height: 2px; border-radius: 1px; background: var(--head) } .pl.before::before { top: -1px } .pl.after::before { bottom: -1px }
 .choices { position: fixed; z-index: 9; min-width: 150px; padding: 6px; background: var(--float); border: 1px solid var(--line); border-radius: 14px; box-shadow: 0 16px 40px #0003 } #side .choices button { height: 32px; font-weight: 400 } #side .choices button:is(:hover, :focus) { background: var(--up); outline: none }
-.carrying * { cursor: grabbing !important } .carrying #side button:hover { background: none } .carrying #side [aria-current=true] { background: #0000000f } .carrying .pl:hover .more { opacity: 0 } .carrying .pl:hover em { visibility: visible !important }
+.carrying * { cursor: grabbing !important } .carrying #side .item:hover { background: none } .carrying #side [aria-current=true] { background: #0000000f } .carrying .pl:hover .more { opacity: 0 } .carrying .pl:hover em { visibility: visible !important }
 
 /* Songs in the hand */
 #carried { display: flex; align-items: center; gap: 10px; max-width: 300px; min-height: 48px; padding: 6px 16px 6px 6px } #carried .cover { width: 36px; height: 36px; border-radius: 7px } #carried .cover[hidden] + span { padding-left: 10px }
