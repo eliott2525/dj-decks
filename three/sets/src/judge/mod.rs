@@ -141,7 +141,13 @@ impl Verdict {
 impl fmt::Display for Verdict {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         for check in &self.checks {
-            writeln!(f, "{} {}: {}", if check.right { "yes" } else { "NO " }, check.what, check.measured)?;
+            // Too short a set isn't wrong, but nobody may read "yes" where nobody has looked.
+            let word = match check.right {
+                true if check.measured.starts_with("NOT LOOKED AT") => "?  ",
+                true => "yes",
+                false => "NO ",
+            };
+            writeln!(f, "{word} {}: {}", check.what, check.measured)?;
         }
         Ok(())
     }
