@@ -53,6 +53,7 @@ fn a_clock_that_isnt_corrected() {
 #[test]
 fn pieces_that_are_lost_or_changed_over() {
     finds("lost piece", 2, 0.6, How::Calm);
+    finds("the cable changes", 2, 0.6, How::Calm);
     finds("two pieces changed over by the mixer", 2, 0.6, How::Calm);
 }
 
@@ -112,7 +113,7 @@ fn nothing_is_found_where_nothing_is() {
         let night = one(seed, minutes * 60.0, how, None, false);
         // The memory belongs to all tests of this program together.
         assert!(night.verdict.wrong().iter().all(|what| *what == check::MEMORY), "{}", night.verdict);
-        assert_eq!(night.verdict.checks.len(), 23);
+        assert_eq!(night.verdict.checks.len(), 24);
         assert!(night.verdict.checks.iter().any(|one| one.what == check::HEARD));
     }
 }

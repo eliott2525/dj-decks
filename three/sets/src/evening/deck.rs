@@ -16,6 +16,25 @@ pub struct Piece {
     /// The number of its first frame since the player started.
     pub number: u64,
     pub sound: Box<[Frame]>,
+    /// What the player made, in one number. So the judge knows whether the same comes out of the cable.
+    mark: u64,
+}
+
+impl Piece {
+    fn new(number: u64, sound: Box<[Frame]>) -> Piece {
+        Piece { number, mark: Piece::sum(number, &sound), sound }
+    }
+
+    fn sum(number: u64, sound: &[Frame]) -> u64 {
+        sound.iter().fold(number, |sum, [l, r]| {
+            let both = u64::from(l.to_bits()) << 32 | u64::from(r.to_bits());
+            (sum ^ both).wrapping_mul(0x9E37_79B9_7F4A_7C15).rotate_left(29)
+        })
+    }
+
+    pub fn is_as_made(&self) -> bool {
+        Piece::sum(self.number, &self.sound) == self.mark
+    }
 }
 
 /// What comes from the decks of one channel.
@@ -89,7 +108,7 @@ fn one_life<S: Sound>(
             return None;
         }
         sound.piece(begins, &mut out);
-        let piece = Piece { number, sound: out };
+        let piece = Piece::new(number, out);
         number += PIECE as u64;
         slot += 1;
         ticks.next();
