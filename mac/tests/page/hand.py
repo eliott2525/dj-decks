@@ -116,13 +116,20 @@ def listen(page):
 
 
 def settle(page):
-    """After a new size WebKit gives the new height at once, and the widths of the rules for narrow windows only with the
-    next picture. Nobody sees the time between them, but a test could measure in it. So a new size waits for the picture."""
+    """The WebKit of Playwright 1.56 keeps the rules for the width that a page had first, as soon as a style sheet uses
+    `vh`. A style sheet that goes off and on makes it look again. Then the test waits until a picture is drawn. What a real
+    Mac does is in edge_on_a_mac.sh."""
     size = page.set_viewport_size
 
     def resize(viewport):
         size(viewport)
-        page.evaluate('new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)))')
+        page.evaluate("""new Promise(done => {
+          const [sheet] = document.styleSheets
+          sheet.disabled = true
+          document.body.offsetWidth
+          sheet.disabled = false
+          requestAnimationFrame(() => requestAnimationFrame(done))
+        })""")
     page.set_viewport_size = resize
 
 
