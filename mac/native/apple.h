@@ -17,7 +17,7 @@ enum {
     NSBackingStoreBuffered = 2, NSApplicationActivationPolicyRegular = 0, NSModalResponseOK = 1,
     WKNavigationActionPolicyAllow = 1, WKNavigationActionPolicyCancel = 0,
     NSWindowStyleMaskFullSizeContentView = 1 << 15, NSWindowTitleHidden = 1, NSWindowToolbarStyleUnified = 3,
-    NSEventMaskLeftMouseDown = 1 << 1,
+    NSEventTypeLeftMouseDown = 1, NSEventTypeLeftMouseUp = 2, NSEventTypeLeftMouseDragged = 6,
     NSEventModifierFlagControl = 1 << 18, NSEventModifierFlagOption = 1 << 19, NSEventModifierFlagCommand = 1 << 20,
     WKUserScriptInjectionTimeAtDocumentStart = 0
 };
@@ -78,7 +78,7 @@ enum {
 @end
 @interface NSEvent : NSObject
 @property(class, readonly) unsigned long pressedMouseButtons;
-+ (id)addLocalMonitorForEventsMatchingMask:(unsigned long long)mask handler:(NSEvent *(^)(NSEvent *event))handler;
+@property(readonly) unsigned long type;
 @end
 @interface NSMenuItem : NSObject
 - (instancetype)initWithTitle:(NSString *)title action:(SEL)action keyEquivalent:(NSString *)key;
@@ -110,6 +110,7 @@ enum {
 @property(strong) NSToolbar *toolbar;
 @property long toolbarStyle;
 - (instancetype)initWithContentRect:(NSRect)rect styleMask:(unsigned long)mask backing:(unsigned long)backing defer:(BOOL)d;
+- (void)sendEvent:(NSEvent *)event;
 - (BOOL)setFrameAutosaveName:(NSString *)name;
 - (BOOL)setFrameUsingName:(NSString *)name;
 - (BOOL)makeFirstResponder:(id)responder;
@@ -171,6 +172,9 @@ enum {
 - (void)evaluateJavaScript:(NSString *)script completionHandler:(void (^)(id, id))handler;
 - (id)loadFileURL:(NSURL *)page allowingReadAccessToURL:(NSURL *)folder;
 - (id)reload;
+- (void)mouseDown:(NSEvent *)event;
+- (void)mouseDragged:(NSEvent *)event;
+- (void)mouseUp:(NSEvent *)event;
 @property(weak) id navigationDelegate;
 @end
 // The rest is for drop.m.

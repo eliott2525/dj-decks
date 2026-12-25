@@ -182,16 +182,17 @@ const app = (() => {
   function takeSong(song) {
     if (!app.songs.has(song.id)) return
     app.songs.set(song.id, song)
-    app.waves.again(song.id)
+    for (const one of [app.waves, app.covers, app.pictures]) one.again(song.id)
     app.tell('song', song.id)
   }
 
   /* ---------- waveforms and covers ---------- */
 
   // One request for each song, three at a time. Each part says what it shows now with `want(who, ids)`, and what nobody
-  // shows any more is not asked. `first` says whose songs go before the others.
-  function cache(what, fetchOne, first, most) {
-    const kept = new Map(), pending = new Set(), wants = new Map()
+  // shows any more is not asked. `first` says whose songs go before the others. A waveform belongs to its sound and stays
+  // the same. What is in the file, such as a cover, `changes`: the old one is shown until the new one is there.
+  function cache(what, fetchOne, first, most, changes = false) {
+    const kept = new Map(), pending = new Set(), wants = new Map(), old = new Set()
     const capacity = 32 * 1024 * 1024
     let bytes = 0
 
@@ -202,25 +203,28 @@ const app = (() => {
 
     async function load(key) {
       pending.add(key)
-      const found = await fetchOne(key).catch(error => ({ error: error.message }))
+      old.delete(key)
+      const found = await fetchOne(key).catch(error => kept.get(key) ?? { error: error.message })
       pending.delete(key)
+      const same = kept.has(key) && kept.get(key).data === found.data
       forget(key)
       kept.set(key, found)
       bytes += found.data?.length || 0
-      for (const old of [...kept.keys()]) {
+      for (const one of [...kept.keys()]) {
         if (kept.size <= most && bytes <= capacity) break
         // What somebody shows stays. It would be asked again at once, and push out the next one, without an end.
-        if (![...wants.values()].some(set => set.has(old))) forget(old)
+        if (![...wants.values()].some(set => set.has(one))) forget(one)
       }
-      app.tell(what, key)
+      if (!same) app.tell(what, key)
       pump()
     }
 
     function pump() {
-      const order = [...first.map(who => wants.get(who)), ...wants.values()]
-      for (const key of order.flatMap(set => [...set ?? []])) {
+      const order = [...first.map(who => wants.get(who)), ...wants.values()].flatMap(set => [...set ?? []])
+      // What is missing comes before what may only be old.
+      for (const due of [key => !kept.has(key), key => old.has(key)]) for (const key of order) {
         if (pending.size >= 3) return
-        if (!kept.has(key) && !pending.has(key)) load(key)
+        if (due(key) && !pending.has(key)) load(key)
       }
     }
 
@@ -237,9 +241,12 @@ const app = (() => {
         }
         pump()
       },
-      // There was none, and now there may be one.
+      // There was none, and now there may be one. Or there is another one now.
       again(key) {
-        for (const one of key ? [key] : [...kept.keys()]) if (!kept.get(one)?.data) forget(one)
+        for (const one of key ? [key] : [...kept.keys()]) {
+          if (!kept.get(one)?.data) forget(one)
+          else if (changes) old.add(one)
+        }
         pump()
       },
     }
@@ -256,10 +263,10 @@ const app = (() => {
 
   // {data}, an address for an image, empty when the song has none.
   app.covers = cache('cover', async id => ({ data: await app.call('cover', { id, side: 192 }) || '' }),
-    ['deck0', 'deck1'], 400)
+    ['deck0', 'deck1'], 400, true)
 
   // The same, sharp enough for the wall of covers.
-  app.pictures = cache('picture', async id => ({ data: await app.call('cover', { id, side: 400 }) || '' }), [], 120)
+  app.pictures = cache('picture', async id => ({ data: await app.call('cover', { id, side: 400 }) || '' }), [], 120, true)
 
   /* ---------- the decks ---------- */
 

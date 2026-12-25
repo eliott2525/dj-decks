@@ -23,3 +23,4 @@
 #send .sums ul { grid-area: 2 / 2 / 3 / 4; margin: 2px 0 0; padding: 0; list-style: none; max-height: 150px; overflow: auto; overscroll-behavior: contain; font-size: 12px; color: var(--soft) } #send li { padding: 1px 0; overflow-wrap: anywhere }
 #send .alarm { overflow-wrap: anywhere } #send .alarm button { justify-self: start }
 #send > footer > p { min-width: 0; overflow-wrap: anywhere }
+#send > footer.calm button { pointer-events: none }

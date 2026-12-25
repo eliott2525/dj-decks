@@ -96,7 +96,7 @@ jobs:
       # Each one also runs when another one failed. One after the other, because they measure sound as it comes.
       - run: |
           failed=()
-          for file in tests/program/*.py tests/outputs.py; do
+          for file in tests/program/*.py tests/outputs.py tests/songs.py; do
               [[ $file == */session.py ]] && continue
               echo "== $file"
               "$RUNNER_TEMP/window/bin/python" -B -u "$file" || failed+=("$file")
@@ -105,6 +105,7 @@ jobs:
           ((${#failed[@]} == 0))
         env:
           DECKS_PICTURES: shots
+          DECKS_SHOTS: shots
       - uses: actions/upload-artifact@v4
         if: ${{ !cancelled() }}
         with:
