@@ -4,7 +4,7 @@
 #side #folders { position: relative; flex: none; width: auto; height: 22px; padding: 0 10px 0 6px; border-radius: 6px; color: var(--soft); font-size: 12px; font-weight: 400 }
 #side #folders:hover { background: none; color: var(--ink) } #folders::after { content: ""; position: absolute; inset: -11px 0 }
 /* What only the owner can do. It stands under the word, so nothing beside it moves. */
-#folders small { position: absolute; z-index: 1; right: 10px; top: 100%; font-size: 11px; line-height: 11px; white-space: nowrap }
+#side #missing { position: absolute; z-index: 1; right: 0; bottom: 0; width: auto; height: 14px; padding: 0 10px; border-radius: 5px; color: var(--soft); font-size: 11px; font-weight: 400; line-height: 14px; white-space: nowrap } #side #missing:hover { background: none; color: var(--ink) }
 #in .job { height: 44px; padding: 0 2px 2px 13px; align-content: center } #in .job .line { margin-right: 10px }
 #side .job button { width: auto; height: 24px; padding: 0 8px; border-radius: 8px; color: var(--soft) } #side .job button:hover { color: var(--ink) }
 .unseen { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap }
