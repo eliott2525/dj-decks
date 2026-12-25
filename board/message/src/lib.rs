@@ -9,6 +9,7 @@
 mod button;
 mod clock;
 mod message;
+pub mod mixer;
 mod news;
 mod reader;
 

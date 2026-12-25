@@ -86,11 +86,11 @@ fn check(bytes: &[u8], size: usize) -> Result<(), Unreadable> {
     }
 }
 
-fn two(bytes: &[u8], at: usize) -> u16 {
+pub(crate) fn two(bytes: &[u8], at: usize) -> u16 {
     u16::from_le_bytes([bytes[at], bytes[at + 1]])
 }
 
-fn four(bytes: &[u8], at: usize) -> u32 {
+pub(crate) fn four(bytes: &[u8], at: usize) -> u32 {
     u32::from_le_bytes([bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]])
 }
 
