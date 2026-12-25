@@ -479,6 +479,12 @@ class Set:
     # Two threads that only look.
 
     def _samples(self):
+        try:
+            self._sample()
+        except Exception as problem:  # noqa: BLE001 - it also looks whether the disk gets full, so the set can't go on without it
+            self.full = f"Nobody looks at the programs any more: {problem!r}"
+
+    def _sample(self):
         with open(os.path.join(self.folder, "samples.jsonl"), "w", buffering=1) as file:
             says = SAYS
             while not self.over.wait(1):

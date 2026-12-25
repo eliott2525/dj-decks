@@ -14,6 +14,8 @@ import unittest
 
 sys.dont_write_bytecode = True
 
+import guard
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 RUN = os.path.join(HERE, "run.py")
 
@@ -104,6 +106,17 @@ sys.stdin.readline()
             run.kill()
             run.wait()
             self.assertNothingStays()
+
+
+    def test_a_small_disk_behind_a_link_and_a_space(self):
+        real, link = os.path.join(self.folder, "with a space, é"), os.path.join(self.folder, "link")
+        os.mkdir(real)
+        os.symlink(real, link)
+        # So Linux writes it down.
+        written = os.path.realpath(real).replace(" ", "\\040").encode().decode("latin-1")
+        text = f"three-logs {written}/logs tmpfs rw 0 0\nproc /proc proc rw 0 0\nother {written}s/logs tmpfs rw 0 0\n"
+        for folder in (real, link):
+            self.assertEqual(guard.mounted(text, folder), [os.path.join(os.path.realpath(real), "logs")])
 
 
 class Terminal:

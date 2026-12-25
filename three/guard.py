@@ -7,6 +7,7 @@ this run, also what is frozen, and removes the folder. The run itself cleans up 
 
 import json
 import os
+import re
 import secrets
 import shutil
 import signal
@@ -76,18 +77,26 @@ def kill_all(mark, quiet):
     return marked(mark)
 
 
+def mounted(text, folder):
+    """The places inside this folder where something is mounted. `text` is what Linux says in /proc/self/mounts: there each
+    place has its real name, without links, and a space is written as \\040."""
+    places = [re.sub(r"\\([0-7]{3})", lambda one: chr(int(one[1], 8)), line.split()[1]) for line in text.splitlines()]
+    # The names are bytes, and each one was read as a character of its own.
+    places = [os.fsdecode(place.encode("latin-1")) for place in places]
+    return [place for place in places if place.startswith(os.path.realpath(folder) + "/")]
+
+
 def unmount(folder):
     """Takes away the small disks that the run has put into its folder."""
     try:
-        with open("/proc/self/mounts") as file:
-            places = [line.split()[1] for line in file]
+        with open("/proc/self/mounts", encoding="latin-1") as file:
+            text = file.read()
     except OSError:
         # Only Linux has it, and only there a run mounts something.
         return
-    for place in places:
-        if place.startswith(folder + "/"):
-            root = [] if os.getuid() == 0 else ["sudo", "-n"]
-            subprocess.run([*root, "umount", "--lazy", place], check=False)
+    for place in mounted(text, folder):
+        root = [] if os.getuid() == 0 else ["sudo", "-n"]
+        subprocess.run([*root, "umount", "--lazy", place], check=False)
 
 
 def main():
