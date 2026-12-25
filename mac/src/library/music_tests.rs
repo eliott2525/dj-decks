@@ -74,7 +74,7 @@ fn a_missing_song_says_where_it_was_and_comes_back_with_everything() {
     assert_eq!(titles(&mut catalog).len(), 3);
 
     let found = put(&f.root.join("Downloads"), "New name.wav", 1);
-    let places = chosen(&f.dir, &[found.clone()], &json!(gone_id)).unwrap();
+    let places = chosen(&f.dir, std::slice::from_ref(&found), &json!(gone_id)).unwrap();
     let told = look(&f, Look::These { places, all: false });
     assert_eq!((&told["new"], &told["places"]), (&json!(0), &json!([found])));
     look(&f, Look::Folder(f.root.join("elsewhere")));

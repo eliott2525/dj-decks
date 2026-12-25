@@ -2,7 +2,7 @@
 //! connection and the Undo history. Preparation opens its own connection.
 #[cfg(test)]
 pub mod fixture;
-mod music;
+pub mod music;
 #[cfg(test)]
 mod music_tests;
 mod playlists;
@@ -10,7 +10,6 @@ pub mod prepare;
 #[cfg(test)]
 mod tests;
 
-pub use music::{chosen, leave};
 pub use prepare::{Look, News, add, listen, quick};
 
 use base64::prelude::{BASE64_STANDARD, Engine};
