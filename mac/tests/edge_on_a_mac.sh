@@ -50,10 +50,11 @@ setInterval(() => {
   if (seen.length) at.song = middle(seen[0][0])
   const volume = document.querySelector('#sound [role=slider]')
   at.volume = middle(volume)
+  at.Effects = middle(document.querySelector('[aria-controls=effects]'))
   // A place in the top edge with nothing to press near it.
   const free = x => !document.elementFromPoint(x, 12)?.closest('button, input, select, label, canvas, a, [role], [tabindex], #say, #side')
   for (let x = innerWidth - 40; x > 40 && !at.empty; x -= 20) if ([-40, -20, 0, 20, 40].every(n => free(x + n))) at.empty = [x, 12]
-  out.postMessage(JSON.stringify({ view: app.view, open: app.open, size: [innerWidth, innerHeight], presses, at, rate, volume: +volume.ariaValueNow,
+  out.postMessage(JSON.stringify({ view: app.view, open: app.open, size: [innerWidth, innerHeight], presses, at, rate, volume: +volume.ariaValueNow, effects: document.body.classList.contains('more'),
     playing: [0, 1].filter(n => app.moving(n)).length,
     lists: app.playlists.map(one => [one.name, one.ids.length]), carrying: document.body.classList.contains('carrying'),
     typing: document.activeElement.matches('input'), shell: pretend.shell }))
@@ -238,9 +239,19 @@ echo "A double click: from $before to $(bounds)"
 if [[ $before != "$(bounds)" ]]; then result "a double click on the top edge zooms" yes; else result "a double click on the top edge zooms" NO; fi
 heard "the press after a zoom is heard"
 shot zoomed
+hand click $(at Effects)
+check "Effects opens a line of its own" "s['effects']"
 if quit; then result "it quits" yes; else result "it quits" NO; fi
 start
 check "after a restart the same screen is there" "s['view'] == 'one'"
+check "after a restart the line of the effects is still open" "s['effects']"
+shot effects
+hand click $(at Effects)
+check "a click closes it" "not s['effects']"
+check "and the same screen is still there" "s['view'] == 'one'"
+quit
+start
+check "after a restart it is still closed" "not s['effects'] and s['view'] == 'one'"
 echo "Window after the restart: $(bounds)"
 quit
 exit $missed

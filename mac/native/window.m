@@ -108,6 +108,10 @@ static double least(double a, double b) { return a < b ? a : b; }
         NSString *wish = [NSUserDefaults.standardUserDefaults stringForKey:@"AppleActionOnDoubleClick"];
         if ([wish isEqualToString:@"Minimize"]) [self.window performMiniaturize:nil];
         else if (![wish isEqualToString:@"None"]) [self.window performZoom:nil];
+    } else if ([words isEqualToString:@"effects"] || [words isEqualToString:@"no effects"]) {
+        // The line of the effects is open ("effects") or closed ("no effects") until a hand changes it.
+        [NSUserDefaults.standardUserDefaults setObject:words forKey:@"effects"];
+        [self keep:self.view];
     } else {
         [self keep:words];
         [NSUserDefaults.standardUserDefaults setObject:self.view forKey:@"view"];
@@ -127,9 +131,11 @@ static double least(double a, double b) { return a < b ? a : b; }
 - (void)keep:(NSString *)view {
     BOOL known = [view isEqualToString:@"one"] || [view isEqualToString:@"music"];
     self.view = known ? view : @"two";
+    BOOL effects = [[NSUserDefaults.standardUserDefaults stringForKey:@"effects"] isEqualToString:@"effects"];
     [self.content removeAllUserScripts];
     [self.content addUserScript:[[WKUserScript alloc]
-        initWithSource:[NSString stringWithFormat:@"window.decksView = '%@'", self.view]
+        initWithSource:[NSString stringWithFormat:@"window.decksView = '%@'; window.decksEffects = %s",
+                                                  self.view, effects ? "true" : "false"]
          injectionTime:WKUserScriptInjectionTimeAtDocumentStart forMainFrameOnly:YES]];
 }
 
