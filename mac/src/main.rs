@@ -325,7 +325,7 @@ impl App {
                 let heard = mix::test(&request.args);
                 request.reply(Ok(heard));
             }
-            "mixLoad" | "mixHear" => self.library(request),
+            "mixLoad" | "mixHear" => self.library(self.mix.coming(request)),
             op if op.starts_with("mix") => self.mix.page(request),
             "audio" | "stop" | "frames" => {
                 if request.op != "frames" {
