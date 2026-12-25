@@ -259,7 +259,6 @@ fn c3_a_hand_on_a_control_is_no_staircase() {
 /// The desk gives a card 15 ms for the fall of the sound before it stops. A card that asks for long blocks doesn't come by
 /// in that time.
 #[test]
-#[ignore = "open: with blocks of more than 15 ms, changing the output cuts the sound in the middle of a wave"]
 fn c4_an_output_with_long_blocks_ends_without_a_step() {
     let mut lines = Vec::new();
     for block in [256, 512, 1024, 2048, 4096] {

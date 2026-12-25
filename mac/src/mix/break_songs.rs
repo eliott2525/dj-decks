@@ -262,7 +262,6 @@ fn b1_the_last_wish_is_on_the_screen_and_in_the_speaker() {
 
 /// Load, and Play before the file is open. A hand needs 200 ms for that, and a disk that has to wake up needs seconds.
 #[test]
-#[ignore = "open: Play right after a load starts the old song in the room, and the new one is refused"]
 fn b2_play_right_after_a_load_never_starts_the_old_song() {
     let mut t = Trial::new(&[SPEAKERS]);
     t.load(0, level("old", 5.0, 9000), grid(120.0, 0.25));
@@ -310,7 +309,6 @@ fn b3_a_song_that_is_deleted_or_replaced_while_it_loads_plays_to_its_end() {
 }
 
 #[test]
-#[ignore = "open: a file that another program writes into while it loads plays what was written, and nobody says so"]
 fn b4_a_song_that_is_overwritten_while_it_loads_is_not_played_as_if_it_were_fine() {
     let (heard, deck) = meddle(|path| {
         let mut file = fs::OpenOptions::new().write(true).open(path).unwrap();
