@@ -311,3 +311,38 @@ fn i5_everything_at_once_fits_into_a_block() {
         assert!(half < 50.0, "{half} % of a block of {frames} at {rate}");
     }
 }
+
+/// A card with many outputs. Everything after the fourth is silence, and that costs next to nothing.
+#[test]
+fn i6_sixteen_outputs_cost_no_more_than_four() {
+    const BLOCKS: usize = 1000;
+    let mut half = Vec::new();
+    for channels in [4, 16] {
+        let mut best = vec![u128::MAX; BLOCKS];
+        for _ in 0..7 {
+            let mut t = Trial::new(&[("card", channels, 48_000)]);
+            for deck in 0..2 {
+                t.load(deck, sound("n", 9.0, noise(deck as u32 + 1)), grid(124.0, 0.2));
+                t.turn("cue", deck, 1.0);
+            }
+            t.hear("separate");
+            (0..2).for_each(|deck| t.press(deck, "play", Value::Null));
+            t.run(0.3);
+            let (_, stage) = t.bench.runs.lock().unwrap().clone().unwrap();
+            let mut out = vec![1.0; 256 * channels];
+            for best in &mut best {
+                let now = t.bench.now();
+                let start = std::time::Instant::now();
+                stage.fill(&mut out, channels, false, Some(now + 2 * 5_333_333), || now);
+                *best = (*best).min(start.elapsed().as_nanos());
+                t.bench.clock.fetch_add(5_333_333, Ordering::Relaxed);
+            }
+            assert!(out.chunks(channels).any(|frame| frame[0] != 0.0 && frame[2] != 0.0));
+            assert!(out.chunks(channels).all(|frame| frame[4..].iter().all(|n| *n == 0.0)));
+        }
+        best.sort_unstable();
+        half.push(best[BLOCKS / 2] as f64 / 1000.0);
+    }
+    println!("a block of 256 with two decks: {:.1} us on 4 outputs, {:.1} us on 16", half[0], half[1]);
+    assert!(half[1] - half[0] < 53.0, "more than a hundredth of the block: {half:?}");
+}
