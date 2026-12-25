@@ -495,6 +495,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "deck-load"
+version = "0.0.0"
+dependencies = [
+ "blake3",
+ "deck-core",
+ "deck-decode",
+]
+
+[[package]]
 name = "deck-look"
 version = "0.0.0"
 dependencies = [
@@ -568,6 +577,7 @@ dependencies = [
  "deck-catalogue",
  "deck-core",
  "deck-decode",
+ "deck-load",
  "decks-cover",
  "decks-store",
  "decks-types",

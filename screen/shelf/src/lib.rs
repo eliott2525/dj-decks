@@ -2,6 +2,7 @@
 //! waits for it. The rules are in `../SPEC.md`.
 #![forbid(unsafe_code)]
 
+mod bring;
 mod desk;
 mod draw;
 mod folder;
@@ -11,6 +12,9 @@ mod prepared;
 mod shared;
 mod tags;
 mod visit;
+
+pub use bring::{Brought, Coming, Later, Listener};
+pub use tags::Tags;
 
 use deck_catalogue::{Catalogue, Cover, News, Song, SongId, Source, SourceKind};
 use deck_core::{Beats, Track};
@@ -59,7 +63,7 @@ pub enum Step {
     /// Beats that came after `Open`: they were found (rule D8), or the file is now known to be the one that was analysed
     /// (rule D7). `first` is the same as in [`Opened`].
     Beats { bpm: f64, beats: Arc<Beats>, first: Option<u32> },
-    /// The whole file was read. `whole` is false when it was cut or damaged, or the stick went.
+    /// All of it is in memory. `whole` is false when it was cut or damaged, or the stick went.
     End { whole: bool },
     /// It can't be played (rule D3).
     Refused { why: String },
