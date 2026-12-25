@@ -12,9 +12,9 @@ use std::cell::Cell;
 
 const RATE: u64 = 48_000;
 const BLOCK: usize = 128;
-/// From the news of a closed slider until the last bit of its channel is gone: the panel moves no faster than a hand of 50
-/// ms, the mixer needs 30 ms (rule 5), the card asks once in each block, and the news may wait 1 ms.
-const CLOSED_MS: u64 = 85;
+/// From the news of a closed slider until the last bit of its channel is gone: 10 ms in the panel (rule 123), 30 ms in the
+/// mixer (rule 5), one block until the card asks, and 1 ms until the panel is called.
+const CLOSED_MS: u64 = 44;
 
 /// What is wrong on purpose.
 #[derive(Debug, Clone, Copy, PartialEq)]

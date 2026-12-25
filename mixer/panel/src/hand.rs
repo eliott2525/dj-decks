@@ -2,8 +2,12 @@
 
 use crate::Micros;
 
-/// No control moves faster than from end to end in this time. The mixer is measured with such a hand (`mixer/SPEC.md`,
-/// "Clicks"), so whatever arrives late or all at once becomes a move that it is known to follow without a click.
+/// No volume moves faster than from end to end in this time: a gain, an EQ knob, a slider, Blend. So whatever arrives late or
+/// all at once makes no click, and a hand that cuts a track with the slider isn't held back.
+pub const VOLUME_MS: f64 = 10.0;
+
+/// The same for the filter and `LEVEL/DEPTH`, which make more sound of their own. The mixer is measured with this hand
+/// (`mixer/SPEC.md`, "Clicks").
 pub const HAND_MS: f64 = 50.0;
 
 /// After the board was away, a control that would get louder walks to the hand. From end to end it needs this time.
@@ -31,6 +35,8 @@ pub(crate) struct Hand {
     low: f64,
     high: f64,
     kind: Kind,
+    /// From end to end in so many ms, and no faster.
+    fastest: f64,
     /// Where the board last saw the real knob. Nothing until it has said it.
     seen: Option<f64>,
     /// Where the control goes. It is the same place, except after [`Hand::hold`].
@@ -41,8 +47,8 @@ pub(crate) struct Hand {
 }
 
 impl Hand {
-    pub(crate) fn new((low, start, high): (f32, f32, f32), kind: Kind) -> Self {
-        Self { low: low.into(), high: high.into(), kind, seen: None, at: None, behind: 0.0, now: start.into() }
+    pub(crate) fn new((low, start, high): (f32, f32, f32), kind: Kind, fastest: f64) -> Self {
+        Self { low: low.into(), high: high.into(), kind, fastest, seen: None, at: None, behind: 0.0, now: start.into() }
     }
 
     pub(crate) fn is_known(&self) -> bool {
@@ -97,7 +103,7 @@ impl Hand {
     pub(crate) fn step(&mut self, since: Micros) {
         let Some(at) = self.at else { return };
         let part = |longest: Micros, ms: f64| (self.high - self.low) * since.min(longest) as f64 / 1_000.0 / ms;
-        let (walk, hand) = (part(LONGEST_WALK, WALK_MS), part(LONGEST_STEP, HAND_MS));
+        let (walk, hand) = (part(LONGEST_WALK, WALK_MS), part(LONGEST_STEP, self.fastest));
         self.behind -= self.behind.clamp(-walk, walk);
         let to = (at + self.behind).clamp(self.low, self.high);
         // What the end of the way cuts off is not walked any more.

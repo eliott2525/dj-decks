@@ -3,11 +3,11 @@
 #![allow(clippy::disallowed_macros)] // A test may print.
 
 use board_message::mixer::{Choice, KNOBS, Key, Knob, News, PLACES};
-use board_message::{Away, Flags};
+use board_message::{Away, Flags, Why};
 use mixer_bench::measure::{click, frames, hands::long_note, ideal, through};
 use mixer_bench::signals::Random;
 use mixer_core::{Control, Frame, Mixer, Move};
-use mixer_panel::{Marks, Micros, Panel};
+use mixer_panel::{HAND_MS, Marks, Micros, Panel};
 
 const RATE: u32 = 48_000;
 /// The note plays alone until then, so that the echo is full of it.
@@ -50,11 +50,11 @@ fn places(others: &[(Knob, u16)]) -> [u16; KNOBS] {
 /// The start: Cue A on, and perhaps the effect.
 fn start(others: &[(Knob, u16)], effect: Option<Choice>) -> Script {
     let choice = effect.unwrap_or(Choice { effect: 1, channel: 1 });
-    let mut script = vec![
-        (0, News::Here { again: false, waiting: 0, flags: Flags(0), places: Some(places(others)), choice, at: 0 }),
-        (0, News::Down { key: Key::CueA, at: 0 }),
-    ];
-    script.extend(effect.map(|_| (0, News::Down { key: Key::Effect, at: 0 })));
+    let here = News::Here { again: false, waiting: 0, flags: Flags(0), places: Some(places(others)), choice, at: 0 };
+    let mut script = vec![(0, here)];
+    for key in [Some(Key::CueA), effect.map(|_| Key::Effect)].into_iter().flatten() {
+        script.extend([(0, News::Down { key, at: 0 }), (0, News::Up { key, at: 0, why: Why::Finger })]);
+    }
     script
 }
 
@@ -123,7 +123,10 @@ fn moves(wire: Wire, script: &Script, seconds: f64) -> Vec<Move> {
 fn loudest(wire: Wire, script: &Script, after: f64, hz: f64) -> f64 {
     let seconds = BEFORE + after;
     let note = long_note(hz, 1.0, RATE, frames(seconds, RATE));
-    let heard = through(&mut Mixer::new(RATE), &moves(wire, script, seconds), &note);
+    let moves = moves(wire, script, seconds);
+    let moved = moves.iter().any(|m| m.at >= frames(BEFORE, RATE) as u64);
+    assert!(moved, "nothing moved, so there was nothing to hear");
+    let heard = through(&mut Mixer::new(RATE), &moves, &note);
     piece(&heard.room).max(piece(&heard.phones))
 }
 
@@ -177,7 +180,10 @@ fn all_knobs(wire: Wire, hands: &[f64]) -> Vec<(String, f64, f64)> {
             script.extend(hand(wire, knob, way, seconds));
             let db = loudest(wire, &script, after, hz);
             let filter = knob == Knob::FilterA;
-            let limit = if filter { (perfect_filter(way, seconds, after, hz) + 3.0).max(-80.0) } else { -80.0 };
+            // The panel makes a hand of 50 ms out of a quicker one.
+            let slowest = if wire.raw { 0.0 } else { HAND_MS / 1e3 };
+            let limit =
+                if filter { (perfect_filter(way, seconds.max(slowest), after, hz) + 3.0).max(-80.0) } else { -80.0 };
             if db - limit > worst.2 {
                 worst = (format!("{name}, {way:?}, {hz} Hz, {seconds} s"), db, db - limit);
             }
@@ -201,17 +207,28 @@ fn within_the_limit(wire: Wire, hands: &[f64]) {
     assert!(all.iter().all(|(_, _, over)| *over <= 0.0), "{wire:?}");
 }
 
+/// From very slow to quicker than any hand. What is quicker than the panel allows comes out as the quickest move that it does.
 #[test]
 fn no_hand_makes_a_click() {
-    within_the_limit(REAL, &[0.05, 0.3, 2.0]);
+    within_the_limit(REAL, &[0.001, 0.01, 0.05, 0.3, 2.0]);
 }
 
-/// The card asks four times as often, or half as often, and the knobs are perfect.
 #[test]
 fn neither_the_block_nor_the_steps_are_heard() {
     within_the_limit(PERFECT, &[0.05]);
     within_the_limit(Wire { block: 256, ..REAL }, &[0.05]);
-    within_the_limit(Wire { block: 512, ..REAL }, &[0.05]);
+}
+
+/// A card that asks for 512 frames or more reads its controls too seldom for the filter and `LEVEL/DEPTH`. All others stay
+/// within the limit.
+#[test]
+fn long_blocks_are_only_heard_in_the_filter_and_the_effect() {
+    for block in [512, 1024] {
+        for (name, db, over) in all_knobs(Wire { block, ..REAL }, &[0.05]) {
+            println!("{block}: {name:<55} {db:7.1} dB, {over:+6.1} to its limit");
+            assert!(over <= 0.0 || name.starts_with("Filter") || name.starts_with("LEVEL"), "{block}: {name}");
+        }
+    }
 }
 
 /// Everything that a hand did in 10 ms or in 100 ms comes at once.
@@ -221,12 +238,21 @@ fn a_gap_makes_no_click() {
     within_the_limit(Wire { gap: (0.02, 0.1), ..REAL }, &[0.05, 0.3]);
 }
 
-/// The measure hears a hand that is quicker than the panel allows.
+/// Without the panel's rule for the fastest hand, the measure hears a click after a gap and with a hand of 1 ms.
 #[test]
-fn without_the_panel_a_gap_is_a_click() {
-    let all = all_knobs(Wire { gap: (0.02, 0.1), raw: true, ..REAL }, &[0.05]);
-    println!("{all:?}");
-    assert!(all.iter().filter(|(_, _, over)| *over > 0.0).count() >= 6, "{all:?}");
+fn without_the_panel_there_are_clicks() {
+    for (wire, hand, bad) in [
+        (Wire { gap: (0.02, 0.1), raw: true, ..REAL }, 0.05, ["Filter", "LEVEL/DEPTH"]),
+        (Wire { raw: true, ..REAL }, 0.001, ["Gain", "LEVEL/DEPTH"]),
+    ] {
+        let all = all_knobs(wire, &[hand]);
+        for (name, db, over) in &all {
+            println!("without: {name:<55} {db:7.1} dB, {over:+6.1} to its limit");
+        }
+        for bad in bad {
+            assert!(all.iter().any(|(name, _, over)| name.starts_with(bad) && *over > 3.0), "{bad} in {wire:?}");
+        }
+    }
 }
 
 /// The board comes back, and every knob stands at the other end: some fall at once, the others walk.
@@ -253,10 +279,9 @@ fn a_reconnect_makes_no_click() {
     }
 }
 
-/// Buttons and switches. The mixer follows a press as it follows a jump (rule 6), so a press can't be quieter than the same
-/// press without the panel. Two at the same moment may add up.
+/// Buttons and switches jump, and the mixer follows them (rule 6). Two of them can move at the same moment.
 #[test]
-fn buttons_and_switches_are_as_quiet_as_the_mixer_can() {
+fn no_button_and_no_switch_makes_a_click() {
     let at = micros(BEFORE);
     let chosen = |effect, channel| News::Chosen { choice: Choice { effect, channel }, at };
     let press = |key| News::Down { key, at };
@@ -282,5 +307,6 @@ fn buttons_and_switches_are_as_quiet_as_the_mixer_can() {
         script.push((at, news));
         let [low, high] = [50.0, 100.0].map(|hz| loudest(REAL, &script, 0.9, hz));
         println!("{name:<40} {low:7.1} dB at 50 Hz, {high:7.1} dB at 100 Hz");
+        assert!(low.max(high) < -80.0, "{name}");
     }
 }

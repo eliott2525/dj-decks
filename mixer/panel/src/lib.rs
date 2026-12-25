@@ -26,7 +26,7 @@ mod panel;
 mod say;
 
 pub use effect::{BEATS, LONGEST_MS, SHORTEST_MS};
-pub use hand::{HAND_MS, LONGEST_STEP, WALK_MS};
+pub use hand::{HAND_MS, LONGEST_STEP, VOLUME_MS, WALK_MS};
 pub use marks::{Mark, Marks};
 pub use panel::Panel;
 pub use say::{Say, name};
