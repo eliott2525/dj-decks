@@ -44,12 +44,24 @@ struct Bench {
     /// Blocks that the card asks for before `open` returns, as a real one may, and the first channel of them.
     early: AtomicU64,
     first: Mutex<Vec<f32>>,
+    /// What the next device turns out to be when it opens, in place of what was asked for.
+    becomes: Mutex<Option<&'static str>>,
     /// The last number of the first channel before a card stopped.
     last: AtomicU32,
     opens: AtomicU64,
+    /// Goes up when everything is pulled out and plugged in again. A card from before is dead then, whatever its name.
+    plugs: AtomicU64,
 }
 
-struct Pulled(Arc<Bench>, bool);
+struct Pulled(Arc<Bench>, u64);
+
+fn place(id: &str) -> Place {
+    match id {
+        "built-in speakers" => Place::Speakers,
+        "all at once" => Place::Several,
+        _ => Place::Unknown,
+    }
+}
 
 impl Outputs for Arc<Bench> {
     fn now(&self) -> Nanos {
@@ -62,6 +74,7 @@ impl Outputs for Arc<Bench> {
             name: r.id.into(),
             channels: r.channels,
             default: i == 0,
+            place: place(r.id),
         };
         self.rows.lock().unwrap().iter().enumerate().map(row).collect()
     }
@@ -80,7 +93,8 @@ impl Outputs for Arc<Bench> {
 
     fn open(&self, id: Option<&str>, stage: &Arc<Stage>) -> Result<(Opened, Box<dyn Card>), String> {
         let row = self.rows.lock().unwrap().iter().find(|r| id.is_none_or(|id| id == r.id)).cloned();
-        let row = row.ok_or("No sound output is connected.")?;
+        let mut row = row.ok_or("No sound output is connected.")?;
+        row.id = self.becomes.lock().unwrap().take().unwrap_or(row.id);
         check_rate(row.id, f64::from(row.rate))?;
         stage.restart(row.rate);
         let mut runs = self.runs.lock().unwrap();
@@ -88,7 +102,6 @@ impl Outputs for Arc<Bench> {
         *runs = Some((row.clone(), stage.clone()));
         self.opens.fetch_add(1, Ordering::Relaxed);
         let mut first = self.first.lock().unwrap();
-        first.clear();
         for _ in 0..self.early.load(Ordering::Relaxed) {
             let mut out = vec![0.0; BLOCK * row.channels];
             let now = self.now();
@@ -97,17 +110,33 @@ impl Outputs for Arc<Bench> {
             self.clock.fetch_add(length, Ordering::Relaxed);
             first.extend(out.iter().step_by(row.channels));
         }
-        let device = Device { id: row.id.into(), name: row.id.into(), channels: row.channels, default: true };
-        Ok((Opened { device, rate: row.rate, block: BLOCK as u32 }, Box::new(Pulled(self.clone(), id.is_none()))))
+        let device = Device {
+            id: row.id.into(),
+            name: row.id.into(),
+            channels: row.channels,
+            default: true,
+            place: place(row.id),
+        };
+        Ok((
+            Opened { device, rate: row.rate, block: BLOCK as u32 },
+            Box::new(Pulled(self.clone(), self.plugs.load(Ordering::Relaxed))),
+        ))
     }
 }
 
 impl Card for Pulled {
-    fn changed(&mut self) -> bool {
+    fn look(&mut self) -> Seen {
+        if self.1 != self.0.plugs.load(Ordering::Relaxed) {
+            return Seen::Lost;
+        }
         let runs = self.0.runs.lock().unwrap();
         let now = &runs.as_ref().unwrap().0;
         let rows = self.0.rows.lock().unwrap();
-        rows.iter().find(|r| self.1 || r.id == now.id) != Some(now)
+        match rows.iter().find(|r| r.id == now.id) {
+            Some(row) if row == now => Seen::Fine,
+            Some(row) if row.channels == now.channels => Seen::Again,
+            _ => Seen::Lost,
+        }
     }
 }
 
@@ -120,6 +149,8 @@ impl Drop for Pulled {
 struct Trial {
     bench: Arc<Bench>,
     desk: Desk,
+    /// When the thread of the desk comes by, for the tests that count that too.
+    next: Nanos,
 }
 
 /// A stereo file of 16 bits with the same number on both sides.
@@ -166,7 +197,7 @@ impl Trial {
     fn new(rows: &[(&'static str, usize, u32)]) -> Self {
         let bench = Arc::new(Bench::default());
         bench.clock.store(1_000_000_000, Ordering::Relaxed);
-        let mut trial = Self { desk: Desk::new(Box::new(bench.clone())), bench };
+        let mut trial = Self { desk: Desk::new(Box::new(bench.clone())), bench, next: 0 };
         trial.plug(rows);
         trial.ask("mixOpen", json!({})).unwrap();
         trial
@@ -227,6 +258,61 @@ impl Trial {
     fn listen(&self) -> Listen {
         self.desk.shared.listen()
     }
+
+    /// The owner chooses what to hear, and says that only their headphones are on this output.
+    fn hear(&mut self, to: &str) {
+        let args = self.said(to);
+        self.ask("mixListen", args).unwrap();
+    }
+
+    /// The question for this output, with the answer that only headphones play it.
+    fn said(&self, to: &str) -> Value {
+        json!({"to": to, "alone": self.desk.opened})
+    }
+
+    fn choose(&mut self, id: &str) {
+        self.ask("mixOutput", json!({"id": id})).unwrap();
+    }
+
+    /// Time passes, and the desk looks at the outputs.
+    fn wait(&mut self, nanos: u64) {
+        self.bench.clock.fetch_add(nanos, Ordering::Relaxed);
+        self.desk.tick();
+    }
+
+    /// The first block after a sleep.
+    fn sleep(&mut self) -> Vec<f32> {
+        let (row, stage) = self.bench.runs.lock().unwrap().clone().unwrap();
+        let now = self.bench.now();
+        let mut out = vec![1.0; BLOCK * row.channels];
+        stage.fill(&mut out, row.channels, true, None, || now);
+        out
+    }
+
+    fn opens(&self) -> u64 {
+        self.bench.opens.load(Ordering::Relaxed)
+    }
+
+    fn note(&mut self) -> String {
+        self.desk.state()["note"]["text"].as_str().unwrap().into()
+    }
+
+    /// Nothing runs, both decks are paused, and an hour with these outputs changes nothing: it waits for a choice.
+    fn waits(&mut self, rows: &[(&'static str, usize, u32)]) {
+        let opens = self.opens();
+        self.plug(rows);
+        for _ in 0..20 {
+            self.wait(LOOK);
+            self.ask("mixOpen", json!({})).unwrap();
+        }
+        self.wait(3600 * 1_000_000_000);
+        let state = self.desk.state();
+        assert!(state["output"].is_null() && self.bench.runs.lock().unwrap().is_none(), "{state}");
+        assert_eq!((self.opens(), self.listen()), (opens, Listen::Room));
+        for deck in state["decks"].as_array().unwrap().iter().filter(|deck| !deck.is_null()) {
+            assert_eq!(deck["state"], "paused");
+        }
+    }
 }
 
 fn loudest(sound: &[f32]) -> f32 {
@@ -255,7 +341,7 @@ fn cue_never_reaches_the_room() {
     // Twins: the same hands, but deck B has noise in one and silence in the other. The room can't tell them apart.
     let twins = |listen: &str, rows| {
         [cueing(rows, noise(2)), cueing(rows, silence)].map(|mut t| {
-            t.ask("mixListen", json!({"to": listen})).unwrap();
+            t.hear(listen);
             t.run(0.1);
             t.run(0.5)
         })
@@ -277,32 +363,62 @@ fn cue_never_reaches_the_room() {
 }
 
 #[test]
-fn another_output_or_fewer_channels_bring_back_the_room() {
-    for to in ["phones", "split"] {
-        // The headphones are pulled out, and the system goes on with the speakers.
+fn a_lost_output_waits_for_a_choice() {
+    for to in ["room", "phones", "split"] {
+        // The headphones are pulled out while both decks play, and the speakers are there.
         let mut t = cueing(&[PHONES, SPEAKERS], noise(2));
-        t.ask("mixListen", json!({"to": to})).unwrap();
-        t.run(0.1);
-        t.press(0, "play", Value::Null);
-        t.run(0.1);
+        t.hear(to);
+        t.run(0.2);
+        let place = t.place(1);
         t.plug(&[SPEAKERS]);
         t.run(0.6);
-        assert_eq!(t.listen(), Listen::Room);
-        let state = t.desk.state();
-        assert_eq!(state["output"]["id"], "speakers");
-        assert!(state["note"]["text"].as_str().unwrap().contains("room again"), "{state}");
-        // Deck A is paused, and deck B plays with Cue on: the speakers must be silent.
-        assert_eq!(state["decks"][1]["state"], "playing");
+        assert!(t.note().contains("headphones was disconnected"), "{}", t.note());
+        assert!((t.place(1) - place) / (RATE as f64) < 0.7);
+        t.waits(&[SPEAKERS]);
+        // Also when the same headphones come back.
+        t.waits(&[PHONES, SPEAKERS]);
+        assert!(t.ask("mixPress", json!({"deck": 0, "press": "play"})).is_err());
+        let said = t.said(to);
+        assert!(t.ask("mixListen", said).is_err());
+
+        // Chosen: the room, and nothing plays before Play. Deck B with Cue on is not on the speakers.
+        t.choose("speakers");
+        assert_eq!((t.listen(), loudest(&t.run(0.5)[0])), (Listen::Room, 0.0));
+        t.press(1, "play", Value::Null);
         assert_eq!(loudest(&t.run(0.5)[0]), 0.0);
+        // What was said about the headphones doesn't count here.
+        assert_eq!(t.desk.state()["output"]["alone"], false);
+        assert!(t.ask("mixListen", json!({"to": "phones"})).is_err());
+        assert_eq!(loudest(&t.run(0.3)[0]), 0.0);
+        t.press(0, "play", Value::Null);
+        assert!(loudest(&t.run(0.3)[0]) > 0.4);
+    }
+}
+
+#[test]
+fn a_card_with_other_channels_is_another_output() {
+    // An Aggregate Device that loses its first part still has four outputs, but 3 and 4 are now other wires. More channels
+    // can mean the same.
+    for channels in [1, 2, 3, 4, 8] {
+        let mut t = cueing(&[("interface", 6, 48_000)], noise(2));
+        t.hear("separate");
+        t.run(0.2);
+        t.plug(&[("interface", channels, 48_000)]);
+        t.run(0.6);
+        t.waits(&[("interface", channels, 48_000)]);
+        t.choose("interface");
+        assert_eq!(t.listen(), Listen::Room);
+        t.press(1, "play", Value::Null);
+        assert!(t.run(0.5).iter().all(|heard| loudest(heard) == 0.0), "{channels}");
+        assert_eq!(t.ask("mixListen", json!({"to": "separate"})).is_ok(), channels > 3);
     }
 
-    // The same interface comes back with two outputs. Even the blocks before anyone looks are the room alone.
+    // The blocks before anyone looks have the room alone, also when the card asks for fewer channels from one to the next.
     let mut t = cueing(&[FOUR], noise(2));
-    t.ask("mixListen", json!({"to": "separate"})).unwrap();
+    t.hear("separate");
     t.press(0, "play", Value::Null);
     t.run(0.1);
-    let stage = t.desk.stage.clone();
-    let clock = t.bench.now();
+    let (stage, clock) = (t.desk.stage.clone(), t.bench.now());
     for channels in [1, 2, 3] {
         // At full volume on four outputs, and in the next block there are fewer.
         for _ in 0..4 {
@@ -312,11 +428,253 @@ fn another_output_or_fewer_channels_bring_back_the_room() {
         stage.fill(&mut narrow, channels, false, None, || clock);
         assert!(narrow.iter().all(|n| *n == 0.0), "{channels}");
     }
-    t.plug(&[("interface", 2, 48_000)]);
-    t.run(0.6);
+}
+
+#[test]
+fn a_card_with_four_outputs_never_has_the_headphones_on_one_and_two() {
+    let mut t = cueing(&[FOUR], noise(2));
+    for to in ["phones", "split"] {
+        let said = t.said(to);
+        let why = t.ask("mixListen", said).unwrap_err();
+        assert!(why.contains("Separate outputs"), "{why}");
+        assert!(t.desk.state()["output"]["never"][to].is_string());
+    }
+    // Even if somebody got past that.
+    for listen in [Listen::Phones, Listen::Split] {
+        t.desk.shared.set_listen(listen);
+        t.press(0, "play", Value::Null);
+        t.run(0.1);
+        assert!(t.run(0.3).iter().all(|heard| loudest(heard) == 0.0), "{listen:?}");
+        t.press(0, "play", Value::Null);
+    }
+}
+
+#[test]
+fn the_headphones_mix_on_a_shared_output_needs_a_yes() {
+    let mut t = cueing(&[PHONES, SPEAKERS], noise(2));
+    for to in ["phones", "split"] {
+        assert!(t.ask("mixListen", json!({"to": to})).is_err());
+        for wrong in [json!(true), json!("yes"), json!(0), json!(2)] {
+            assert!(t.ask("mixListen", json!({"to": to, "alone": wrong})).is_err());
+        }
+        assert_eq!(t.listen(), Listen::Room);
+    }
+    t.hear("phones");
+    // Said once, it counts for going back and forth.
+    for to in ["split", "room", "phones"] {
+        t.ask("mixListen", json!({"to": to})).unwrap();
+        t.run(0.1);
+    }
+    // Another output that the owner chooses, and back: they are asked again.
+    for id in ["speakers", "headphones"] {
+        t.choose(id);
+        assert_eq!((t.listen(), t.desk.state()["output"]["alone"].clone()), (Listen::Room, json!(false)));
+        assert!(t.ask("mixListen", json!({"to": "phones"})).is_err());
+    }
+    assert!(loudest(&t.run(0.2)[0]) > 0.4, "the decks play on when the owner chooses another output");
+    // The same output, chosen once more, changes nothing.
+    t.hear("phones");
+    let opens = t.opens();
+    for id in ["headphones", ""] {
+        t.choose(id);
+        assert_eq!((t.listen(), t.opens()), (Listen::Phones, opens));
+    }
+}
+
+/// The answer to the question is on its way while another output opens, or the same one opens again.
+#[test]
+fn a_late_answer_counts_for_no_other_output() {
+    for (id, opens) in [("speakers", true), ("call", false)] {
+        let mut t = cueing(&[PHONES, SPEAKERS, ("call", 1, 16_000)], noise(2));
+        let late = t.said("phones");
+        assert_eq!(t.ask("mixOutput", json!({"id": id})).is_ok(), opens);
+        assert!(t.ask("mixListen", late).is_err());
+        assert_eq!((t.listen(), t.desk.state()["output"]["alone"].clone()), (Listen::Room, json!(false)));
+    }
+    // The question was open when the computer fell asleep, and nothing but the room was heard.
+    let mut t = cueing(&[PHONES], noise(2));
+    let late = t.said("phones");
+    t.sleep();
+    assert!(t.ask("mixListen", late).is_err());
     assert_eq!(t.listen(), Listen::Room);
-    assert_eq!(loudest(&t.run(0.5)[0]), 0.0);
-    assert!(t.ask("mixListen", json!({"to": "separate"})).is_err());
+}
+
+/// The plug moves while the owner reads the question, and nobody has looked since.
+#[test]
+fn an_answer_counts_only_if_the_output_is_still_the_same() {
+    for (rows, plugs) in
+        [(&[SPEAKERS][..], 0), (&[("headphones", 2, 96_000), SPEAKERS][..], 0), (&[PHONES, SPEAKERS][..], 1)]
+    {
+        let mut t = cueing(&[PHONES, SPEAKERS], noise(2));
+        t.press(0, "play", Value::Null);
+        t.run(0.2);
+        let late = t.said("phones");
+        t.plug(rows);
+        t.bench.plugs.fetch_add(plugs, Ordering::Relaxed);
+        assert!(t.ask("mixListen", late).is_err(), "{rows:?}");
+        assert_eq!(t.listen(), Listen::Room);
+        assert!(t.run(0.3).iter().all(|heard| loudest(heard) == 0.0), "{rows:?}");
+    }
+}
+
+#[test]
+fn known_speakers_never_get_the_headphones_mix() {
+    let mut t = Trial::new(&[]);
+    for (id, channels, all) in [
+        ("built-in speakers", 2, true),
+        ("built-in speakers", 6, true),
+        ("all at once", 2, false),
+        ("all at once", 4, false),
+    ] {
+        t.plug(&[(id, channels, 48_000)]);
+        t.choose(id);
+        for to in ["phones", "split", "separate"] {
+            let said = t.said(to);
+            // Several devices with four outputs together can have headphones on the second one.
+            let fits = !all && to == "separate" && channels > 3;
+            assert_eq!(t.ask("mixListen", said).is_ok(), fits, "{to} on {id} with {channels}");
+            assert_eq!(t.desk.state()["output"]["never"][to].is_null(), fits);
+        }
+        assert!(t.desk.state()["output"]["never"]["room"].is_null());
+        t.plug(&[]);
+        t.wait(LOOK);
+    }
+}
+
+/// Pulled out and replaced in the half second before anybody looked, and then the new one doesn't open. The old one must
+/// not go on.
+#[test]
+fn a_failed_choice_never_brings_back_an_output_that_is_gone() {
+    const CALL: (&str, usize, u32) = ("call", 1, 16_000);
+    // Gone, or back under the same name. Speakers can be on it now.
+    for (rows, plugs) in [(&[SPEAKERS, CALL][..], 0), (&[PHONES, SPEAKERS, CALL][..], 1)] {
+        let mut t = cueing(&[PHONES, SPEAKERS], noise(2));
+        t.plug(rows);
+        t.bench.plugs.fetch_add(plugs, Ordering::Relaxed);
+        assert!(t.ask("mixOutput", json!({"id": "call"})).is_err());
+        t.waits(&[PHONES, SPEAKERS]);
+    }
+}
+
+/// The look before a choice finds something. It must not say that the owner still has to choose, or that the sound stays.
+#[test]
+fn a_choice_before_the_next_look_says_what_is_true() {
+    let mut t = cueing(&[PHONES, SPEAKERS], noise(2));
+    t.plug(&[SPEAKERS]);
+    t.choose("speakers");
+    assert_eq!(t.note(), "headphones was disconnected or changed. Both decks are paused.");
+    assert_eq!((t.deck(0)["state"].clone(), t.deck(1)["state"].clone()), (json!("paused"), json!("paused")));
+    // The Mac takes the speakers, and the owner chooses them too.
+    let mut t = cueing(&[PHONES, SPEAKERS], noise(2));
+    t.plug(&[SPEAKERS, PHONES]);
+    t.choose("speakers");
+    assert_eq!((t.note(), t.deck(0)["state"].clone()), (String::new(), json!("playing")));
+}
+
+#[test]
+fn after_a_sleep_the_headphones_mix_is_gone_from_the_first_number_on() {
+    for to in ["phones", "split"] {
+        let mut t = cueing(&[PHONES], noise(2));
+        t.press(0, "play", Value::Null);
+        t.hear(to);
+        t.run(0.2);
+        let late = t.said(to);
+        assert_eq!(loudest(&t.sleep()), 0.0);
+        let (row, stage) = t.bench.runs.lock().unwrap().clone().unwrap();
+        let now = t.bench.now();
+        // The press was on its way when the computer fell asleep, and comes in between.
+        t.desk.shared.set_listen(Listen::Phones);
+        let mut out = vec![1.0; BLOCK * row.channels];
+        stage.fill(&mut out, row.channels, false, None, || now);
+        assert_eq!(loudest(&out), 0.0);
+        // The owner presses before the desk has looked. They have to say it again.
+        // What they said before the sleep comes late, and counts no more.
+        assert!(t.ask("mixListen", late).is_err());
+        assert!(t.ask("mixListen", json!({"to": to})).is_err());
+        assert!(t.note().contains("slept"), "{}", t.note());
+        assert_eq!(loudest(&t.run(0.5)[0]), 0.0);
+        t.hear(to);
+        assert!(loudest(&t.run(0.2)[0]) > 0.4);
+    }
+    // Outputs of its own can't have become something else.
+    let mut t = cueing(&[FOUR], noise(2));
+    t.hear("separate");
+    t.sleep();
+    t.run(0.1);
+    assert_eq!(t.listen(), Listen::Separate);
+}
+
+#[test]
+fn another_rate_opens_the_same_output_again() {
+    for (row, to, after) in [
+        (PHONES, "room", Listen::Room),
+        (PHONES, "phones", Listen::Room),
+        (PHONES, "split", Listen::Room),
+        (FOUR, "separate", Listen::Separate),
+    ] {
+        let mut t = cueing(&[row], noise(2));
+        t.hear(to);
+        t.run(0.1);
+        t.plug(&[(row.0, row.1, 96_000)]);
+        t.run(0.6);
+        let state = t.desk.state();
+        assert_eq!((&state["output"]["rate"], &state["decks"][0]["state"]), (&json!(96_000), &json!("playing")));
+        assert_eq!((t.listen(), t.opens()), (after, 2));
+        assert_eq!(t.note().contains("without Cue"), to != "room" && to != "separate");
+        assert!(loudest(&t.run(0.2)[0]) > 0.4, "the room plays on");
+    }
+    // At a rate that can't be used, it is as good as gone.
+    let mut t = cueing(&[PHONES, SPEAKERS], noise(2));
+    t.hear("phones");
+    t.plug(&[("headphones", 2, 16_000), SPEAKERS]);
+    t.run(0.6);
+    assert!(t.note().contains("16 kHz"), "{}", t.note());
+    t.waits(&[PHONES, SPEAKERS]);
+}
+
+/// The system may switch to other headphones, a television or a call at any time. A mix stays where it is.
+#[test]
+fn another_output_of_the_system_changes_nothing() {
+    let mut t = Trial::new(&[SPEAKERS]);
+    t.load(0, sound("a", 20.0, noise(1)), grid(120.0, 0.5));
+    t.press(0, "play", Value::Null);
+    let opens = t.opens();
+    for rows in [&[PHONES, SPEAKERS][..], &[("call", 1, 16_000), SPEAKERS], &[SPEAKERS], &[SPEAKERS, PHONES]] {
+        t.plug(rows);
+        t.run(0.6);
+        assert_eq!((&t.desk.state()["output"]["id"], t.opens()), (&json!("speakers"), opens));
+        assert!(loudest(&t.run(0.3)[0]) > 0.4);
+    }
+    assert_eq!(t.note(), "Your Mac plays through headphones now. Decks stays on speakers.");
+    assert_eq!(t.desk.state()["follows"], false);
+    // Until the owner wants it.
+    t.plug(&[PHONES, SPEAKERS]);
+    t.choose("");
+    let state = t.desk.state();
+    assert_eq!((&state["output"]["id"], &state["follows"]), (&json!("headphones"), &json!(true)));
+}
+
+/// Between the list on the page and the choice, the plug has moved. The card asks for blocks before anybody knows.
+#[test]
+fn an_output_that_became_another_one_before_it_opens_gets_nothing() {
+    for plays in [false, true] {
+        let mut t = cueing(&[SPEAKERS, PHONES], noise(2));
+        if !plays {
+            t.plug(&[]);
+            t.run(0.6);
+            t.plug(&[SPEAKERS, PHONES]);
+        }
+        t.bench.early.store(6, Ordering::Relaxed);
+        t.bench.becomes.lock().unwrap().replace("headphones#speakers");
+        assert!(t.ask("mixOutput", json!({"id": "headphones"})).is_err());
+        assert_eq!(loudest(&t.bench.first.lock().unwrap()), 0.0, "not one block with sound");
+        if plays {
+            assert_eq!(t.desk.state()["output"]["id"], "speakers");
+            assert!(loudest(&t.run(0.2)[0]) > 0.4, "the output that played goes on");
+        } else {
+            t.waits(&[SPEAKERS, PHONES]);
+        }
+    }
 }
 
 #[test]
@@ -324,17 +682,33 @@ fn without_any_output_the_decks_pause_and_stay_paused() {
     let mut t = cueing(&[PHONES], noise(2));
     t.plug(&[]);
     t.run(0.6);
-    assert!(t.desk.state()["output"].is_null());
-    assert_eq!(t.deck(0)["state"], "paused");
-    assert_eq!(t.deck(1)["state"], "paused");
     assert!(t.ask("mixPress", json!({"deck": 0, "press": "play"})).is_err());
-    t.plug(&[SPEAKERS]);
-    t.bench.clock.fetch_add(LOOK, Ordering::Relaxed);
-    assert!(t.desk.tick());
-    let heard = t.run(0.5);
-    assert_eq!(loudest(&heard[0]), 0.0);
+    assert!(t.ask("mixOutput", json!({"id": ""})).is_err());
+    t.waits(&[]);
+    t.waits(&[SPEAKERS]);
+    t.choose("");
+    assert_eq!(loudest(&t.run(0.5)[0]), 0.0);
     t.press(0, "play", Value::Null);
     assert!(loudest(&t.run(0.3)[0]) > 0.4);
+}
+
+/// Mix opens without any output, or with one that can't be used. One that comes later doesn't open by itself.
+#[test]
+fn a_first_output_that_does_not_open_waits_too() {
+    for (rows, why) in [(&[][..], "No sound output"), (&[("call", 1, 16_000), SPEAKERS], "16 kHz")] {
+        let mut t = Trial::new(rows);
+        assert!(t.desk.state()["trouble"].as_str().unwrap().contains(why));
+        t.waits(&[SPEAKERS]);
+        t.choose("speakers");
+        assert_eq!((&t.desk.state()["output"]["id"], &t.desk.state()["trouble"]), (&json!("speakers"), &Value::Null));
+    }
+    // Chosen earlier, and gone while Mix was closed.
+    let mut t = Trial::new(&[SPEAKERS, PHONES]);
+    t.choose("headphones");
+    t.ask("mixClose", json!({})).unwrap();
+    t.plug(&[SPEAKERS]);
+    t.ask("mixOpen", json!({})).unwrap();
+    t.waits(&[SPEAKERS]);
 }
 
 #[test]
@@ -344,12 +718,10 @@ fn a_play_on_a_dead_output_does_not_start_later() {
     // The cable is already out, and nobody has noticed yet.
     t.plug(&[]);
     t.press(0, "play", Value::Null);
-    t.bench.clock.fetch_add(LOOK, Ordering::Relaxed);
-    t.desk.tick();
+    t.wait(LOOK);
     assert_eq!((&t.desk.state()["output"], &t.deck(0)["state"]), (&Value::Null, &json!("paused")));
     t.plug(&[SPEAKERS]);
-    t.bench.clock.fetch_add(LOOK, Ordering::Relaxed);
-    t.desk.tick();
+    t.choose("speakers");
     assert_eq!(loudest(&t.run(0.5)[0]), 0.0);
 }
 
@@ -382,12 +754,16 @@ fn an_output_that_does_not_open_leaves_the_music_alone() {
     let state = t.desk.state();
     assert_eq!((&state["output"]["id"], &state["decks"][0]["state"]), (&json!("headphones"), &json!("playing")));
     assert!(loudest(&t.run(0.2)[0]) > 0.4);
-    // An output that the owner chose stays, also when the system takes another one.
-    t.plug(&[PHONES, SPEAKERS]);
-    t.ask("mixOutput", json!({"id": "headphones"})).unwrap();
-    t.plug(&[SPEAKERS, PHONES]);
-    t.run(0.6);
-    assert_eq!(t.desk.state()["output"]["id"], "headphones");
+    // With the headphones mix on, the room comes back in its place, and the words say so.
+    t.hear("phones");
+    let why = t.ask("mixOutput", json!({"id": "call"})).unwrap_err();
+    assert!(why.ends_with("You hear the room again, without Cue."), "{why}");
+    assert_eq!((t.listen(), t.desk.state()["output"]["alone"].clone()), (Listen::Room, json!(false)));
+    // On four outputs the headphones stay on theirs.
+    let mut t = cueing(&[FOUR, ("call", 1, 16_000)], noise(2));
+    t.hear("separate");
+    assert!(t.ask("mixOutput", json!({"id": "call"})).unwrap_err().ends_with("a call."));
+    assert_eq!(t.listen(), Listen::Separate);
 }
 
 #[test]
@@ -598,7 +974,7 @@ fn the_callback_never_asks_for_memory() {
     let mut t = cueing(&[FOUR], noise(2));
     t.press(1, "tempo", json!(0.03));
     t.press(0, "loop", json!(1.0));
-    t.ask("mixListen", json!({"to": "separate"})).unwrap();
+    t.hear("separate");
     let (row, stage) = t.bench.runs.lock().unwrap().clone().unwrap();
     // Longer than a piece too.
     for frames in [1, 64, 256, 5000] {
@@ -634,6 +1010,9 @@ fn a_panic_in_the_callback_ends_with_the_next_card() {
 /// Written by somebody who didn't build the desk, to break it.
 #[path = "desk_attack.rs"]
 mod attack;
+
+#[path = "pull_the_cable.rs"]
+mod pull_the_cable;
 
 /// The outputs of the Mac, with a pretend CoreAudio below them.
 #[cfg(target_os = "linux")]
