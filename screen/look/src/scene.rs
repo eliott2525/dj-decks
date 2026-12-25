@@ -30,6 +30,8 @@ pub struct Deck {
     pub status: Status,
     /// What is heard now: where the line of now stands.
     pub state: State,
+    /// It plays, or something that was pressed can still start it, whatever is heard now.
+    pub plays: bool,
     /// In track frames.
     pub place: f64,
     /// The track that is heard. `None`: the deck is empty.
@@ -86,8 +88,9 @@ pub struct Other {
 }
 
 impl Scene {
+    /// It is heard, or it will be in a moment: a song that is loaded now takes a track away that was started (rule Q2).
     pub fn playing(&self) -> bool {
-        matches!(self.deck.state, State::Playing | State::Previewing)
+        self.deck.plays || matches!(self.deck.state, State::Playing | State::Previewing)
     }
 
     /// The BPM that is heard, with the tempo in it.
