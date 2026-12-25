@@ -494,7 +494,8 @@ pub mod spy {
     pub static STEPS: AtomicU64 = AtomicU64::new(0);
     static RATE: AtomicU64 = AtomicU64::new(48_000);
     static COUNT: AtomicU64 = AtomicU64::new(0);
-    static LINES: [[AtomicU64; 8]; ROOM] = [const { [const { AtomicU64::new(0) }; 8] }; ROOM];
+    static LINES: [[AtomicU64; 9]; ROOM] = [const { [const { AtomicU64::new(0) }; 9] }; ROOM];
+    static BEFORE: AtomicU64 = AtomicU64::new(0);
     static WALL: [AtomicU64; BINS] = [const { AtomicU64::new(0) }; BINS];
     static CPU: [AtomicU64; BINS] = [const { AtomicU64::new(0) }; BINS];
 
@@ -522,20 +523,28 @@ pub mod spy {
         (super::now(), cpu, usage)
     }
 
+    fn begun_of(wall: u64) -> i64 {
+        wall as i64
+    }
+
     pub fn end((wall, cpu, before): (u64, u64, [i64; 18]), frames: usize, ahead: i64) {
+        let leaves = (begun_of(wall) + ahead) as u64;
         let begun = wall;
         let wall = super::now() - wall;
         let cpu = self::cpu() - cpu;
         let after = usage();
         let length = frames as u64 * 1_000_000_000 / RATE.load(Relaxed);
+        let last = BEFORE.swap(leaves, Relaxed);
+        let left = if last == 0 { 0 } else { (leaves.saturating_sub(last) + length / 2) / length };
+        let left = left.saturating_sub(1);
         for (bins, took) in [(&WALL, wall), (&CPU, cpu)] {
             bins[((took * 20 / length) as usize).min(BINS - 1)].fetch_add(1, Relaxed);
         }
-        if wall * 5 > length || ahead <= 0 {
+        if wall * 5 > length || ahead <= 0 || left > 0 {
             let at = COUNT.load(Relaxed);
             if let Some(line) = LINES.get(at as usize) {
                 let faults = [8, 9, 17].map(|n: usize| (after[n] - before[n]) as u64);
-                for (to, n) in line.iter().zip([begun, wall, cpu, length, faults[0], faults[1], faults[2], ahead as u64]) {
+                for (to, n) in line.iter().zip([begun, wall, cpu, length, faults[0], faults[1], faults[2], ahead as u64, left]) {
                     to.store(n, Relaxed);
                 }
                 COUNT.store(at + 1, std::sync::atomic::Ordering::Release);
@@ -556,9 +565,9 @@ pub mod spy {
                     std::thread::sleep(std::time::Duration::from_secs(1));
                     let count = COUNT.load(std::sync::atomic::Ordering::Acquire).min(ROOM as u64);
                     for line in &LINES[done..count as usize] {
-                        let [begun, wall, cpu, length, minor, major, switches, ahead] = line.each_ref().map(|n| n.load(Relaxed));
+                        let [begun, wall, cpu, length, minor, major, switches, ahead, left] = line.each_ref().map(|n| n.load(Relaxed));
                         let ms = |n: u64| n as f64 / 1e6;
-                        let _ = writeln!(file, "slow at={:.3} wall={:.2} cpu={:.2} of={:.2} minor={minor} major={major} switches={switches} ahead={:.2}",
+                        let _ = writeln!(file, "slow at={:.3} wall={:.2} cpu={:.2} of={:.2} minor={minor} major={major} switches={switches} left={left} ahead={:.2}",
                             begun as f64 / 1e9, ms(wall), ms(cpu), ms(length), ahead as i64 as f64 / 1e6);
                     }
                     done = count as usize;

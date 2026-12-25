@@ -56,9 +56,10 @@ pull() {
 
 sysctl hw.model hw.ncpu hw.memsize machdep.cpu.brand_string; vm_stat | head -8
 control() { "$app/Contents/MacOS/Decks" --control "$1"; }
-echo "SCENE alone $(date -u +%T)"
-control 15
-sleep 1
+control 125 &
+sleep .5
+control 125 &
+sleep 5
 open "$app"
 for _ in $(seq 40); do places=$(said places) && [[ -n $places ]] && break; sleep 1; done
 if [[ -z $places || $places == *nowhere* ]]; then
@@ -84,10 +85,6 @@ hand press $(place ear)
 sleep 3
 # Until the end of the 20 seconds nothing else runs here. In run 51720535046, 7 of the 8 late blocks came within about two
 # seconds of a picture of the screen, and none in the 20 seconds after it.
-one=$(said mix)
-echo "SCENE together $(date -u +%T)"
-control 32 &
-sleep 2
 one=$(said mix)
 echo "Nothing else from $(date -u +%T)"
 sleep 20
@@ -122,16 +119,15 @@ for _ in 1 2 3; do screencapture -x "$to/mix.png"; sleep 2; done
 three=$(said mix)
 echo "MEASURED: three pictures of the screen made $(($(of gaps "$three") - $(of gaps "$two"))) blocks late. $(said lates)"
 
-top -l 2 -n 12 -stats command,cpu,mem | tail -13
-wait %1 2> /dev/null || wait
-echo "SCENE hidden $(date -u +%T)"
+echo "SCENE hands again $(date -u +%T)"
+for way in 40 -40 40 -40; do pull volume $way; pull filter $((-way)); sleep .5; done
+echo "SCENE quiet again $(date -u +%T) $(said mix)"
+sleep 15
+echo "SCENE hidden $(date -u +%T) $(said mix)"
 perl -e 'alarm shift; exec @ARGV' 15 osascript -e 'tell application "System Events" to set visible of process "Decks" to false' && echo "hidden"
-sleep 2
-four=$(said mix)
-control 22
-five=$(said mix)
-echo "$four"; echo "$five"; said lates
-echo "SCENE end $(date -u +%T)"; vm_stat | head -8
+sleep 20
+echo "SCENE end $(date -u +%T) $(said mix)"; vm_stat | head -8
+wait
 osascript -e 'tell application "Decks" to quit'
 for _ in $(seq 20); do alive || break; sleep 0.5; done
 if alive; then result "it quits while both decks play" NO; else result "it quits while both decks play" yes; fi
