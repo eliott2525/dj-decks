@@ -339,9 +339,10 @@ async def owner(browser, root):
             pop = page.locator('#question')
             if not await pop.is_visible():
                 await page.locator('#at').click()
-            sure = pop.get_by_text('It’s ')
-            if await sure.count():
-                await sure.click()
+            # The next question is drawn a moment later, so wait for the button that belongs to it.
+            sure = {'Check key': 'It’s ', 'Check beats': 'It’s right', 'Check first beat': 'It’s right'}.get(note)
+            if sure:
+                await pop.get_by_text(sure).click()
             else:
                 # The deck does this: the owner puts the first beat of a bar under the line there.
                 await page.evaluate("id => app.change('edit', { id, field: 'grid', value: { ...app.songs.get(id).grid, bar: true } }).then(() => {})", id)
