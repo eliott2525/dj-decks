@@ -58,16 +58,33 @@ static double least(double a, double b) { return a < b ? a : b; }
     }
 }
 
+// When the window takes over a press, WebKit never sees the hand let go. Then the next press is no new one for the page.
+- (void)letGo {
+    if (NSEvent.pressedMouseButtons & 1) {
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 16 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{ [self letGo]; });
+        return;
+    }
+    [self.web mouseUp:[NSEvent mouseEventWithType:NSEventTypeLeftMouseUp location:self.press.locationInWindow modifierFlags:0
+        timestamp:NSProcessInfo.processInfo.systemUptime windowNumber:self.window.windowNumber context:nil
+        eventNumber:self.press.eventNumber clickCount:1 pressure:0]];
+}
+
 // What the page asks of its window: a hand at its top edge moves or zooms it, or the page shows another screen.
 - (void)hand:(NSString *)words {
     if ([words isEqualToString:@"move"]) {
         // The hand can have let go before the message came.
         if (self.press && NSEvent.pressedMouseButtons & 1) [self.window performWindowDragWithEvent:self.press];
+#ifdef LET_GO
+        if (self.press) [self letGo];
+#endif
     } else if ([words isEqualToString:@"zoom"]) {
         // What a double click on a title bar does is a choice in the settings of the Mac.
         NSString *wish = [NSUserDefaults.standardUserDefaults stringForKey:@"AppleActionOnDoubleClick"];
         if ([wish isEqualToString:@"Minimize"]) [self.window performMiniaturize:nil];
         else if (![wish isEqualToString:@"None"]) [self.window performZoom:nil];
+#ifdef LET_GO
+        if (self.press) [self letGo];
+#endif
     } else if ([words isEqualToString:@"effects"] || [words isEqualToString:@"no effects"]) {
         // The line of the effects is open ("effects") or closed ("no effects") until a hand changes it.
         [NSUserDefaults.standardUserDefaults setObject:words forKey:@"effects"];

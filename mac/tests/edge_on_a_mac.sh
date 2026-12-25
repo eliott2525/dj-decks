@@ -39,6 +39,12 @@ async function begin() {
   for (const n of [0, 1]) app.press(n, 'play')
 }
 addEventListener('pointerdown', () => { presses++ }, true)
+const events = []
+for (const type of ['pointerdown', 'pointermove', 'pointerup', 'pointercancel', 'mousedown', 'mouseup', 'click']) addEventListener(type, e => {
+  if (type === 'pointermove' && e.button < 0) return
+  const name = e.target.className?.baseVal ?? e.target.className ?? ''
+  events.push(`${type}:${e.button}/${e.buttons}@${Math.round(e.clientX)},${Math.round(e.clientY)}(${(e.target.localName ?? 'window') + '.' + name})`.replaceAll(' ', '.'))
+}, true)
 setInterval(() => {
   if (!window.pretend || typeof app === 'undefined' || !app.ready) return
   if (!begun) begin()
@@ -54,7 +60,7 @@ setInterval(() => {
   const free = x => !document.elementFromPoint(x, 12)?.closest('button, input, select, label, canvas, a, [role], [tabindex], #say, #side')
   for (let x = innerWidth - 40; x > 40 && !at.empty; x -= 20) if ([-40, -20, 0, 20, 40].every(n => free(x + n))) at.empty = [x, 12]
   out.postMessage(JSON.stringify({ view: app.view, open: app.open, size: [innerWidth, innerHeight], presses, at, rate, effects: document.body.classList.contains('more'),
-    notice: !document.getElementById('say').hidden,
+    notice: !document.getElementById('say').hidden, events,
     playing: [0, 1].filter(n => app.moving(n)).length,
     lists: app.playlists.map(one => [one.name, one.ids.length]), carrying: document.body.classList.contains('carrying'),
     typing: document.activeElement.matches('input'), shell: pretend.shell }))
@@ -162,11 +168,14 @@ true_soon() {
     done
     return 1
 }
-check() { if true_soon "$2"; then result "$1" yes; else result "$1" "NO: $(ask "{k: s[k] for k in s if k != 'at'}")"; fi; }
+check() { if true_soon "$2"; then result "$1" yes; else result "$1" "NO: $(ask "{k: s[k] for k in s if k not in ('at', 'events')}")"; fi; }
 at() { ask "'%d %d' % tuple(s['at']['$1'])"; }
+seen=0
+log() { sleep 0.3; echo "EVENTS after $1: $(ask "'  '.join(s['events'][$seen:])")"; seen=$(ask "len(s['events'])"); }
 shot() { screencapture -x -o -l "$(hand window | cut -d' ' -f1)" "$to/$1.png"; }
 bounds() { hand window | cut -d' ' -f2-; }
 start() {
+    seen=0
     rm -f "$said"
     open "$app"
     for _ in $(seq 40); do [[ $(ask "'size' in s") == True ]] && break; sleep 0.25; done
@@ -203,35 +212,46 @@ rate() { sleep 2.2; echo "Pictures a second, $1: $(ask "s['rate']")"; }
 rate "two decks"
 shot two
 if moved "the sidebar" 130 20; then result "the top of the sidebar moves the window" yes; else result "the top of the sidebar moves the window" NO; fi
+log "moving the sidebar"
 if moved "the top bar" $(at empty); then result "the empty top bar moves the window" yes; else result "the empty top bar moves the window" NO; fi
+log "moving the top bar"
 hand click $(at Library)
+log "hand click Library"
 check "a click on Library in the title bar opens it" "s['view'] == 'music'"
 if moved "the button" $(at Library) still; then result "a button in the title bar doesn’t move the window" yes; else result "a button in the title bar doesn’t move the window" NO; fi
+log "moving the button"
 rate library
 shot music
 hand key 18 command
+log "hand key 18 command"
 check "Command-1 shows one deck" "s['view'] == 'one'"
 rate "one deck"
 shot one
 hand key 45 command
+log "hand key 45 command"
 check "Command-N begins a new playlist" "s['typing']"
 hand key 53
+log "hand key 53"
 check "Escape ends it" "not s['typing'] and len(s['lists']) == 6"
 hand carry $(at song) $(at Warm-up) &
 sleep 1.4 && shot carry
 wait
+log carry
 check "a song in the hand of a Mac goes into a playlist" "dict(s['lists'])['Warm-up'] == 41"
 hand key 6 command
+log "hand key 6 command"
 check "Command-Z takes it out again, once" "dict(s['lists'])['Warm-up'] == 40 and dict(s['lists'])['Friday at the Cellar'] == 24"
 # A notice lies over the top bar for four seconds.
 true_soon "not s['notice']" || true_soon "not s['notice']"
 before=$(bounds)
 hand double $(at empty)
+log "hand double empty"
 sleep 1.5
 echo "A double click: from $before to $(bounds)"
 if [[ $before != "$(bounds)" ]]; then result "a double click on the top edge zooms" yes; else result "a double click on the top edge zooms" NO; fi
 shot zoomed
 hand click $(at Effects)
+log "hand click Effects"
 check "Effects opens a line of its own" "s['effects']"
 if quit; then result "it quits" yes; else result "it quits" NO; fi
 start
@@ -239,6 +259,7 @@ check "after a restart the same screen is there" "s['view'] == 'one'"
 check "after a restart the line of the effects is still open" "s['effects']"
 shot effects
 hand click $(at Effects)
+log "hand click Effects"
 check "a click closes it" "not s['effects']"
 check "and the same screen is still there" "s['view'] == 'one'"
 quit
