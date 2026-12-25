@@ -11,6 +11,7 @@
 //! - `faults` puts mistakes in on purpose, to see whether the judge finds them.
 
 pub mod dice;
+pub mod judge;
 pub mod plan;
 
 /// Frames per second of everything here.
