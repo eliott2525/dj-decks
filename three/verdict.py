@@ -6,7 +6,6 @@ everything there again, and was anything missing that nobody had planned? Whethe
 of `sets replay`."""
 
 import bisect
-import itertools
 import math
 import re
 from collections import namedtuple
@@ -258,7 +257,7 @@ class Evening:
         """The part of the set in which a computer without time could be the reason of a gap."""
         some, until = 0.0, 0.0
         for at, late in self.stands:
-            if late > STOOD_PIECE:
+            if late > STOOD_PIECE or self.still(at - AROUND, at, STOOD_BLOCK) >= 2 * STOOD_PIECE:
                 some += max(0.0, min(at + AROUND, self.end) - max(at - AROUND, until))
                 until = max(until, at + AROUND)
         return some / max(self.end, 1)
@@ -266,13 +265,18 @@ class Evening:
     def still(self, since, until, least=STOOD_PIECE):
         """For how long processors stood still in this time, all in all. Two at the same time count once."""
         # Each of them is written down when it is over.
-        some = self.stands[bisect.bisect_left(self.stands, (since, 0)) :]
-        some = itertools.takewhile(lambda one: one[0] <= until + 10, some)
+        some = self.stands[bisect.bisect_left(self.stands, (since, 0)) : bisect.bisect_right(self.stands, (until + 10, math.inf))]
         total, over = 0.0, since
         for begun, ended in sorted((at - late, at) for at, late in some if late >= least):
             total += max(0.0, min(ended, until) - max(begun, over))
             over = max(over, ended)
         return total
+
+    def late_pieces(self, since, until):
+        """Whether the computer can have made a piece late in this time. A piece may be 10 ms late. What one standstill takes of that
+        comes back slowly, so many short ones one after the other are as bad as a long one."""
+        long = self.stood(since - AROUND, until + AROUND) > STOOD_PIECE
+        return long or self.still(since - AROUND, until + JUST_AFTER, STOOD_BLOCK) >= 2 * STOOD_PIECE
 
     def lost_a_block(self, at):
         """Why the card can have missed a block that the mixer has counted by now."""
@@ -284,7 +288,7 @@ class Evening:
     def reason(self, at, what):
         """Why this can be missing at this moment: `planned`, `busy` when the computer had no time, or None. `what` is `A`, `B`,
         or CARD for what the players have nothing to do with."""
-        return self.planned(at, what) or ("busy" if self.stood(at - AROUND, at + AROUND) > STOOD_PIECE else None)
+        return self.planned(at, what) or ("busy" if self.late_pieces(at, at) else None)
 
     def planned(self, at, what, since=None):
         """Why this can be missing at this moment, or since that one, when somebody planned it: `planned`, or None."""
@@ -306,7 +310,7 @@ class Evening:
             slows = one.kind == "busy" or (one.kind, one.who) == ("freeze", who)
             if slows and one.begins is not None and one.begins - 0.01 <= until and self._until(one) + BACK >= since:
                 return "planned"
-        if self.stood(since - AROUND, until + AROUND) > STOOD_PIECE:
+        if self.late_pieces(since, until):
             return "busy"
         return "busy" if any(since - AROUND <= at <= until + AROUND and late >= STOOD_BLOCK for at, late in self.waits[who]) else None
 
@@ -562,8 +566,9 @@ def code(checks):
 # What the judge also finds when a computer has no time for the programs, and how long it may last then, on top of the standstill.
 # Everything else must be right even then. The names are the ones in `three/sets/src/judge/mod.rs`. The judge knows the
 # standstills itself, and has left out what a short one explains.
+BLOCKS = "the card gets every block that it asks for"
 NEEDS_TIME = {
-    "the card gets every block that it asks for": 0.01,
+    BLOCKS: 0.01,
     "no piece is missing or in the wrong place without a reason": HEARD_AGAIN,
     "no sound ends without a reason": HEARD_AGAIN,
     "the room isn't silent without a reason": HEARD_AGAIN,
@@ -594,7 +599,7 @@ def _excused(evening, check, later):
     if check["what"] not in NEEDS_TIME or not (moments := _moments(check, later)):
         return False
     return all(
-        evening.stood(at - AROUND, at + max(AROUND, lasts)) > STOOD_PIECE
+        (evening.late_pieces(at, at + max(0.0, lasts - AROUND)) or check["what"] == BLOCKS and evening.lost_a_block(at) == "busy")
         and lasts <= NEEDS_TIME[check["what"]] + evening.still(at - AROUND, at + max(AROUND, lasts))
         for at, lasts in moments
     )

@@ -318,6 +318,17 @@ class Verdicts(unittest.TestCase):
             text = file.read()
         self.assertEqual([name for name in verdict.NEEDS_TIME if f'"{name}"' not in text], [], "the judge says something else now")
 
+    def test_many_short_standstills_are_as_bad_as_a_long_one(self):
+        hole = lambda *stands: self.replayed(stands, players=[{**self.PLAYER, "holes_alone": [[30.0, 256]]}]).right
+        ended = lambda *stands: self.replayed(stands, {"what": "no sound ends without a reason", "right": False, "measured": "", "at": [30.0], "lasts": [0.0]}).right
+        for finds in (hole, ended):
+            # Together they need the whole 10 ms that a piece may be late.
+            self.assertIsNone(finds((29.8, 0.004), (29.9, 0.004), (29.99, 0.004)))
+            self.assertIs(finds((29.9, 0.004), (29.99, 0.004)), False)
+            self.assertIs(finds((29.6, 0.004), (29.9, 0.004), (29.99, 0.004)), False)
+            # All processors at the same time count once.
+            self.assertIs(finds((29.99, 0.004), (29.99, 0.004), (29.99, 0.004)), False)
+
     def test_a_standstill_excuses_only_its_own_moment(self):
         gap, bits, silent = ("no piece is missing or in the wrong place without a reason", "nothing is louder than the ceiling",
                              "the room isn't silent without a reason")
