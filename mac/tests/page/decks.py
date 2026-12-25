@@ -21,6 +21,12 @@ def on(page, n, what):
     return page.locator(f'.{"ab"[n]} [data-do="{what}"]')
 
 
+def dim(page, n, what):
+    """Presses a button that can do nothing now. It is dim, and it says why."""
+    expect(on(page, n, what)).to_have_attribute('aria-disabled', 'true')
+    on(page, n, what).click(force=True)
+
+
 def line(page, n):
     """The line under the title: the artist, or what the deck has to say."""
     return page.locator(f'.name.{"ab"[n]} > span')
@@ -175,7 +181,7 @@ def test_jump_and_loop(page):
     rest(page)
     assert deck(page, 0)['loop'] is None
     expect(loop).to_have_text('Loop 4')
-    on(page, 0, 'halve').click()
+    dim(page, 0, 'halve')
     expect(line(page, 0)).to_have_text('Start a loop first.')
 
 
@@ -202,7 +208,7 @@ def test_match(page):
         rest(page, 300)
 
     def match():
-        on(page, 1, 'match').click()
+        on(page, 1, 'match').click(force=True)
         rest(page, 60)
         return deck(page, 1)['tempo']
 
@@ -230,7 +236,7 @@ def test_match(page):
     assert presses(page) == []
     page.evaluate('app.refresh()')
     put(page, 0, 25)
-    on(page, 1, 'match').click()
+    dim(page, 1, 'match')
     expect(line(page, 1)).to_have_text('The song on deck A has no beats to match.')
 
 
@@ -320,7 +326,7 @@ def test_a_deck_says_at_once_that_a_song_comes(page):
     expect(line(page, 0)).to_have_text('Loading…', timeout=100)
     assert page.locator('.name.a b').text_content() == page.evaluate('pretend.tracks[21].title')
     # Play would start the old song now.
-    on(page, 0, 'play').click()
+    dim(page, 0, 'play')
     page.keyboard.press(' ')
     assert presses(page) == []
     until(page, '!app.loading[0]')
@@ -386,8 +392,7 @@ def test_a_song_without_beats_says_why(page):
     expect(line(page, 0)).to_have_text('No beats, so no jump, loop or match. Set them with Grid.')
     presses(page)
     for what in ['back', 'on', 'loop', 'match']:
-        expect(on(page, 0, what)).to_have_attribute('aria-disabled', 'true')
-        on(page, 0, what).click(force=True)
+        dim(page, 0, what)
         expect(line(page, 0)).to_have_text('This song has no beats. Set them with Grid.')
     page.keyboard.press('l')
     assert presses(page) == []
@@ -513,7 +518,7 @@ def test_beats_are_confirmed_undone_and_found_again(page):
     assert grid(page) == {'first': .5, 'bpm': 120, 'bar': True}
     # Undo takes back the last change of all. Here it must never be one of a playlist.
     page.evaluate('app.change("playlistMake", { name: "Other" })')
-    on(page, 0, 'undo').click(force=True)
+    dim(page, 0, 'undo')
     expect(line(page, 0)).to_have_text('There is no repair to undo.')
     assert len(asked(page, 'undo')) == 1
 
