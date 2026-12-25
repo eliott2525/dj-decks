@@ -316,7 +316,7 @@ fn fifty_thousand_songs_in_five_thousand_folders() {
     loop {
         robot.all(&["tap browse", "turn 9 100", "wait 100"]);
         let before = robot.deck().time();
-        let seen = robot.state();
+        let seen = robot.say("state");
         slowest = slowest.max(robot.deck().time() - before);
         assert!(!seen.yes("/frozen"), "the drawing stands still for 150 ms\n{}", robot.story());
         looks += 1;
