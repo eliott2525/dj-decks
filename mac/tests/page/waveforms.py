@@ -3,6 +3,7 @@
     python tests/page/waveforms.py                 the tests
     python tests/page/waveforms.py speed 60        what the pictures cost, for 60 seconds, on a sharp screen
 """
+import os
 import sys
 from hand import MAC, begin, deck, load, opens, picture, run, until, work
 
@@ -288,6 +289,8 @@ def test_fingers_and_keys(page):
     page.wait_for_timeout(300)
     assert whole.get_attribute('aria-label') == 'Place in the song, deck A'
     assert whole.get_attribute('aria-valuetext') == '0:00 of 3:20'
+    empty = page.locator('.whole.b')
+    assert [empty.get_attribute(name) for name in ('aria-disabled', 'tabindex')] == ['true', '-1']
 
     # The song in the hand is taken off the deck.
     page.mouse.move(x, y)
@@ -378,7 +381,7 @@ def test_a_loop_that_runs_for_long(page):
 @few
 def test_songs_without_waveform_or_beats_very_short_and_very_long(page):
     song(page, 0, 7, waiting='analysis', bpm=None)
-    assert 'waveform comes by itself' in page.locator('.big.a p').text_content()
+    assert 'play it already' in page.locator('.big.a p').text_content()
     song(page, 0, 9, 1, first=.1, seconds=2.5)
     song(page, 1, 10, 5000, first=.1, bpm=128, seconds=3 * 3600)
     pieces = 'document.querySelectorAll(".big.b .sheet:not([hidden]) canvas:not([hidden])").length'
@@ -432,68 +435,79 @@ def test_the_bars_of_many_songs(page):
     assert drawn['right']
 
 
+# Both decks play, a deck gets another song every four seconds, and the zoom goes near, far and back.
+SPEED = """async seconds => {
+  // The pretend program makes its waveforms in the page. The real one has them ready.
+  const { wave } = pretend.answers, ready = new Map(), costs = []
+  for (let n = 20; n < 40; n++) ready.set(String(n), wave({ id: n }))
+  pretend.answers.wave = ask => ready.get(ask.id) ?? wave(ask)
+  let now = ''
+  const tell = app.tell
+  app.tell = (what, detail) => {
+    const began = performance.now()
+    tell(what, detail)
+    if (what === 'frame') costs.push([document.timeline.currentTime, performance.now() - began, now])
+  }
+  await wait(500)
+  costs.length = 0
+  const end = performance.now() + seconds * 1000, buttons = document.querySelectorAll('.zoom button')
+  for (let n = 0; performance.now() < end; n++) {
+    now = 'playing'
+    await wait(700)
+    now = 'zoom'
+    for (const button of [1, 0, 2, 2]) {
+      buttons[button].click()
+      await wait(500)
+    }
+    now = 'another song'
+    await press('play', undefined, 1)
+    await app.load(1, String(20 + n % 20))
+    await press('play', undefined, 1)
+    await wait(1000)
+  }
+  app.tell = tell
+  const sorted = list => list.sort((a, b) => a - b), at = (list, part) => list[Math.floor(part * (list.length - 1))]
+  const steps = costs.slice(1).map(([time, , what], i) => [time - costs[i][0], what]), long = sorted(steps.map(([step]) => step))
+  const took = sorted(costs.map(([, cost]) => cost)), usual = at(long, .5), late = {}
+  for (const [step, what] of steps) if (step > usual * 1.5) late[what] = (late[what] ?? 0) + 1
+  // What the browser does later is only done for sure when a pixel is read back.
+  const canvas = document.createElement('canvas'), song = app.waves.get('0')
+  canvas.width = 514
+  canvas.height = 208
+  const ctx = canvas.getContext('2d', { alpha: false }), inks = { bg: '#1d1d1f', low: '#57575d', mid: '#9d9da4', high: '#fff' }
+  const draw = n => waves.piece(ctx, { from: 60 * 270 + 512 * n, pace: 270, way: 1, scale: 2, wave: song, grid: null, loop: null, seconds: 400, inks })
+  draw(0)
+  ctx.getImageData(0, 0, 1, 1)
+  const began = performance.now()
+  for (let n = 1; n <= 40; n++) draw(n)
+  ctx.getImageData(0, 0, 1, 1)
+  return { pictures: costs.length, usual, longest: at(long, 1), late, took: at(took, .5), most: at(took, .99), worst: at(took, 1),
+    piece: (performance.now() - began) / 40 }
+}"""
+
+
 def speed(kind, folder, seconds):
-    """Both decks play. A deck gets another song every four seconds, and the zoom goes near, far and back."""
     browser = begin(kind)
+    if not browser:
+        return print(f'NOT TRIED in {kind.name}: it isn\'t installed here.')
     page = browser.new_page(viewport={'width': 1440, 'height': 900}, device_scale_factor=2)
     page.goto((folder / 'index.html').as_uri())
     until(page, 'app.ready && app.state')
     for n in (0, 1):
         song(page, n, n, 30, seconds=400)
-    page.evaluate("""() => {
-      const tell = app.tell
-      window.costs = []
-      app.tell = (what, detail) => {
-        const began = performance.now()
-        tell(what, detail)
-        if (what === 'frame') costs.push([document.timeline.currentTime, performance.now() - began])
-      }
-    }""")
     play(page, 0, 1)
-    page.evaluate('() => { costs.length = 0 }')
-    result = page.evaluate("""async seconds => {
-      const end = performance.now() + seconds * 1000, buttons = document.querySelectorAll('.zoom button')
-      for (let n = 20; performance.now() < end; n++) {
-        for (const button of [1, 0, 2, 2]) {
-          buttons[button].click()
-          await wait(600)
-        }
-        await press('play', undefined, 1)
-        await app.load(1, String(n))
-        await press('play', undefined, 1)
-        await wait(1200)
-      }
-      const sorted = list => list.sort((a, b) => a - b), at = (list, part) => list[Math.floor(part * (list.length - 1))]
-      const steps = sorted(costs.slice(1).map(([time], i) => time - costs[i][0])), took = sorted(costs.map(([, cost]) => cost))
-      return { pictures: costs.length, usual: at(steps, .5), longest: at(steps, 1), dropped: steps.filter(s => s > at(steps, .5) * 1.5).length,
-        took: at(took, .5), most: at(took, .99), worst: at(took, 1) }
-    }""", seconds)
-    # Without its last line, a browser may only note what it will draw.
-    again = page.evaluate("""() => {
-      const canvas = document.createElement('canvas'), wave = app.waves.get('0'), all = []
-      canvas.width = 2050
-      canvas.height = 208
-      const ctx = canvas.getContext('2d'), inks = { bg: '#1d1d1f', low: '#57575d', mid: '#9d9da4', high: '#fff' }
-      for (let n = 0; n < 40; n++) {
-        const began = performance.now()
-        waves.piece(ctx, { from: 60 * 270 + n, pace: 270, way: 1, scale: 2, wave, grid: null, loop: null, seconds: 400, inks })
-        ctx.getImageData(0, 0, 1, 1)
-        all.push(performance.now() - began)
-      }
-      return all.sort((a, b) => a - b)[20]
-    }""")
+    r = page.evaluate(SPEED, seconds)
     browser.close()
-    r = result
-    print(f"{kind.name}: {r['pictures']} pictures in {seconds} s, one every {r['usual']:.1f} ms, the longest {r['longest']:.1f} ms, {r['dropped']} late.\n"
+    late = ', '.join(f'{count} in {what}' for what, count in r['late'].items()) or 'none'
+    print(f"{kind.name}: {r['pictures']} pictures in {seconds} s, one every {r['usual']:.1f} ms, the longest {r['longest']:.1f} ms. Late: {late}.\n"
           f"  All scripts of the window for one picture: {r['took']:.2f} ms, 1 in 100 over {r['most']:.2f}, at most {r['worst']:.1f}.\n"
-          f"  To draw one big waveform again, whole: {again:.2f} ms.", flush=True)
+          f"  One piece of a big waveform: {r['piece']:.2f} ms, and {os.getloadavg()[0]:.1f} programs at work beside it.", flush=True)
 
 
 if __name__ == '__main__':
     if sys.argv[1:2] == ['speed']:
         from pathlib import Path
         from playwright.sync_api import sync_playwright
-        import os
         import subprocess
         import tempfile
         with tempfile.TemporaryDirectory() as folder, sync_playwright() as playwright:

@@ -38,59 +38,32 @@ const waves = (() => {
 
   /* ---------- one piece of the big waveform ---------- */
 
-  // Every pixel of a piece is worked out here, and the browser gets a finished picture. A shape with a thousand corners
-  // takes a browser anything from 1 to 80 milliseconds, without a graphics card for example, and the page can't see it.
-  // `dots` are the pixels of `paper`, `under` is one row of what is behind the sound, and `edge` how tall it is.
-  let paper = null, dots = null, under = null, edge = null
-
-  function newPaper(ctx, w, h) {
-    paper = ctx.createImageData(w, h)
-    dots = new Uint32Array(paper.data.buffer)
-    under = new Uint32Array(w)
-    edge = new Float32Array(3 * (w + 1))
-  }
-
-  // An ink as red, green, blue, and how much it covers. The canvas knows how to read all ways to write one.
-  const inkParts = new Map()
-  function partsOf(ctx, ink) {
-    if (!inkParts.has(ink)) {
-      ctx.fillStyle = ink
-      const plain = ctx.fillStyle
-      inkParts.set(ink, plain[0] === '#' ? [1, 3, 5].map(at => parseInt(plain.slice(at, at + 2), 16)).concat(1) : plain.match(/[\d.]+/g).map(Number))
-    }
-    return inkParts.get(ink)
-  }
-
-  // The number of a pixel, when `part` of it gets this ink and the rest stays.
-  function over(dot, [red, green, blue], part) {
-    const r = dot & 255, g = dot >> 8 & 255, b = dot >> 16 & 255
-    return 255 << 24 | b + (blue - b) * part + .5 << 16 | g + (green - g) * part + .5 << 8 | r + (red - r) * part + .5
-  }
+  let edge = new Float32Array(0)
 
   // Pixel n of a song is always the same moment, so a kick keeps its shape in every piece. The piece begins at pixel
   // `from`, and a second has `pace` pixels. `way`: 1 up from the bottom, -1 down from the top, 0 to both sides.
   function piece(ctx, { from, pace, way, scale, wave, grid, loop, seconds, inks }) {
     const { width: w, height: h } = ctx.canvas
-    if (paper?.width !== w || paper.height !== h) newPaper(ctx, w, h)
+    ctx.fillStyle = inks.bg
+    ctx.fillRect(0, 0, w, h)
     const x = time => Math.round(time * pace) - from
-    const behind = (left, right, ink) => {
-      const parts = partsOf(ctx, ink)
-      for (let i = Math.max(0, left); i < Math.min(w, right); i++) under[i] = over(under[i], parts, parts[3])
+    if (loop) {
+      ctx.fillStyle = inks.loop
+      ctx.fillRect(x(loop.start), 0, x(loop.end) - x(loop.start), h)
     }
-    behind(0, w, inks.bg)
-    if (loop) behind(x(loop.start), x(loop.end), inks.loop)
 
     const beat = grid ? 60 / grid.bpm : 0, wide = beat * pace / scale, mark = 5 * scale
     // The beats of this piece, also those whose mark only just reaches into it.
     const first = grid && Math.max(Math.ceil((-grid.first - 1e-6) / beat), Math.ceil(((from - mark) / pace - grid.first) / beat))
     const last = grid && (Math.min(seconds, (from + w + mark) / pace) - grid.first) / beat
     const isBar = n => grid.bar && n % 4 === 0
+    const line = n => ctx.fillRect(x(grid.first + n * beat), 0, scale, h)
     if (grid && wide > CLOSE) {
-      for (let n = first; n <= last; n++) if (!isBar(n)) behind(x(grid.first + n * beat), x(grid.first + n * beat) + scale, inks.beat)
+      ctx.fillStyle = inks.beat
+      for (let n = first; n <= last; n++) if (!isBar(n)) line(n)
     }
-    for (let y = 0; y < h; y++) dots.set(under, y * w)
-    if (wave?.data) sound(w, h, from, pace, way, wave, [inks.low, inks.mid, inks.high].map(ink => partsOf(ctx, ink)))
-    ctx.putImageData(paper, 0, 0)
+
+    if (wave?.data) sound(ctx, w, h, from, pace, way, wave, inks)
 
     if (loop) {
       ctx.fillStyle = inks.head
@@ -100,9 +73,9 @@ const waves = (() => {
     // Far away, only every fourth or sixteenth bar has a mark, and none has a line.
     const every = [4, 16, 64, 256].find(n => wide * n > APART) ?? 1024
     for (let n = Math.ceil(first / every) * every; n <= last; n += every) {
-      const left = x(grid.first + n * beat), at = left + scale / 2
+      const at = x(grid.first + n * beat) + scale / 2
       ctx.fillStyle = inks.bar
-      if (every === 4) ctx.fillRect(left, 0, scale, h)
+      if (every === 4) line(n)
       ctx.fillStyle = inks.mark
       ctx.beginPath()
       for (const [y, tip] of [[0, 1.5 * mark], [h, h - 1.5 * mark]]) {
@@ -114,31 +87,23 @@ const waves = (() => {
     }
   }
 
-  // The three colours, one in front of the other.
-  function sound(w, h, from, pace, way, wave, colours) {
-    const { data } = wave, per = wave.rate / pace, count = data.length / 4, points = w + 1, loud = level(wave)
-    // How tall each is at the left side of every pixel, and at the end.
+  // One closed shape for each of the three. The browser fills shapes with its own code. The same thing pixel by pixel in
+  // the page took twice as long in Chromium, and four times as long in WebKit.
+  function sound(ctx, w, h, from, pace, way, wave, inks) {
+    const { data } = wave, per = wave.rate / pace, columns = data.length / 4, loud = level(wave)
+    // A corner for each pixel shows the loudest of its columns. When a column is wider than a pixel, it has one corner,
+    // in its middle.
+    const wide = Math.max(1, 1 / per), begin = per > 1 ? from - 1 : Math.floor((from - 1) * per - .5)
+    const left = per > 1 ? -.5 : (begin + .5) / per - from, points = Math.ceil((w - left) / wide) + 2
+    if (edge.length < 3 * points) edge = new Float32Array(3 * points)
     let some = 0
     for (let k = 0; k < points; k++) {
-      const middle = (from + k) * per
+      const n = begin + k, to = 4 * Math.min(columns, per > 1 ? Math.ceil((n + 1) * per) : n + 1)
       let low = 0, mid = 0, high = 0
-      if (per > 1) {
-        // The loudest column around this place.
-        const to = 4 * Math.min(count, Math.ceil(middle + per / 2))
-        for (let i = 4 * Math.max(0, Math.floor(middle - per / 2)); i < to; i += 4) {
-          if (data[i + 1] > low) low = data[i + 1]
-          if (data[i + 2] > mid) mid = data[i + 2]
-          if (data[i + 3] > high) high = data[i + 3]
-        }
-      } else {
-        // Between the middles of two columns goes a straight line.
-        const at = middle - .5, i = Math.floor(at), part = at - i
-        if (i >= -1 && i < count) {
-          const a = 4 * i, b = a + 4
-          low = (data[a + 1] ?? 0) * (1 - part) + (data[b + 1] ?? 0) * part
-          mid = (data[a + 2] ?? 0) * (1 - part) + (data[b + 2] ?? 0) * part
-          high = (data[a + 3] ?? 0) * (1 - part) + (data[b + 3] ?? 0) * part
-        }
+      for (let i = 4 * Math.max(0, per > 1 ? Math.floor(n * per) : n); i < to; i += 4) {
+        if (data[i + 1] > low) low = data[i + 1]
+        if (data[i + 2] > mid) mid = data[i + 2]
+        if (data[i + 3] > high) high = data[i + 3]
       }
       edge[k] = low
       edge[points + k] = mid
@@ -146,23 +111,17 @@ const waves = (() => {
       some += low + mid + high
     }
     if (!some) return
-    // Up from the bottom or from the middle, or down from the top. Row d is that far from there.
-    const base = way < 0 ? 0 : way ? h - 1 : (h >> 1) - 1, up = way < 0 ? w : -w, room = way ? h - 2 : (h >> 1) - 1
-    colours.forEach((colour, band) => {
-      const tall = room * TALL[band] / loud, full = over(0, colour, 1), begin = band * points
-      for (let i = 0; i < w; i++) {
-        const a = Math.min(room, edge[begin + i] * tall), b = Math.min(room, edge[begin + i + 1] * tall)
-        const least = Math.min(a, b), most = Math.max(a, b), steep = most - least, top = Math.ceil(most)
-        let d = 0, dot = base * w + i
-        for (const solid = Math.floor(least); d < solid; d++, dot += up) dots[dot] = full
-        // Where the edge goes through a pixel, only a part of it is covered.
-        for (; d < top; d++, dot += up) {
-          const part = steep > 1 ? (most - d - .5) / steep : (a + b) / 2 - d
-          if (part > 0) dots[dot] = over(dots[dot], colour, Math.min(1, part))
-        }
-      }
+    const base = way ? (way > 0 ? h : 0) : h / 2, room = way ? h - 2 : h / 2 - 1
+    ;[inks.low, inks.mid, inks.high].forEach((ink, band) => {
+      const tall = room * TALL[band] / loud, up = way < 0 ? 1 : -1, first = band * points
+      ctx.fillStyle = ink
+      ctx.beginPath()
+      ctx.moveTo(left, base)
+      for (let k = 0; k < points; k++) ctx.lineTo(left + k * wide, base + up * Math.min(room, edge[first + k] * tall))
+      if (way) ctx.lineTo(left + (points - 1) * wide, base)
+      else for (let k = points - 1; k >= 0; k--) ctx.lineTo(left + k * wide, base + Math.min(room, edge[first + k] * tall))
+      ctx.fill()
     })
-    if (!way) for (let d = 0; d < room + 1; d++) dots.copyWithin((base + 1 + d) * w, (base - d) * w, (base - d + 1) * w)
   }
 
   /* ---------- the whole song ---------- */
