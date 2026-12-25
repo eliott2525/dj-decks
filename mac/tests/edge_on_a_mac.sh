@@ -25,15 +25,29 @@ const out = window.webkit.messageHandlers.library, middle = one => {
   const box = one.getBoundingClientRect()
   return [Math.round(box.x + box.width / 2), Math.round(box.y + box.height / 2)]
 }
-let presses = 0
+let presses = 0, frames = 0, since = performance.now(), rate = 0, begun = false
+requestAnimationFrame(function count() { frames++; requestAnimationFrame(count) })
+setInterval(() => {
+  rate = Math.round(frames * 1000 / (performance.now() - since))
+  frames = 0
+  since = performance.now()
+}, 1000)
+// Both decks play, as on a real evening.
+async function begin() {
+  begun = true
+  for (const n of [0, 1]) await app.load(n, String(20 + n))
+  for (const n of [0, 1]) app.press(n, 'play')
+}
 addEventListener('pointerdown', () => { presses++ }, true)
 setInterval(() => {
   if (!window.pretend || typeof app === 'undefined' || !app.ready) return
+  if (!begun) begin()
   const at = {}
   for (const one of document.querySelectorAll('#screens button, #lists .item')) at[one.textContent.replace(/[\d,]+$/, '')] = middle(one)
   const row = document.querySelector('.row')
   if (row) at.song = middle(row)
-  out.postMessage(JSON.stringify({ view: app.view, open: app.open, size: [innerWidth, innerHeight], presses, at,
+  out.postMessage(JSON.stringify({ view: app.view, open: app.open, size: [innerWidth, innerHeight], presses, at, rate,
+    playing: [0, 1].filter(n => app.moving(n)).length,
     lists: app.playlists.map(one => [one.name, one.ids.length]), carrying: document.body.classList.contains('carrying'),
     typing: document.activeElement.matches('input'), shell: pretend.shell }))
 }, 100)
@@ -174,15 +188,20 @@ if [[ $(ask "'size' in s") != True ]]; then
 fi
 echo "Window: $(bounds). Page: $(ask "s['size']"). Middles of the three buttons, from the top left: $(cat "$work/buttons" 2>&1)"
 check "the page has the whole window, also under the title bar" "s['size'][1] == $(bounds | cut -d' ' -f4)"
+check "both decks play" "s['playing'] == 2"
+rate() { sleep 2.2; echo "Pictures a second, $1: $(ask "s['rate']")"; }
+rate "two decks"
 shot two
 if moved "the sidebar" 130 20; then result "the top of the sidebar moves the window" yes; else result "the top of the sidebar moves the window" NO; fi
 if moved "the top bar" 420 12; then result "the empty top bar moves the window" yes; else result "the empty top bar moves the window" NO; fi
 hand click $(at Library)
 check "a click on Library in the title bar opens it" "s['view'] == 'music'"
 if moved "the button" $(at Library) still; then result "a button in the title bar doesn’t move the window" yes; else result "a button in the title bar doesn’t move the window" NO; fi
+rate library
 shot music
 hand key 18 command
 check "Command-1 shows one deck" "s['view'] == 'one'"
+rate "one deck"
 shot one
 hand key 45 command
 check "Command-N begins a new playlist" "s['typing']"
