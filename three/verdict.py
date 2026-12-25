@@ -448,11 +448,18 @@ def code(checks):
     return 1 if False in answers.values() else 4 if answers.get(HAD_TIME, True) is None else 3 if None in answers.values() else 0
 
 
-# What the judge finds when a computer has no time for the programs, too. Everything else must be right even then. The names are
-# the ones in `three/sets/src/judge/mod.rs`. The judge knows the standstills itself, and has left out what they explain at once.
+# What the judge also finds when a computer has no time for the programs, and how long it may last then, on top of the standstill.
+# Everything else must be right even then. The names are the ones in `three/sets/src/judge/mod.rs`. The judge knows the
+# standstills itself, and has left out what a short one explains.
 NEEDS_TIME = {
-    "no piece is missing or in the wrong place without a reason", "no sound ends without a reason", "the room isn't silent without a reason",
-    "a player whose slider is up is heard", "the clocks are corrected", "everything is back soon after a failure",
+    "the card gets every block that it asks for": 0.01,
+    "no piece is missing or in the wrong place without a reason": HEARD_AGAIN,
+    "no sound ends without a reason": HEARD_AGAIN,
+    "the room isn't silent without a reason": HEARD_AGAIN,
+    "a player whose slider is up is heard": HEARD_AGAIN,
+    "the clocks are corrected": 1.0,
+    "everything is back soon after a failure": BACK,
+    "the mixer says what is missing": SAYS,
 }
 # The judge gives so many moments of one check at most.
 MOMENTS = 1000
@@ -462,9 +469,9 @@ def _moments(check, later):
     """When the judge has found something in this check: the moment in seconds of the set, and for how long. None when it hasn't
     said all of them."""
     if (at := check.get("at")) is not None:
-        lasts = check.get("lasts") or [0.0] * len(at)
+        lasts = check["lasts"]
         return list(zip(at, lasts)) if 0 < len(at) < MOMENTS and len(at) == len(lasts) else None
-    # In words it tells only the first ones, on a clock of its own.
+    # An older judge tells only the first ones, in words, on a clock of its own.
     times = re.match(r"(\d+) times", check["measured"])
     found = [(int(h) * 3600 + int(m) * 60 + float(s) - later, float(long or 0) / 1000)
              for h, m, s, long in re.findall(r"at (\d+):(\d\d):(\d\d\.\d+)(?:[^;]*? for ([\d.]+) ms)?", check["measured"])]
@@ -475,15 +482,11 @@ def _excused(evening, check, later):
     """Whether the computer stood still at each moment of this check. One standstill excuses its own moment, and nothing else."""
     if check["what"] not in NEEDS_TIME or not (moments := _moments(check, later)):
         return False
-    for at, lasts in moments:
-        if check["what"] == "everything is back soon after a failure":
-            # The moment is the one of the failure, and only the time after the repair counts.
-            repairs = [one.over for one in evening.failures if one.begins is not None and one.over is not None and abs(one.begins - at) < 0.2]
-            if not any(BACK < lasts <= BACK + evening.still(over, over + lasts) for over in repairs):
-                return False
-        elif evening.stood(at - AROUND, at + AROUND) <= STOOD_PIECE or lasts > HEARD_AGAIN + evening.still(at - AROUND, at + lasts):
-            return False
-    return True
+    return all(
+        evening.stood(at - AROUND, at + max(AROUND, lasts)) > STOOD_PIECE
+        and lasts <= NEEDS_TIME[check["what"]] + evening.still(at - AROUND, at + max(AROUND, lasts))
+        for at, lasts in moments
+    )
 
 
 def _explained(players):

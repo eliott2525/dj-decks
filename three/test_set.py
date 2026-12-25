@@ -261,13 +261,13 @@ class Verdicts(unittest.TestCase):
         both = [(25.0, 0.006), (35.0, 0.006)]
         self.assertIs(self.replayed(both, {**one(gap), "right": True}).right, True)
         self.assertIsNone(self.replayed(both, one(gap)).right)
-        self.assertIsNone(self.replayed(both, one(gap, at=[25.1, 35.0])).right)
+        self.assertIsNone(self.replayed(both, one(gap, at=[25.1, 35.0], lasts=[0.0, 0.0])).right)
         for stands, judge in [
             ([], one(gap)), (both[:1], one(gap)), ([(55.0, 0.5)], one(gap)), ([(25.0, 0.003), (35.0, 0.003)], one(gap)),
             # A wrong number needs no time.
             (both, one(bits)),
             # Only some of the moments are told.
-            (both, one(gap, measured="5 times, at 0:00:28.000 A; at 0:00:38.000 B")), (both, one(gap, at=[25.0] * verdict.MOMENTS)),
+            (both, one(gap, measured="5 times, at 0:00:28.000 A; at 0:00:38.000 B")), (both, one(gap, at=[25.0] * verdict.MOMENTS, lasts=[0.0] * verdict.MOMENTS)),
             (both, one(gap, measured="it was so")),
             # Four minutes of silence don't come from 6 ms.
             (both, one(silent, measured="1 times, at 0:00:28.000 the room for 240000.0 ms")), (both, one(silent, at=[25.0], lasts=[2.0])),
@@ -275,9 +275,12 @@ class Verdicts(unittest.TestCase):
             self.assertIs(self.replayed(stands, judge).right, False, (stands, judge))
         self.assertIsNone(self.replayed(both, one(silent, measured="1 times, at 0:00:28.000 the room for 40.0 ms")).right)
         # The cable of B is back at 21 s.
-        back = lambda lasts: one("everything is back soon after a failure", at=[20.0], lasts=[lasts])
+        back = lambda lasts: one("everything is back soon after a failure", at=[21.0], lasts=[lasts])
         self.assertIsNone(self.replayed([(22.0, 0.9)], back(1.5)).right)
         self.assertIs(self.replayed([(22.0, 0.006)], back(1.5)).right, False)
+        lost = lambda lasts: one("the card gets every block that it asks for", at=[25.0], lasts=[lasts])
+        self.assertIsNone(self.replayed(both, lost(0.012)).right)
+        self.assertIs(self.replayed(both, lost(0.1)).right, False)
 
     def test_what_the_players_sent(self):
         player = {"who": "A", "life": 2, "right": True, "same": 1000, "first": None, "holes": [[1, 2]], "moved": [], "late_hands": 0}

@@ -9,7 +9,8 @@ on:
   push:
     branches: ["sets-check/**"]
   pull_request:
-    paths: [three/**, mixer/program/**, mixer/live/src/**, mixer/core/src/**, engine/play/src/**, engine/live/src/**, .github/workflows/sets.yml]
+    # Everything that is built into the three programs.
+    paths: [three/**, "mixer/Cargo.*", mixer/core/**, mixer/live/**, mixer/program/**, "engine/Cargo.*", engine/core/**, engine/decode/**, engine/live/**, engine/load/**, engine/play/**, engine/stretch/**, library/stick/**, library/store/**, library/types/**, .github/workflows/sets.yml]
 permissions:
   contents: read
 concurrency:
