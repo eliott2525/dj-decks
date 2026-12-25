@@ -5,12 +5,14 @@
 //!   nobody can say "this is the right file" about other bytes than the ones that are heard, also when the file or the
 //!   stick was exchanged in the meantime.
 //! - The stick is only needed until the last byte was read. Decoding can take longer, and goes on without it.
+//! - A song that doesn't fit into the memory is refused, also when it lies about its length.
 //! - Whoever asks never waits. [`Load::turn`] gives what has happened since the last time.
 //!
-//! The rules are D2 to D9 of `screen/SPEC.md`, for each program that has a deck.
+//! The rules are D2 to D9 and D12 of `screen/SPEC.md`, for each program that has a deck.
 #![forbid(unsafe_code)]
 
 mod memory;
+mod room;
 
 use deck_core::Track;
 use deck_decode::{Decoding, Outcome};
@@ -102,6 +104,9 @@ pub struct Load {
     open: bool,
     /// `Read` came before the song could be played, and waits.
     early: Option<Told>,
+    /// `Read` and `End` were told.
+    read: bool,
+    ended: bool,
 }
 
 /// Tells the steps of one song, from any of its threads.
@@ -135,24 +140,26 @@ impl Load {
 
     /// The same with bytes that come from somewhere else. `open` runs on the thread that reads.
     pub fn from<B: Bytes>(open: impl FnOnce() -> io::Result<B> + Send + 'static, expected: Option<Expected>) -> Load {
-        Load::with_memory(open, expected, Memory::new(memory::MOST))
+        Load::with_memory(open, expected, Memory::new(memory::MOST), room::memory())
     }
 
     fn with_memory<B: Bytes>(
         open: impl FnOnce() -> io::Result<B> + Send + 'static,
         expected: Option<Expected>,
         memory: Memory,
+        // How much the computer has.
+        computer: u64,
     ) -> Load {
         let (begun, memory) = (Instant::now(), Arc::new(memory));
         let (steps, told) = channel();
         let teller = Teller { begun, steps };
         let (own, on_thread) = (Arc::clone(&memory), teller.clone());
         let reading = std::thread::Builder::new().name("deck-load".into());
-        if let Err(err) = reading.spawn(move || read(open, expected, &own, &on_thread)) {
+        if let Err(err) = reading.spawn(move || read(open, expected, computer, &own, &on_thread)) {
             teller.tell(Step::Refused(format!("the computer has no room for more work: {err}")));
             teller.tell(Step::Read { identity: Identity::Unknown, sum: None });
         }
-        Load { begun, steps: told, memory, begins: false, open: false, early: None }
+        Load { begun, steps: told, memory, begins: false, open: false, early: None, read: false, ended: false }
     }
 
     /// The moment in which somebody chose the song.
@@ -176,21 +183,39 @@ impl Load {
         loop {
             let told = match self.steps.try_recv() {
                 Ok(told) => told,
-                Err(TryRecvError::Empty | TryRecvError::Disconnected) => return None,
+                Err(TryRecvError::Empty) => return None,
+                // All threads are gone. One that stopped with an error has said nothing.
+                Err(TryRecvError::Disconnected) => Told { after: self.begun.elapsed(), step: self.unsaid()? },
             };
-            return Some(match told.step {
+            match told.step {
                 Step::Open(_) | Step::Refused(_) => {
                     self.begins = true;
                     self.open = matches!(told.step, Step::Open(_));
-                    told
                 }
-                // Then the song is about to open.
-                Step::Read { .. } if !self.begins => {
-                    self.early = Some(told);
-                    continue;
+                Step::Read { .. } => {
+                    self.read = true;
+                    if !self.begins {
+                        // Then the song is about to open.
+                        self.early = Some(told);
+                        continue;
+                    }
                 }
-                _ => told,
-            });
+                Step::End(_) => self.ended = true,
+            }
+            return Some(told);
+        }
+    }
+
+    /// The next step that nobody will say any more.
+    fn unsaid(&self) -> Option<Step> {
+        if !self.begins {
+            Some(Step::Refused("the file stopped the program that reads it".into()))
+        } else if !self.read {
+            Some(Step::Read { identity: Identity::Unknown, sum: None })
+        } else if self.open && !self.ended {
+            Some(Step::End(Outcome { cut: true, ..Outcome::default() }))
+        } else {
+            None
         }
     }
 }
@@ -205,6 +230,7 @@ impl Drop for Load {
 fn read<B: Bytes>(
     open: impl FnOnce() -> io::Result<B>,
     expected: Option<Expected>,
+    computer: u64,
     memory: &Arc<Memory>,
     teller: &Teller,
 ) {
@@ -226,7 +252,7 @@ fn read<B: Bytes>(
     let source = memory.open(length);
     let (own, on_thread, compare) = (Arc::clone(memory), teller.clone(), expected.is_some());
     let decoding = std::thread::Builder::new().name("deck-load-open".into());
-    if let Err(err) = decoding.spawn(move || decode(source, compare, &own, &on_thread)) {
+    if let Err(err) = decoding.spawn(move || decode(source, length, compare, computer, &own, &on_thread)) {
         teller.tell(Step::Refused(format!("the computer has no room for more work: {err}")));
         teller.tell(unknown);
         return;
@@ -242,21 +268,27 @@ fn read<B: Bytes>(
     teller.tell(Step::Read { identity, sum });
 }
 
-/// The thread that waits for the decoder. It holds the track only until it was told. `compare` when somebody has said what
-/// to expect.
-fn decode(source: Source, compare: bool, memory: &Memory, teller: &Teller) {
-    let decoding: Decoding = match deck_decode::open_from(source) {
-        Ok(decoding) => decoding,
-        Err(problem) => {
-            teller.tell(Step::Refused(problem.to_string()));
-            // Then the rest of the file says nothing that anybody asked for, and the stick is free for the next song.
-            if !compare {
-                memory.let_go(true);
-            }
-            return;
+/// The thread that waits for the decoder. It holds the track only until it was told. `length` is that of the file, and
+/// `compare` when somebody has said what to expect.
+fn decode(mut source: Source, length: u64, compare: bool, computer: u64, memory: &Memory, teller: &Teller) {
+    let refuse = |why: String| {
+        teller.tell(Step::Refused(why));
+        // Then the rest of the file says nothing that anybody asked for, and the stick is free for the next song.
+        if !compare {
+            memory.let_go(true);
         }
     };
+    let mut start = [0; room::START];
+    // An error comes to the decoder too.
+    let there = source.read(&mut start).and_then(|there| source.seek(SeekFrom::Start(0)).map(|_| there)).unwrap_or(0);
+    let decoding: Decoding = match deck_decode::open_from(source) {
+        Ok(decoding) => decoding,
+        Err(problem) => return refuse(problem.to_string()),
+    };
     let track = Arc::clone(&decoding.track);
+    if let Some(why) = room::too_much(&track, length, &start[..there], computer) {
+        return refuse(why);
+    }
     while decoding.outcome().is_none() && track.decoded() < u64::from(track.rate()) {
         std::thread::sleep(LOOK);
     }
@@ -265,9 +297,55 @@ fn decode(source: Source, compare: bool, memory: &Memory, teller: &Teller) {
         && decoding.outcome().is_some_and(|outcome| outcome.cut)
         && let Some(why) = memory.unreadable()
     {
-        return teller.tell(Step::Refused(deck_decode::Problem::Unreadable(why).to_string()));
+        return refuse(deck_decode::Problem::Unreadable(why).to_string());
     }
+    // A file can say another length than it has.
+    memory.stop_at(&track, room::most_frames(computer));
     teller.tell(Step::Open(track));
     let outcome = decoding.wait_without_track();
     teller.tell(Step::End(outcome));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Wav(Vec<u8>);
+
+    impl Bytes for Wav {
+        fn length(&mut self) -> io::Result<u64> {
+            Ok(self.0.len() as u64)
+        }
+
+        fn read_at(&mut self, place: u64, to: &mut [u8]) -> io::Result<usize> {
+            let rest = self.0.get(place as usize..).unwrap_or_default();
+            let count = rest.len().min(to.len());
+            to[..count].copy_from_slice(&rest[..count]);
+            Ok(count)
+        }
+    }
+
+    /// The first step of 10 seconds of music, on a computer with so many bytes.
+    fn first(says_its_length: bool, computer: u64) -> Step {
+        let bytes = 10 * 44_100 * 4_u32;
+        let mut wav = b"RIFF\0\0\0\0WAVEfmt \x10\0\0\0\x01\0\x02\0\x44\xac\0\0\x10\xb1\x02\0\x04\0\x10\0data".to_vec();
+        wav.extend(if says_its_length { bytes.to_le_bytes() } else { [0; 4] });
+        wav.resize(wav.len() + bytes as usize, 1);
+        let mut load = Load::with_memory(move || Ok(Wav(wav)), None, Memory::new(memory::MOST), computer);
+        loop {
+            match load.turn() {
+                Some(told) => return told.step,
+                None => std::thread::sleep(LOOK),
+            }
+        }
+    }
+
+    #[test]
+    fn a_song_that_doesnt_fit_never_opens() {
+        // In memory, it takes 3.5 MB, and it may take a third.
+        for says_its_length in [true, false] {
+            assert!(matches!(first(says_its_length, 12_000_000), Step::Open(_)), "{says_its_length}");
+            assert!(matches!(first(says_its_length, 10_000_000), Step::Refused(_)), "{says_its_length}");
+        }
+    }
 }

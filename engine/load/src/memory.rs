@@ -2,9 +2,10 @@
 //! takes them out. Neither the decoder nor the checksum ever reads the stick itself.
 
 use crate::Bytes;
+use deck_core::Track;
 use deck_decode::MediaSource;
 use std::io::{self, ErrorKind, Read, Seek, SeekFrom};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 
 /// What is read at once. A smaller piece comes sooner, and a stick is slower with many small ones.
 const BLOCK: usize = 1 << 18;
@@ -21,6 +22,8 @@ pub struct Memory {
     changed: Condvar,
     /// The most blocks that are in memory.
     most: usize,
+    /// The track that the decoder makes, and the most frames that it may have.
+    track: OnceLock<(Weak<Track>, u64)>,
 }
 
 #[derive(Debug)]
@@ -85,7 +88,8 @@ impl Memory {
             reading: true,
             decoding: false,
         };
-        Memory { inside: Mutex::new(inside), changed: Condvar::new(), most: (most / BLOCK).max(BEHIND + 2) }
+        let most = (most / BLOCK).max(BEHIND + 2);
+        Memory { inside: Mutex::new(inside), changed: Condvar::new(), most, track: OnceLock::new() }
     }
 
     fn inside(&self) -> MutexGuard<'_, Inside> {
@@ -122,8 +126,18 @@ impl Memory {
         drop(inside);
         self.changed.notify_all();
         if stop {
-            self.fail(ErrorKind::Other, "nobody wants this song any more".into());
+            self.fail(ErrorKind::Other, "nobody wants more of this song".into());
         }
+    }
+
+    /// The decoder gets nothing more once this track has more than so many frames. The track is only looked at, because
+    /// whoever holds it wants to hear it.
+    pub fn stop_at(&self, track: &Arc<Track>, frames: u64) {
+        let _ = self.track.set((Arc::downgrade(track), frames));
+    }
+
+    fn is_too_long(&self) -> bool {
+        self.track.get().is_some_and(|(track, most)| track.upgrade().is_some_and(|track| track.decoded() > *most))
     }
 
     /// The length of the file is known now. Gives what the decoder reads.
@@ -258,6 +272,9 @@ impl Source {
             && *now == at
         {
             return Ok(Arc::clone(block));
+        }
+        if self.memory.is_too_long() {
+            self.memory.let_go(true);
         }
         let mut inside = self.memory.inside();
         inside.place = at;
@@ -474,5 +491,18 @@ mod tests {
         let (read, held) = read(usize::MAX, |mut source| hears(&mut source, 0, 100));
         assert_eq!(read, sum());
         assert!(held <= MOST, "{held} blocks were in memory");
+    }
+
+    #[test]
+    fn a_track_that_gets_longer_than_the_computer_can_hold_ends_there() {
+        let (mut writer, track) = Track::new(44_100, None);
+        let (read, _) = read(usize::MAX, |mut source| {
+            source.memory.stop_at(&track, 100_000);
+            writer.push(&[deck_core::SILENCE; 90_000]).unwrap();
+            hears(&mut source, 0, 5 * BLOCK);
+            writer.push(&[deck_core::SILENCE; 90_000]).unwrap();
+            assert!(source.read(&mut [0; 10]).is_err());
+        });
+        assert_eq!(read, None);
     }
 }
