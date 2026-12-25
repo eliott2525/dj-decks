@@ -14,6 +14,14 @@ const GAP_MIN_MS: f64 = 0.5;
 /// That was measured and is fine: no wheel of ours comes near it.
 const WHEEL_MAX_MS: f64 = 50.0;
 
+/// Room for the hands that let go while they moved, within the time that this takes, at most [`WHEEL_MAX_MS`]. Two of them are
+/// at least a `gap` apart, because the line of the second one takes the place of the first (rule 57): that makes 101.
+const REST_ROOM: usize = 128;
+
+/// Room for the knots of a hand that leaves off (rule 57a). They fill at most 100 ms, so there is room for 20 reports each
+/// millisecond. A room for one at each frame would need 2 MB on the fastest card, three times.
+const OLD_ROOM: usize = 2048;
+
 /// Smooth windows narrower than this many frames act as zero so division never blows up.
 const MIN_SMOOTH_FRAMES: f64 = 1e-9;
 
@@ -233,7 +241,8 @@ pub(crate) struct Path {
     further: Knot,
 
     /// Where the hand of another device leaves off (rule 57a): its path goes on alone, with its own numbers, and counts as
-    /// long as `old_moves`. Only the path of the deck has one, and not the one in here.
+    /// long as `old_moves`. The path of the deck has one, and so do the two that can go on from it in the middle of that: the
+    /// ghost of slip and a hand that has left. The edge of the wheel has none, and neither has the one in here.
     old: Option<Box<Path>>,
     old_moves: bool,
     /// The place where the reports of that hand ended. It is in `rest_y` already.
@@ -243,10 +252,17 @@ pub(crate) struct Path {
 impl Path {
     /// Creates a path starting at output frame 0 with [`Wheel::TRACKPAD`]. All memory is reserved here.
     pub fn new(card_rate: u32) -> Path {
-        Path { old: Some(Box::new(Path::alone(card_rate))), ..Path::alone(card_rate) }
+        Path { old: Some(Box::new(Path::with_room(card_rate, 0, |_| OLD_ROOM))), ..Path::alone(card_rate) }
     }
 
-    fn alone(card_rate: u32) -> Path {
+    /// The same without room for the hand of another device: for the edge, which has no touch.
+    pub fn alone(card_rate: u32) -> Path {
+        let rate = card_rate.clamp(1, MAX_RATE);
+        Path::with_room(card_rate, HAND_ROOM, |ms| knot_room(rate, ms))
+    }
+
+    /// With room for `reports` that wait, and for as many knots in some milliseconds as `room` says.
+    fn with_room(card_rate: u32, reports: usize, room: impl Fn(f64) -> usize) -> Path {
         let rate = card_rate.clamp(1, MAX_RATE);
         let wheel = Wheel::TRACKPAD;
         let (gap_frames, smooth_frames) = wheel_params(wheel, rate);
@@ -257,7 +273,7 @@ impl Path {
             pending_wheel: None,
             gap_frames,
             smooth_frames,
-            queue: RingQueue::with_capacity(HAND_ROOM),
+            queue: RingQueue::with_capacity(reports),
             last_push_at: 0,
             pushed_touch: 0,
             pushed_on: false,
@@ -274,10 +290,10 @@ impl Path {
             prev_report_t: None,
             rest_frame: 0,
             base: Knot::default(),
-            knots: ready(FULL_KNOT, knot_room(rate, 2.0 * WHEEL_MAX_MS)).into(),
+            knots: ready(FULL_KNOT, room(2.0 * WHEEL_MAX_MS)).into(),
             entered: 0,
-            bends: Bends::new(smooth_frames, knot_room(rate, WHEEL_MAX_MS)),
-            rests: Bends::new(rest_frames(wheel, rate), knot_room(rate, WHEEL_MAX_MS)),
+            bends: Bends::new(smooth_frames, room(WHEEL_MAX_MS)),
+            rests: Bends::new(rest_frames(wheel, rate), REST_ROOM),
             further: Knot::default(),
             old: None,
             old_moves: false,
@@ -320,16 +336,18 @@ impl Path {
         // Speeds and places stay. Moments keep their distance to `self.frame` in seconds.
         self.base.t = f - (f - self.base.t) * scale;
         let end = self.window_end();
-        let room = knot_room(new_rate, WHEEL_MAX_MS) + self.knots.len();
+        // The path of a hand that leaves off gets no more reports, so its room is the same on each card.
+        let is_old = self.queue.capacity() == 0;
+        let room_in = |ms: f64| if is_old { OLD_ROOM } else { knot_room(new_rate, ms) };
+        let room = room_in(WHEEL_MAX_MS) + self.knots.len();
         self.bends = self.bends.with_span(old_end, end, smooth_frames, room);
         let y = self.further.y + self.further.v * (old_end - self.further.t) / f64::from(old_rate);
         self.further = Knot { t: end, y, ..self.further };
-        let room = knot_room(new_rate, WHEEL_MAX_MS);
-        self.rests = self.rests.with_span(old_end, end, rest_frames(self.wheel, new_rate), room);
+        self.rests = self.rests.with_span(old_end, end, rest_frames(self.wheel, new_rate), REST_ROOM);
 
         self.rest_frame = self.rests.last().map_or(0, |t| compute_rest_frame(t, gap_frames + self.rests.span));
         self.base.rest = self.rest_frame.max(self.rest_after(&self.base));
-        let room = knot_room(new_rate, 2.0 * WHEEL_MAX_MS) + self.knots.len();
+        let room = room_in(2.0 * WHEEL_MAX_MS) + self.knots.len();
         for knot in std::mem::replace(&mut self.knots, ready(FULL_KNOT, room).into()) {
             self.push_knot(Knot { t: f - (f - knot.t) * scale, ..knot });
         }
@@ -667,7 +685,12 @@ impl Path {
         }
         if let Some(old) = self.old.as_ref().filter(|_| self.old_moves) {
             // Its own window is at the same place in time a `gap` of ours later.
-            speed += old.letting_go(at + self.gap_frames - old.gap_frames).0;
+            let its = old.letting_go(at + self.gap_frames - old.gap_frames).0;
+            speed += its;
+            if its != 0.0 {
+                // It is still on its way, so this release takes as long as after a glide (rule 59).
+                over = self.rests.span;
+            }
         }
         (speed, at + self.gap_frames, over)
     }
@@ -745,9 +768,10 @@ impl Path {
 
     /// A new touch comes from another device while the path still moves, or while the hand before it is still on (rule 57a).
     /// What that hand did goes on alone, with its own numbers. From here on, this path has those of the new device. A third
-    /// device within these milliseconds waits for the rest.
+    /// device within these milliseconds waits for the rest, and so does one after more knots than fit in there.
     fn hand_over(&mut self) {
-        let Some(wheel) = self.pending_wheel.filter(|wheel| *wheel != self.wheel && !self.old_moves) else { return };
+        let fits = !self.old_moves && self.knots.len() <= OLD_ROOM;
+        let Some(wheel) = self.pending_wheel.filter(|wheel| *wheel != self.wheel && fits) else { return };
         let Some(mut old) = self.old.take() else { return };
         old.move_like(self);
         old.pending_wheel = None;
@@ -2275,6 +2299,61 @@ mod tests {
             assert!((end.place - ways).abs() < 1e-9 && end.speed == 0.0, "seed {seed}: {end:?}, not {ways}");
             assert!(path.is_resting() && !path.old_moves, "seed {seed}");
             assert!((path.hand_place() - ways).abs() < 1e-9, "seed {seed}");
+        }
+    }
+
+    /// Rule 57: releases as close together as any device can send them, with the longest way to 0. All of them fit.
+    #[test]
+    fn there_is_room_for_every_hand_that_lets_go() {
+        for (rate, every) in [(48_000, 1), (192_000, 1), (192_000, 95), (192_000, 96), (192_000, 97), (1_000_000, 500)]
+        {
+            let mut path = Path::new(rate);
+            path.set_wheel(Wheel { gap: GAP_MIN_MS, smooth: WHEEL_MAX_MS });
+            let (mut most, mut touch) = (0, 1);
+            for n in 0..u64::from(rate) / 5 {
+                if n % every == 0 {
+                    // The hand lets go of one touch while it moves, and the next one is there already.
+                    path.push(Hand { touch, at: n, gone: 0.001, on: false }).unwrap();
+                    touch += 1;
+                    path.push(Hand { touch, at: n, gone: 0.0, on: true }).unwrap();
+                }
+                path.next();
+                most = most.max(path.rests.steps.len());
+            }
+            assert!(most <= 101, "{rate} each {every}: {most}");
+            assert!(every != 96 || most >= 100, "{most}");
+        }
+    }
+
+    /// Rule 57a: a hand with more reports than its path has room for when it leaves off keeps its numbers for the next touch. A
+    /// report less, and the next touch has its own. Nothing jumps, and no way is lost.
+    #[test]
+    fn a_hand_with_too_many_reports_is_not_handed_over() {
+        let slow = Wheel { gap: 50.0, smooth: 50.0 };
+        for (every, fits) in [(1, false), (9, false), (10, true), (200, true)] {
+            let mut path = Path::new(192_000);
+            path.set_wheel(slow);
+            let gone = |n: u64| n as f64 / 192_000.0;
+            let mut was = path.peek();
+            for n in 0..80_000 {
+                if n < 40_000 && n % every == 0 {
+                    path.push(Hand { touch: 1, at: n, gone: gone(n), on: true }).unwrap();
+                }
+                if n == 39_000 {
+                    path.set_wheel(Wheel::JOG);
+                }
+                if n == 40_000 {
+                    path.push(Hand { touch: 2, at: n, gone: 0.0, on: true }).unwrap();
+                }
+                let now = path.next();
+                assert!((now.place - was.place).abs() < 1.1 / 192_000.0, "each {every}: {was:?}, {now:?} at {n}");
+                was = now;
+                if n == 40_000 {
+                    assert_eq!(path.wheel(), if fits { Wheel::JOG } else { slow }, "each {every}");
+                }
+            }
+            let last = gone(39_999 / every * every);
+            assert!((was.place - last).abs() < 1e-9 && was.speed == 0.0, "each {every}: {was:?}, not {last}");
         }
     }
 
