@@ -44,11 +44,23 @@ pub(crate) struct Hand {
     /// How far from the hand the control still is, on its walk back. 0 when it isn't on one.
     behind: f64,
     now: f64,
+    /// A script has put the control where it is, and nobody has moved the knob since.
+    aside: bool,
 }
 
 impl Hand {
     pub(crate) fn new((low, start, high): (f32, f32, f32), kind: Kind, fastest: f64) -> Self {
-        Self { low: low.into(), high: high.into(), kind, fastest, seen: None, at: None, behind: 0.0, now: start.into() }
+        Self {
+            low: low.into(),
+            high: high.into(),
+            kind,
+            fastest,
+            seen: None,
+            at: None,
+            behind: 0.0,
+            now: start.into(),
+            aside: false,
+        }
     }
 
     pub(crate) fn is_known(&self) -> bool {
@@ -65,8 +77,20 @@ impl Hand {
         (self.at, self.behind) = (Some(self.now), 0.0);
     }
 
-    /// The hand moved the knob. On a walk, the control moves by as much as the hand, and goes on walking.
+    /// A script has put the control here. It stays until somebody moves the knob.
+    pub(crate) fn put_aside(&mut self, to: f64) {
+        self.now = to.clamp(self.low, self.high);
+        // Where the knob is, also when a walk to it was stopped.
+        (self.at, self.behind, self.aside) = (self.seen.or(self.at), 0.0, true);
+    }
+
+    /// The hand moved the knob. On a walk, the control moves by as much as the hand, and goes on walking. When a script had it,
+    /// the control can be far away from the knob, so it goes there as after a cable that was out.
     pub(crate) fn moved(&mut self, to: f64) {
+        if std::mem::replace(&mut self.aside, false) {
+            self.found(to);
+            return;
+        }
         self.seen = Some(to);
         if self.at.replace(to).is_none() {
             self.jump();
@@ -75,9 +99,15 @@ impl Hand {
 
     /// The board was away, and the knob stands here now. Nobody heard it move there. Whether it walks.
     pub(crate) fn found(&mut self, at: f64) -> bool {
+        let tremble = TREMBLE * (self.high - self.low);
+        if self.aside && self.seen.is_some_and(|seen| (at - seen).abs() <= tremble) {
+            // Nobody moved the knob, so the script still had the last word.
+            return false;
+        }
+        self.aside = false;
         self.moved(at);
         let quieter = self.kind == Kind::Loudness && at <= self.now;
-        let near = (at - self.now).abs() <= TREMBLE * (self.high - self.low);
+        let near = (at - self.now).abs() <= tremble;
         self.behind = if quieter || near { 0.0 } else { self.now - at };
         self.behind != 0.0
     }
@@ -91,23 +121,23 @@ impl Hand {
 
     /// The board sees the knobs again, and this one stands where it stood. Whether a walk that was stopped goes on.
     pub(crate) fn seen_again(&mut self) -> bool {
-        self.seen.filter(|seen| self.at != Some(*seen)).is_some_and(|seen| self.found(seen))
+        !self.aside && self.seen.filter(|seen| self.at != Some(*seen)).is_some_and(|seen| self.found(seen))
     }
 
-    /// Whether the control isn't where the hand is.
+    /// Whether the control isn't where the hand is, and goes there.
     pub(crate) fn is_walking(&self) -> bool {
-        self.at.is_some_and(|at| at != self.now)
+        !self.aside && self.at.is_some_and(|at| at != self.now)
     }
 
     /// Stands where the hand is, at once. Only for when nobody hears it.
     pub(crate) fn jump(&mut self) {
-        self.behind = 0.0;
+        (self.behind, self.aside) = (0.0, false);
         self.now = self.at.unwrap_or(self.now);
     }
 
     /// So much time went by since the last step.
     pub(crate) fn step(&mut self, since: Micros) {
-        let Some(at) = self.at else { return };
+        let Some(at) = self.at.filter(|_| !self.aside) else { return };
         let part = |longest: Micros, ms: f64| (self.high - self.low) * since.min(longest) as f64 / 1_000.0 / ms;
         let (walk, hand) = (part(LONGEST_WALK, WALK_MS), part(LONGEST_STEP, self.fastest));
         self.behind -= self.behind.clamp(-walk, walk);

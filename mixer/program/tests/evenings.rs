@@ -72,8 +72,10 @@ struct World {
 fn fastest(control: Control) -> Option<f32> {
     use Control::*;
     match control {
-        Gain(_) | Low(_) | Mid(_) | High(_) | Slider(_) | Blend | Phones | Main => Some(10.0),
-        Filter(_) | EchoAmount => Some(50.0),
+        Slider(_) => Some(10.0),
+        Gain(_) | Low(_) | Mid(_) | High(_) | Filter(_) | Blend | Phones | Main | EchoAmount | ReverbAmount => {
+            Some(50.0)
+        }
         _ => None,
     }
 }
@@ -389,6 +391,25 @@ fn a_slider_that_was_closed_while_the_program_was_frozen_is_never_heard() {
     }
 }
 
+/// The board counts microseconds, and its clock goes round after 71.6 minutes. Whatever that makes of a long stop, the music is
+/// soon back, and a slider that was closed meanwhile isn't heard.
+#[test]
+fn after_a_stop_of_an_hour_or_two_the_music_is_soon_back() {
+    for seed in 0..4 {
+        for minutes in [30, 40, 70, 71, 73, 80, 100, 110, 150] {
+            let mut world = World::playing(seed);
+            world.freeze(minutes * 60_000);
+            let after = world.until_heard(1000);
+            assert!(after <= 400, "{after} ms after {minutes} minutes");
+            world.freeze(minutes * 30_000);
+            world.board.turn(Knob::SliderA, 0);
+            world.freeze(minutes * 30_000);
+            world.is_silent(1500, "the slider was closed while the program stood still");
+            assert_eq!(world.opened_with, Some(0.0), "{minutes} minutes");
+        }
+    }
+}
+
 /// The slider was on its slow way up when the program stood still. Nobody hears the rest of that way, so it is left out.
 #[test]
 fn the_mixer_opens_only_when_every_control_is_at_its_knob() {
@@ -444,6 +465,35 @@ fn a_program_that_was_frozen_without_a_board_waits_a_second_for_it() {
         world.plug();
         world.freeze(1000);
         world.is_silent(4000, "the slider was closed while the program was frozen");
+    }
+}
+
+/// Nobody sees the knobs, so what a script did last still counts after a standstill.
+#[test]
+fn a_track_that_a_script_closed_without_a_board_stays_closed_after_a_freeze() {
+    for seed in SEEDS {
+        for blind in [false, true] {
+            let mut world = World::playing(seed);
+            let shared = world.desk.mixer.shared();
+            if blind {
+                world.board.converter(false);
+            } else {
+                world.pull();
+            }
+            world.run(500);
+            shared.turn(SLIDER, 0.0);
+            shared.turn(CUE, 1.0);
+            world.run(500);
+            for frozen in [150, 3000] {
+                world.freeze(frozen);
+                world.is_silent(3000, "a script closed the slider");
+                assert!(world.heard, "the mixer is open, and only the slider keeps it silent");
+                assert_eq!((world.opened_with, world.at(CUE)), (Some(0.0), 1.0));
+            }
+            // And the script can open it again.
+            shared.turn(SLIDER, 0.5);
+            world.until_heard(100);
+        }
     }
 }
 
@@ -596,7 +646,7 @@ fn a_script_and_the_board_can_both_be_used() {
         world.run(100);
         assert_eq!(world.at(SLIDER), 0.3, "then the script");
         world.board.turn(Knob::SliderA, 2_048);
-        world.run(100);
+        world.run(500);
         assert_eq!(world.at(SLIDER), value(Knob::SliderA, 2_048), "then the hand");
         let last = |world: &World, part: &str| world.said.iter().filter(|line| line.contains(part)).count();
         assert_eq!(last(&world, "A script has moved Slider(A):"), 1, "{:?}", world.said);
@@ -617,6 +667,104 @@ fn a_script_and_the_board_can_both_be_used() {
         world.known.set(world.now + 5 * MS);
         world.is_silent(NO_BOARD / MS - 10, "the script can't know the slider");
         world.until_heard(300);
+    }
+}
+
+/// The knob moves by a hair, and a script had its control at the other end. So the control goes to the knob, and never in one
+/// step: what gets quieter as fast as a hand, everything else in up to a second.
+#[test]
+fn a_hand_after_a_script_never_makes_a_jump() {
+    for seed in SEEDS {
+        for (knob, control) in [
+            (Knob::SliderA, SLIDER),
+            (Knob::GainA, Control::Gain(Channel::A)),
+            (Knob::LowA, Control::Low(Channel::A)),
+            (Knob::FilterA, Control::Filter(Channel::A)),
+            (Knob::Main, Control::Main),
+            (Knob::Blend, Control::Blend),
+            (Knob::Phones, Control::Phones),
+            (Knob::Amount, Control::EchoAmount),
+            (Knob::Amount, Control::ReverbAmount),
+        ] {
+            let (low, _, high) = control.range();
+            for (place, script, louder) in [(4_095, low, true), (300, high, false)] {
+                let mut world = World::playing(seed);
+                let shared = world.desk.mixer.shared();
+                world.board.turn(knob, place);
+                world.run(300);
+                shared.turn(control, script);
+                world.run(1500);
+                assert_eq!(world.at(control), script, "{control:?}: the last word was the script's");
+                world.step = 0.0;
+                world.board.turn(knob, place - 8);
+                world.run(100);
+                let there = value(knob, place - 8);
+                let walks = louder
+                    || matches!(
+                        control,
+                        Control::Filter(_) | Control::Blend | Control::EchoAmount | Control::ReverbAmount
+                    );
+                assert_eq!(world.at(control) != there, walks, "{control:?} from {script}: {}", world.at(control));
+                world.run(1000);
+                assert_eq!(world.at(control), there, "{control:?}: the hand came last");
+                assert!(world.step < 1.001, "{control:?} from {script}: {} times the fastest hand", world.step);
+            }
+        }
+    }
+}
+
+/// A cable that goes out and in isn't a hand. Only a knob that somebody moved meanwhile takes its control back.
+#[test]
+fn what_a_script_did_stays_when_the_cable_comes_back() {
+    for seed in SEEDS {
+        for blind in [false, true] {
+            for before in [false, true] {
+                let mut world = World::playing(seed);
+                let shared = world.desk.mixer.shared();
+                let out = |world: &mut World| if blind { world.board.converter(false) } else { world.pull() };
+                let script =
+                    || [(SLIDER, 0.0), (Control::Main, 0.2)].map(|(control, value)| shared.turn(control, value));
+                if before {
+                    script();
+                    world.run(200);
+                    out(&mut world);
+                    world.run(300);
+                } else {
+                    out(&mut world);
+                    world.run(200);
+                    script();
+                    world.run(300);
+                }
+                world.board.turn(Knob::Main, 4_095);
+                world.step = 0.0;
+                if blind {
+                    world.board.converter(true);
+                } else {
+                    world.plug();
+                }
+                world.run(1500);
+                assert_eq!((world.at(SLIDER), world.at(Control::Main)), (0.0, 1.0));
+                assert!(world.step < 1.001, "{} times the fastest hand", world.step);
+            }
+        }
+    }
+}
+
+/// A press turns Cue round from where a script has put it, and not from where the last press did.
+#[test]
+fn a_press_of_cue_after_a_script_turns_it_round() {
+    for seed in SEEDS {
+        let mut world = World::playing(seed);
+        let shared = world.desk.mixer.shared();
+        for (script, then) in [(1.0, 0.0), (1.0, 0.0), (0.0, 1.0)] {
+            shared.turn(CUE, script);
+            world.run(100);
+            assert_eq!(world.at(CUE), script);
+            let now = world.now;
+            world.board.tap(Key::CueA, now);
+            world.run(100);
+            assert_eq!(world.at(CUE), then);
+        }
     }
 }
 
@@ -660,6 +808,38 @@ fn the_first_board_of_an_evening_takes_over_without_a_jump() {
             world.freeze(500);
             world.known.set(world.now + 5 * MS);
             world.is_silent(1000, "only the board knows its slider");
+        }
+    }
+}
+
+/// One knob moves both effects, and a script had them in different places. Each one goes its own way to the knob.
+#[test]
+fn both_effects_walk_from_their_own_number_when_the_first_board_comes() {
+    for seed in SEEDS {
+        for (echo, reverb) in [(0.0, 1.0), (1.0, 0.0), (0.2, 0.7)] {
+            let mut world = World::new(seed);
+            let shared = world.desk.mixer.shared();
+            let all =
+                [(SLIDER, 1.0), (Control::Main, 0.7), (Control::EchoAmount, echo), (Control::ReverbAmount, reverb)];
+            for (control, value) in all {
+                shared.turn(control, value);
+            }
+            world.run(10);
+            world.known.set(world.now);
+            world.until_heard(200);
+            world.run(300);
+            world.step = 0.0;
+            world.plug();
+            world.run(350);
+            for (control, from) in [(Control::EchoAmount, echo), (Control::ReverbAmount, reverb)] {
+                let (now, to) = (world.at(control), value(Knob::Amount, world.board.place(Knob::Amount)));
+                assert!(now != to && (now - from).abs() < 0.35, "{control:?} goes from {from} to {to} and is at {now}");
+            }
+            world.run(1000);
+            for control in [Control::EchoAmount, Control::ReverbAmount] {
+                assert_eq!(world.at(control), value(Knob::Amount, world.board.place(Knob::Amount)), "{control:?}");
+            }
+            assert!(world.heard && world.step < 1.001, "{}", world.step);
         }
     }
 }

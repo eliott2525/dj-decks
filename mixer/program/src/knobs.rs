@@ -46,28 +46,43 @@ pub trait Listens {
 
 const CONTROLS: usize = Control::ALL.len();
 
-/// The controls, and what the knobs last said about each of them. A script can turn them too.
+/// The controls, and the last number of each that the knobs have told or that a script has put there.
 struct Turns {
     shared: Arc<Shared>,
-    told: [Option<f32>; CONTROLS],
+    last: [Option<f32>; CONTROLS],
     /// Those that a script moved away from their knob, one bit for each.
-    moved: u32,
+    aside: u32,
+    /// Those of them that nobody was told about yet.
+    new: u32,
 }
 
 impl Turns {
     fn turn(&mut self, control: Control, value: f32) {
         self.shared.turn(control, value);
-        if let Some((told, _)) = self.told.iter_mut().zip(Control::ALL).find(|(_, one)| *one == control) {
-            *told = Some(value);
+        for (i, (last, one)) in self.last.iter_mut().zip(Control::ALL).enumerate() {
+            if one == control {
+                *last = Some(value);
+                self.aside &= !(1 << i);
+            }
+        }
+    }
+
+    /// Tells the panel what a script has turned since the last time.
+    fn scripts(&mut self, panel: &mut Panel) {
+        for (i, (last, control)) in self.last.iter_mut().zip(Control::ALL).enumerate() {
+            let at = self.shared.at(control);
+            if last.is_some_and(|last| last.to_bits() != at.to_bits()) {
+                *last = Some(at);
+                panel.put_aside(control, at);
+                self.new |= !self.aside & 1 << i;
+                self.aside |= 1 << i;
+            }
         }
     }
 
     /// A sentence when a script moved one more control away from its knob.
-    fn disagrees(&mut self) -> Option<String> {
-        let apart = |(told, control): (&Option<f32>, Control)| told.is_some_and(|told| told != self.shared.at(control));
-        let bits = self.told.iter().zip(Control::ALL).map(apart).enumerate();
-        let moved = bits.fold(0, |all, (i, apart)| all | u32::from(apart) << i);
-        let new = moved & !std::mem::replace(&mut self.moved, moved);
+    fn says(&mut self) -> Option<String> {
+        let new = std::mem::take(&mut self.new);
         if new == 0 {
             return None;
         }
@@ -94,7 +109,7 @@ pub struct Link {
 
 impl Link {
     pub fn new(panel: Panel, shared: Arc<Shared>, known: Arc<Known>) -> Self {
-        let turns = Turns { shared, told: [None; CONTROLS], moved: 0 };
+        let turns = Turns { shared, last: [None; CONTROLS], aside: 0, new: 0 };
         Self { reader: Reader::new(), panel, turns, known, says: None, opened: 0, lit: None }
     }
 
@@ -111,12 +126,14 @@ impl Link {
                 // A script has opened the mixer, and here is the board. The music is heard, so nothing may jump.
                 panel.takes_over(|control| turns.shared.at(control));
             }
+            turns.scripts(panel);
             panel.news(&news, now / 1000, &mut |control, value| turns.turn(control, value));
         });
     }
 
     fn tick(&mut self, now: Nanos) {
         let turns = &mut self.turns;
+        turns.scripts(&mut self.panel);
         self.panel.tick(now / 1000, &mut |control, value| turns.turn(control, value));
     }
 
@@ -139,6 +156,7 @@ impl Link {
             Some(at) if at > asked => at,
             // An old message, from while the mixer stood still. The slider can be closed by now.
             Some(_) => return,
+            // Nobody sees a knob, so the last places are the ones that the mixer has, also those of a script. They stay.
             None => {
                 // The music went on when the cable came out. After a standstill it does so too, but not at once.
                 let since = self.opened.clamp(asked, asked + (AT_MOST - NO_BOARD));
@@ -150,10 +168,12 @@ impl Link {
                 asked + 1
             }
         };
-        // The card is closed until it has the answer. So every control goes to its knob at once, and all of them before the
-        // answer. A control that was still on its way would let a closed slider through.
-        self.panel.silent();
-        self.tick(now);
+        if sees.is_some() {
+            // The card is closed until it has the answer. So every control goes to its knob at once, and all of them before
+            // the answer. A control that was still on its way would let a closed slider through.
+            self.panel.silent();
+            self.tick(now);
+        }
         self.known.set_by_board(at);
     }
 }
@@ -176,7 +196,7 @@ impl Listens for Link {
         self.hear(now, |reader, at, mut news| reader.quiet(at, &mut news));
         self.tick(now);
         self.answer(now);
-        self.says = self.turns.disagrees().or_else(|| self.says.take());
+        self.says = self.turns.says().or_else(|| self.says.take());
     }
 
     fn may_wait(&self) -> u16 {
