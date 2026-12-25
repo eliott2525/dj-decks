@@ -37,8 +37,18 @@ use Whose::*;
 enum Then {
     /// This much after its beginning.
     Start(f64, f64),
-    /// This much after its end.
+    /// This much after its end, or before it.
     End(f64, f64),
+}
+
+impl Then {
+    fn words(self) -> &'static str {
+        match self {
+            Then::Start(..) => "while something else is broken already",
+            Then::End(low, _) if low < 0.0 => "just before the other one is back",
+            Then::End(..) => "just when the other one is back",
+        }
+    }
 }
 
 /// One of the worst moments.
@@ -47,7 +57,7 @@ struct Wish {
     moment: Moment,
     kind: Kind,
     lasts: (f64, f64),
-    also: Option<(Then, Kind, (f64, f64), &'static str)>,
+    also: Option<(Then, Kind, (f64, f64))>,
 }
 
 const fn one(moment: Moment, kind: Kind, low: f64, high: f64) -> Wish {
@@ -55,11 +65,7 @@ const fn one(moment: Moment, kind: Kind, low: f64, high: f64) -> Wish {
 }
 
 const fn two(moment: Moment, kind: Kind, lasts: (f64, f64), then: Then, also: Kind, long: (f64, f64)) -> Wish {
-    let words = match then {
-        Then::Start(..) => "while something else is broken already",
-        Then::End(..) => "just when the other one is back",
-    };
-    Wish { moment, kind, lasts, also: Some((then, also, long, words)) }
+    Wish { moment, kind, lasts, also: Some((then, also, long)) }
 }
 
 const WORST: [Wish; 40] = [
@@ -108,11 +114,46 @@ const WORST: [Wish; 40] = [
     two(Moment::OnlySong, Hands, (5.0, 20.0), Then::Start(1.0, 4.0), CrashMixer, (1.0, 3.0)),
 ];
 
+/// Every kind that can hit a deck at one of its moments, and all others.
+const KINDS: [Kind; 15] = [
+    Crash(This),
+    Crash(Other),
+    Freeze(This),
+    Freeze(Other),
+    Cable(This),
+    Cable(Other),
+    Stick(This),
+    Stick(Other),
+    CrashMixer,
+    FreezeMixer,
+    Card,
+    CardStalls,
+    Hands,
+    Disk,
+    Busy,
+];
+
+const MOMENTS: [Moment; 13] = [
+    Moment::Blend,
+    Moment::BassSwap,
+    Moment::SliderClosed,
+    Moment::SliderMoves,
+    Moment::Loading,
+    Moment::FirstSecond,
+    Moment::Loop,
+    Moment::TinyLoop,
+    Moment::LastOfSong,
+    Moment::Scratch,
+    Moment::OnlySong,
+    Moment::EchoTail,
+    Moment::InTheHeadphones,
+];
+
 /// A plug that is loose: out so many times, within 2 s.
 const LOOSE: usize = 20;
 
 /// A clock of 32 bits that counts microseconds goes round after 71.6 minutes, and half of that is 35.8.
-const ROUND: f64 = 4294.967_296;
+const ROUND: f64 = 4_294.967_296;
 
 pub struct Fate {
     trouble: Trouble,
@@ -163,9 +204,8 @@ impl Fate {
             queue: Vec::new(),
         };
         if worst {
-            let kinds = [Crash(This), Freeze(This), CrashMixer, FreezeMixer, Card, Cable(This)];
             for moment in [Moment::FirstSeconds, Moment::LastSeconds] {
-                let kind = *fate.dice.one_of(&kinds);
+                let kind = *fate.dice.one_of(&KINDS);
                 fate.wishes.push(one(moment, kind, 1.0, 3.0));
             }
             fate.refill();
@@ -173,9 +213,22 @@ impl Fate {
         fate
     }
 
-    /// All of the worst moments again, in another order. The first ones of the list come from the end.
+    /// All of the worst moments again, in another order, and as many others: any kind of failure at any kind of moment, so
+    /// that each pair comes in some set.
     fn refill(&mut self) {
         let mut all = WORST.to_vec();
+        for n in 0..WORST.len() {
+            let (moment, kind) = (*self.dice.one_of(&MOMENTS), *self.dice.one_of(&KINDS));
+            let long = self.how_long(kind);
+            let mut wish = one(moment, kind, long, long);
+            // One in four is about the moments around the start of a program.
+            if n % 4 == 0 {
+                let first = *self.dice.one_of(&[CrashMixer, CrashMixer, Crash(This), Crash(Other)]);
+                let then = *self.dice.one_of(&[Then::End(-0.9, -0.05), Then::End(0.0, 1.5)]);
+                wish = two(moment, first, (1.0, 3.0), then, kind, (long, long));
+            }
+            all.push(wish);
+        }
         for last in (1..all.len()).rev() {
             all.swap(last, self.dice.below(last + 1));
         }
@@ -341,14 +394,14 @@ impl Fate {
         let wish = self.wishes.remove(n);
         let lasts = self.dice.between(wish.lasts.0, wish.lasts.1);
         if self.add(broken, at, lasts, real(wish.kind, on), moment.words())
-            && let Some((then, also, long, words)) = wish.also
+            && let Some((then, also, long)) = wish.also
         {
             let second = match then {
                 Then::Start(low, high) => at + self.dice.between(low, high),
-                Then::End(low, high) => at + lasts + 0.03 + self.dice.between(low, high),
+                Then::End(low, high) => (at + lasts + 0.03 + self.dice.between(low, high)).max(at + 0.01),
             };
             let long = self.dice.between(long.0, long.1);
-            self.add(broken, second, long, real(also, on), words);
+            self.add(broken, second, long, real(also, on), then.words());
         }
         if self.wishes.iter().all(|wish| edge(wish.moment)) {
             self.refill();

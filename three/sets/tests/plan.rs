@@ -1,5 +1,6 @@
 //! Rules that every plan must keep, whatever its seed is. They look only at the finished plan.
 
+use deck_sets::plan::count::{KINDS, MOMENTS, count};
 use deck_sets::plan::follow::Event;
 use deck_sets::plan::world::{World, apart, silences};
 use deck_sets::plan::{Do, Failure, Plan, Trouble, What, Who};
@@ -363,6 +364,20 @@ fn sets_are_varied() {
     }
     assert!(count.len() > 60, "only {} kinds", count.len());
     assert!(count.values().all(|many| *many >= 5), "{count:#?}");
+}
+
+/// Each kind of failure at each kind of moment, in plans of the worst moments.
+#[test]
+fn everything_fails_at_every_moment() {
+    let worst = count(200, |seed| Plan::make(seed, 120.0, Trouble::Worst));
+    println!("{}", worst.text());
+    for (moment, of) in MOMENTS.iter().zip(&worst.of) {
+        for (kind, many) in KINDS.iter().zip(of) {
+            // Until a mixer begins there is none, so nothing of it can fail.
+            let never = moment.contains("before a mixer") && (kind.contains("mixer") || kind.contains("card"));
+            assert_eq!(*many >= 3, !never, "{many} times {kind}: {moment}");
+        }
+    }
 }
 
 #[test]

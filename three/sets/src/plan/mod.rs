@@ -4,6 +4,7 @@
 //! milliseconds to start. In calculated time they are exact.
 
 mod chunk;
+pub mod count;
 mod dj;
 pub mod follow;
 mod json;
@@ -207,6 +208,12 @@ impl std::str::FromStr for Trouble {
 /// `seed=7 minutes=120 trouble=random:6`, in any order. What isn't there is seed 1, two hours and no trouble. Gives back
 /// the plan and the words that it doesn't know, for whoever called it.
 pub fn read(words: &[String]) -> Result<(Plan, Vec<String>), String> {
+    let (seed, minutes, trouble, others) = choose(words)?;
+    Ok((Plan::make(seed, minutes, trouble), others))
+}
+
+/// The same without making it: seed, minutes, trouble, and the words that it doesn't know.
+pub fn choose(words: &[String]) -> Result<(u64, f64, Trouble, Vec<String>), String> {
     let (mut seed, mut minutes, mut trouble) = (1, 120.0, Trouble::None);
     let mut others = Vec::new();
     for word in words {
@@ -220,5 +227,5 @@ pub fn read(words: &[String]) -> Result<(Plan, Vec<String>), String> {
             _ => others.push(word.clone()),
         }
     }
-    Ok((Plan::make(seed, minutes, trouble), others))
+    Ok((seed, minutes, trouble, others))
 }

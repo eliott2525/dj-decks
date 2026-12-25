@@ -516,9 +516,12 @@ impl World {
         let of_the_mixer = |f: &&Failure| {
             matches!(f.what, What::Crash(Who::Mixer) | What::Freeze(Who::Mixer) | What::Card | What::CardStalls)
         };
-        let mixer = self.broken.iter().filter(of_the_mixer).filter(|f| end(f) > at).map(end).reduce(f64::max)?;
-        let hands = self.broken.iter().filter(|f| f.what == What::Hands && f.at <= mixer && end(f) > mixer).map(end);
-        Some(hands.fold(mixer, f64::max))
+        let hands = |mixer: f64| {
+            let away = self.broken.iter().filter(move |f| f.what == What::Hands && f.at <= mixer && end(f) > mixer);
+            away.map(end).fold(mixer, f64::max)
+        };
+        let silent = self.broken.iter().filter(of_the_mixer).map(|f| hands(end(f)));
+        silent.filter(|until| *until > at).reduce(f64::max)
     }
 
     /// The slider of this channel is open, further than a worn one that shakes at the bottom (rule 2 of `mixer/SPEC.md`).
@@ -532,6 +535,7 @@ impl World {
             && self.knob(Control::Main) > 0.01
             && self.deck(on).is_some_and(|d| d.sounds() && !d.is_still() && d.place >= 0.0)
             && !self.is_broken(self.now, |w| silences(w, on))
+            && self.mixer_silent_until(self.now).is_none()
     }
 }
 
