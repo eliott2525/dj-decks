@@ -1,5 +1,15 @@
 use board_message::{Away, Button, Fault, Flags, News, Why};
 
+use crate::Told;
+
+pub(crate) fn told(at: u64, news: &News) -> Told {
+    let made = match news {
+        News::Down { at, .. } | News::Up { at, .. } => Some(*at),
+        _ => None,
+    };
+    Told { at, made, line: news_line(at, news), story: story(news) }
+}
+
 /// One line for the files next to the tapes. Programs compare these, so the words stay.
 pub fn news_line(at: u64, news: &News) -> String {
     let what = match news {
@@ -27,7 +37,7 @@ pub fn news_line(at: u64, news: &News) -> String {
     format!("{at} {what}")
 }
 
-fn why_word(why: Why) -> &'static str {
+pub(crate) fn why_word(why: Why) -> &'static str {
     match why {
         Why::Finger => "finger",
         Why::Missed => "missed",
@@ -35,7 +45,7 @@ fn why_word(why: Why) -> &'static str {
     }
 }
 
-fn away_word(away: Away) -> &'static str {
+pub(crate) fn away_word(away: Away) -> &'static str {
     match away {
         Away::Unplugged => "unplugged",
         Away::Silent => "silent",
@@ -85,8 +95,14 @@ pub fn story(news: &News) -> String {
             };
             format!("ERROR ON THE SCREEN: {fault}{more}")
         }
-        News::Gone(Away::Unplugged) => "The cable is out".into(),
-        News::Gone(Away::Silent) => "The board says nothing any more".into(),
-        News::Gone(Away::Restarted) => "The board started again".into(),
+        News::Gone(away) => away_story(*away).into(),
+    }
+}
+
+pub(crate) fn away_story(away: Away) -> &'static str {
+    match away {
+        Away::Unplugged => "The cable is out",
+        Away::Silent => "The board says nothing any more",
+        Away::Restarted => "The board started again",
     }
 }

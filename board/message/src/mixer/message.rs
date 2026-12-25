@@ -58,6 +58,28 @@ impl Knob {
     pub fn from_number(number: u8) -> Option<Knob> {
         Knob::ALL.get(usize::from(number)).copied()
     }
+
+    /// As it is written on the panel, with its channel.
+    pub fn name(self) -> &'static str {
+        match self {
+            Knob::GainA => "Gain A",
+            Knob::HighA => "High A",
+            Knob::MidA => "Mid A",
+            Knob::LowA => "Low A",
+            Knob::FilterA => "Filter A",
+            Knob::SliderA => "Slider A",
+            Knob::GainB => "Gain B",
+            Knob::HighB => "High B",
+            Knob::MidB => "Mid B",
+            Knob::LowB => "Low B",
+            Knob::FilterB => "Filter B",
+            Knob::SliderB => "Slider B",
+            Knob::Main => "Main volume",
+            Knob::Blend => "Blend",
+            Knob::Phones => "Headphones",
+            Knob::Amount => "LEVEL/DEPTH",
+        }
+    }
 }
 
 /// Everything that is down or up.
