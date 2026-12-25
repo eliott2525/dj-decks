@@ -9,8 +9,9 @@ import statistics
 import sys
 import time
 
-# A piece may come 10 ms late, and a block of the card lasts 2.7 ms. What is shorter than this disturbs nobody.
-LATE = 0.0025
+# A block of the card lasts 2.7 ms, and a pause of the computer that is as long can begin up to 1 ms before this process wants
+# to wake up. So what comes less late than this has cost no block.
+LATE = 0.0016
 
 
 def _file(path):
@@ -35,6 +36,25 @@ def look(number):
         }
     except (OSError, KeyError, IndexError):
         return None
+
+
+class Waits:
+    """How long the threads of a program had to wait for a processor, although they wanted to run. Linux counts it itself."""
+
+    def __init__(self, number):
+        self.number, self.before = number, {}
+
+    def longest(self):
+        """The longest wait of one thread since the last question, in seconds."""
+        now = {}
+        try:
+            for one in os.listdir(f"/proc/{self.number}/task"):
+                now[one] = int(_file(f"/proc/{self.number}/task/{one}/schedstat").split()[1])
+        except (OSError, IndexError):
+            # It has ended, or this Linux doesn't count.
+            pass
+        before, self.before = self.before, now
+        return max((wait - before.get(one, wait) for one, wait in now.items()), default=0) / 1e9
 
 
 def is_frozen(number):

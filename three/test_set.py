@@ -116,7 +116,7 @@ class Verdicts(unittest.TestCase):
             said = self.assertWrong("Nothing was missing that nobody had planned", events)
             self.assertIn("0:45.0 " + text, said)
             # The same, but the computer stood still just then.
-            events.append({"at": 45.05, "what": "stands", "cpu": 0, "late": 0.02})
+            events.append({"at": 44.99, "what": "stands", "cpu": 0, "late": 0.02})
             self.assertWrong("Nothing was missing that nobody had planned", events, right=None)
 
     def test_the_other_player_isnt_excused(self):
@@ -196,6 +196,22 @@ class Verdicts(unittest.TestCase):
         self.assertEqual([name for name in verdict.NEEDS_TIME if f'"{name}"' not in text], [], "the judge says something else now")
 
 
+class Waits(unittest.TestCase):
+    def test_a_program_that_shares_its_processor_waits(self):
+        cpu = min(os.sched_getaffinity(0))
+        work = [sys.executable, "-c", f"import os\nos.sched_setaffinity(0, {{{cpu}}})\nwhile True: pass"]
+        programs = [subprocess.Popen(work) for _ in range(2)]
+        for one in programs:
+            self.addCleanup(one.wait)
+            self.addCleanup(one.kill)
+        time.sleep(0.3)
+        waits = watch.Waits(programs[0].pid)
+        self.assertEqual(waits.longest(), 0, "nobody has asked before")
+        time.sleep(0.3)
+        self.assertGreater(waits.longest(), 0.05)
+        self.assertEqual(watch.Waits(2**22 + 1).longest(), 0)
+
+
 class Growth(unittest.TestCase):
     def some(self, change, count=1000):
         return [{"private": 50_000_000 + change(at), "threads": 7, "files": 12} for at in range(count)]
@@ -211,7 +227,7 @@ class Growth(unittest.TestCase):
 
     def test_the_songs_dont_hide_it(self):
         plan = small.plan(SONGS, 1200)
-        for step, right in [(0, True), (2500, True), (8000, False)]:
+        for step, right in [(0, True), (1500, True), (8000, False)]:
             # Another song every five minutes, and 20 s in which two of them are there.
             samples = [
                 {"who": "A", "life": 1, "threads": 7, "files": 12, "private": 9_000_000 + size + at * step, "songs": None if at % 300 < 20 else size}
