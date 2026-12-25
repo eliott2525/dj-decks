@@ -178,6 +178,10 @@ sounds.
 - `"mixLoad", {deck,id}` takes the song with its saved corrections. It returns
   true, or false when a newer wish replaced it. A playing deck refuses. An edit
   that is saved while the file opens still comes with the track.
+  Play belongs to the new song from the load on: pressed while the file opens,
+  it starts that song as soon as it is there, within a second. A second Play
+  takes it back. Cue is refused until then. When the file changes while it is
+  read, the deck says damaged, and note says why.
 - `"mixPress", {deck,press,value,age}`: play, cueDown, cueUp, bend, tempo,
   keyLock, quantize, loop, loopHalve, loopDouble, loopExit, jump, seek. age is
   how many milliseconds ago the hand moved. bend holds until a bend of 0.
@@ -204,7 +208,8 @@ sounds.
 - `"mixHush"` ends it. So do the end of the song, another output, another choice
   of `"mixListen"`, a sleep of the Mac, `"mixRest"`, and a page that goes away.
 - `"mixOutputs"` lists the outputs, and `"mixOutput", {id}` opens one. "" is the
-  one that the system uses at that moment. Every output starts with "room".
+  one that the system uses at that moment. Every output starts with "room". Two
+  with the same name get a number behind it.
 - `"mixListen", {to,alone}` chooses "room", "phones", "split" or "separate".
   "phones" and "split" take the place of the room on a shared output. So they
   need alone once, when the owner has said that only their headphones play it:
