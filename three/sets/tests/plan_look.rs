@@ -1,4 +1,5 @@
-//! For whoever looks for a mistake: LOOK="325 none 120 6950 6990" cargo test --test plan_look -- --ignored --nocapture
+//! No test, but a look at both decks of a plan and at each press, for whoever finds a mistake in one:
+//! LOOK="325 none 120 6950 6990" cargo test --test plan_look -- --ignored --nocapture
 use deck_sets::plan::Plan;
 use deck_sets::plan::follow::Event;
 
