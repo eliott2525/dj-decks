@@ -2,9 +2,9 @@
 mod bench;
 
 use bench::Bench;
-use board_message::mixer::{Choice, KEPT, Key, Knob, Level, Orders, PLACES};
+use board_message::mixer::{Choice, KEPT, KNOBS, Key, Knob, Level, Orders, PLACES};
 use board_message::{Flags, Unreadable};
-use board_mixer_watch::pins::{PINS, Use, gp};
+use board_mixer_watch::pins::{PINS, Use, gp, way};
 use board_mixer_watch::*;
 
 #[test]
@@ -204,6 +204,76 @@ fn a_converter_that_fails_is_told_and_never_moves_a_knob() {
         bench.volts = Bench::new(0).volts;
         let said = bench.run(4_000);
         assert!(said.iter().all(|(_, m)| m.flags.has(Flags::WHEEL) && m.places == [2048; 16]));
+    }
+}
+
+/// The wire from one wiper breaks. The converter brings a bit of the way before along each time, and without the resistor to
+/// ground a closed slider would open by itself. With it, whatever it was goes down to 0 and stays there.
+#[test]
+fn a_broken_wiper_wire_closes_and_never_opens() {
+    for knob in Knob::ALL {
+        for from in [0.0, 1000.0, 2048.0, 3000.0, 4095.0] {
+            let mut bench = Bench::new(0);
+            bench.noise = 0.5;
+            // The worst neighbour stands at its top. Before the first way comes the middle of the reference.
+            let (converter, way) = way(knob);
+            if way > 0 {
+                bench.volts[converter][way - 1] = 4095.0;
+            }
+            *bench.volt(knob) = from;
+            bench.run(500_000);
+            let before = bench.run(20_000)[0].1.places;
+            bench.loose = Some(knob);
+            let at = bench.now;
+            let number = usize::from(knob.number());
+            for (now, message) in bench.run(1_000_000) {
+                let place = message.places[number];
+                assert!(place <= before[number] + PLACES / 100, "{knob:?} opened from {} to {place}", before[number]);
+                // At most 1% after a tenth of a second, and then 0.
+                assert!(now - at < 110_000 || place <= PLACES / 100, "{knob:?} is still at {place}");
+                assert!(now - at < 300_000 || place == 0, "{knob:?} ends at {place}");
+                let others = (0..KNOBS).filter(|i| *i != number);
+                assert!(others.into_iter().all(|i| message.places[i] == before[i]), "{knob:?} moved another one");
+            }
+        }
+    }
+    // Why the resistor is there.
+    let mut bench = Bench::new(0);
+    (*bench.volt(Knob::FilterA), *bench.volt(Knob::SliderA)) = (4095.0, 0.0);
+    (bench.loose, bench.down) = (Some(Knob::SliderA), f64::INFINITY);
+    let opened = bench.run(5_000_000).last().unwrap().1.places[usize::from(Knob::SliderA.number())];
+    println!("without the resistor, a closed slider stands at {opened} after 5 s");
+    assert!(opened > PLACES / 2);
+}
+
+/// The ground wire of a slider breaks, and its wiper goes to the top. A second wire feels that ground, so the board says
+/// that it can't read its knobs before the slider has moved.
+#[test]
+fn a_broken_ground_wire_opens_nothing() {
+    for knob in [Knob::SliderA, Knob::SliderB, Knob::Phones] {
+        for from in [0.0, 2048.0, 3500.0] {
+            // At any moment between two looks at the same way.
+            for start in 0..4 {
+                let mut bench = Bench::new(0);
+                *bench.volt(knob) = from;
+                bench.run(500_000 + start * LOOK);
+                let before = bench.run(20_000)[0].1.places;
+                bench.volts[way(knob).0][GROUND_WAY] = 4000.0;
+                let (at, mut lost) = (bench.now, None);
+                // Its capacitor fills through the rest of the track, 10 kΩ at most.
+                let speed = f64::from(LOOK) / (1_000.0 * (1.0 - from / 4096.0));
+                for _ in 0..5_000 {
+                    let volt = bench.volt(knob);
+                    *volt += (4095.0 - *volt) * (1.0 - (-speed).exp());
+                    let Some(message) = bench.look() else { continue };
+                    assert!(message.places == before, "{knob:?} moved");
+                    if !message.flags.has(Flags::WHEEL) {
+                        lost.get_or_insert(bench.now - at);
+                    }
+                }
+                assert!(lost.unwrap() <= 3_000, "{knob:?}: {lost:?}");
+            }
+        }
     }
 }
 

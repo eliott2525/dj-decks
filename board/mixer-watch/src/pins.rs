@@ -6,6 +6,10 @@ pub enum Use {
     /// The small display.
     DisplayData,
     DisplayClock,
+    /// High: the next bits are dots, and not words.
+    DisplayDots,
+    /// Low: the clock is for the display. High between two messages.
+    DisplaySelect,
     /// Low while the display must forget everything.
     DisplayReset,
     /// A switch to ground, with a resistor to 3.3 V. Pressed is 0 V.
@@ -53,16 +57,16 @@ const PULL_UP: &str = "4.7 kΩ to 3.3 V";
 const SERIES: &str = "330 Ω in series";
 
 pub const PINS: [Pin; 26] = [
-    pin(0, 1, Use::DisplayData, "Display: data", "2.2 kΩ to 3.3 V"),
-    pin(1, 2, Use::DisplayClock, "Display: clock", "2.2 kΩ to 3.3 V"),
+    pin(0, 1, Use::DisplayData, "Display: data", SERIES),
+    pin(1, 2, Use::DisplayClock, "Display: clock", SERIES),
     pin(2, 4, Use::Key(Key::CueA), "Cue A", PULL_UP),
     pin(3, 5, Use::Key(Key::CueB), "Cue B", PULL_UP),
     pin(4, 6, Use::Key(Key::Effect), "ON/OFF", PULL_UP),
     pin(5, 7, Use::Key(Key::Tap), "TAP", PULL_UP),
     pin(6, 9, Use::Key(Key::Shorter), "BEAT ◀", PULL_UP),
     pin(7, 10, Use::Key(Key::Longer), "BEAT ▶", PULL_UP),
-    pin(8, 11, Use::Free, "", ""),
-    pin(9, 12, Use::DisplayReset, "Display: reset", ""),
+    pin(8, 11, Use::DisplaySelect, "Display: select", SERIES),
+    pin(9, 12, Use::DisplayDots, "Display: word or dots", SERIES),
     pin(10, 14, Use::LightsClock, "Lights: clock", SERIES),
     pin(11, 15, Use::LightsData, "Lights: data", SERIES),
     pin(12, 16, Use::LightsLatch, "Lights: latch", SERIES),
@@ -77,7 +81,7 @@ pub const PINS: [Pin; 26] = [
     pin(21, 27, Use::Question, "Converters: data in", SERIES),
     pin(22, 29, Use::Saw, "Test: the board saw it", ""),
     pin(26, 31, Use::Busy, "Test: the board looks", ""),
-    pin(27, 32, Use::Free, "", ""),
+    pin(27, 32, Use::DisplayReset, "Display: reset", SERIES),
     pin(28, 34, Use::Free, "", ""),
 ];
 
@@ -93,6 +97,8 @@ pub const fn gp(is: Use) -> u8 {
             (Use::Answer(a), Use::Answer(b)) => a == b,
             (Use::DisplayData, Use::DisplayData)
             | (Use::DisplayClock, Use::DisplayClock)
+            | (Use::DisplayDots, Use::DisplayDots)
+            | (Use::DisplaySelect, Use::DisplaySelect)
             | (Use::DisplayReset, Use::DisplayReset)
             | (Use::TimeA, Use::TimeA)
             | (Use::TimeB, Use::TimeB)

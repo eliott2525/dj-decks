@@ -14,13 +14,15 @@ const { ConsoleLogger, LogLevel } = from('utils/logging.js')
 const usbWords = from('usb/setup.js')
 
 const MS = 1_000_000 // The emulator counts nanoseconds.
-const END = 1_500
+const END = 2_400
 // As in `mixer-watch/src/pins.rs`.
 const CUE_A = 2, CUE_B = 3, EFFECT = 4, TAP = 5, SHORTER = 6, LONGER = 7, TIME_A = 14, TIME_B = 15
 const LIGHTS_CLOCK = 10, LIGHTS_DATA = 11, LIGHTS_LATCH = 12, LIGHTS_OFF = 13
 const ANSWER = 16, SELECT = 19, CLOCK = 20, QUESTION = 21, BUSY = 26
+const SCREEN_DATA = 0, SCREEN_CLOCK = 1, SCREEN_SELECT = 8, SCREEN_DOTS = 9, SCREEN_RESET = 27
 
-const chip = new RP2350({ coreArch: 'arm' })
+// With the time that the flash takes. Without it, every look seems shorter than it is.
+const chip = new RP2350({ coreArch: 'arm', xipTiming: true })
 chip.logger = new ConsoleLogger(LogLevel.Error)
 chip.loadFirmware(program, { initChip: false })
 
@@ -35,6 +37,20 @@ let plugged = true
 let stuck = false
 const ring = chip.timer0.fireAlarm.bind(chip.timer0)
 chip.timer0.fireAlarm = (alarm: number) => { if (!stuck) ring(alarm) }
+// The main loop runs in a circle for ever, in the middle of a byte for the display. The looks go on. For that, the step that
+// comes next in the memory becomes a jump to itself. The new start brings the right one back.
+let hang: 'no' | 'soon' | 'now' | 'yes' = 'no'
+let hangs = 0 // How many looks there were before it.
+let restarts = 0
+const restart = chip.reset.bind(chip)
+chip.reset = () => {
+  if (hang === 'yes' && looks.length - hangs < 400) wrong(`only ${looks.length - hangs} looks while the main loop hung`)
+  hang = 'no'
+  // From here to the first look is no gap between two looks.
+  began = 0
+  restarts++
+  restart()
+}
 
 const nanos = () => chip.clock.nanos
 const wrong = (what: string) => { throw new Error(`${what}, at ${(nanos() / MS).toFixed(3)} ms`) }
@@ -108,34 +124,82 @@ chip.gpio[LIGHTS_LATCH].addListener((now: number) => {
 /** What an eye sees. */
 const shine = () => (chip.gpio[LIGHTS_OFF].value === 0 ? lit : 0n)
 
-// The display: an SSD1309 at the bus. It keeps its dots, in 8 strips of 128 columns.
-const screen = { there: true, message: [] as number[], dots: Array.from({ length: 8 }, () => Array(128).fill(0xa5)), strip: 0, column: 0, on: false, changed: 0, bytes: 0, refused: 0 }
-const bus = chip.i2c[0]
-bus.onConnect = (address: number) => {
-  if (address !== 0x3c) wrong(`nobody on the bus has the address ${address}`)
-  if (!screen.there) screen.refused++
-  bus.completeConnect(screen.there)
+// The display: an SSD1309 with four wires (data sheet p. 17, 28 and 56). It takes a bit when the clock rises, and with the
+// eighth it looks whether they were dots or a word. Only when nobody selects it, it begins to count from the first bit again:
+// that is what we expect, the data sheet doesn't say it. It says so for a reset (p. 23), and this one leaves that out, because
+// then nothing here would show what the selecting is for.
+// It keeps its dots, in 8 strips of 128 columns.
+const screen = {
+  dots: Array.from({ length: 8 }, () => Array(128).fill(0xa5)), strip: 0, column: 0, on: false, changed: 0, bytes: 0,
+  bits: 0, byte: 0, value: 0, spark: false,
+  /** Messages that didn't end with a whole byte, and words that it doesn't know. */
+  cut: 0, strange: [] as string[],
 }
-bus.onWriteByte = (byte: number) => {
-  screen.message.push(byte)
+const fastest = { clock: Infinity, high: Infinity, low: Infinity, setup: Infinity, hold: Infinity, select: Infinity, end: Infinity }
+const least = (what: keyof typeof fastest, since: number) => { fastest[what] = Math.min(fastest[what], nanos() - since) }
+// While the chip starts again it lets go of the wires. The level shifter of the display then holds what was there.
+const wires: Record<number, { is: number; since: number }> = {}
+const wire = (pin: number, then: (is: number) => void) => {
+  const it = (wires[pin] = { is: 1, since: 0 })
+  chip.gpio[pin].addListener((now: number) => {
+    if (now > 1 || now === it.is) return
+    then((it.is = now))
+    it.since = nanos()
+  })
+}
+const word = (byte: number) => {
+  if (screen.value) return void (screen.value = 0)
+  if (byte < 0x10) screen.column = screen.column & 0x70 | byte
+  else if (byte < 0x18) screen.column = screen.column & 0x0f | (byte & 7) << 4
+  else if (byte >> 3 === 0xb0 >> 3) screen.strip = byte & 7
+  else if (byte >> 1 === 0xae >> 1) screen.on = byte === 0xaf
+  // What these do is checked in `mixer-watch/tests/display.rs`. The first ones take the next byte as their value.
+  else if ([0x20, 0x81, 0xa8, 0xd3, 0xd5, 0xd9, 0xda].includes(byte)) screen.value = byte
+  else if (![0x40, 0xa1, 0xa4, 0xa6, 0xc8].includes(byte)) screen.strange.push(byte.toString(16))
+}
+const bit = () => {
+  screen.byte = (screen.byte << 1 | wires[SCREEN_DATA]!.is) & 0xff
+  if (++screen.bits % 8) return
   screen.bytes++
-  bus.completeWrite(true)
+  if (!wires[SCREEN_DOTS]!.is) return word(screen.byte)
+  screen.dots[screen.strip]![screen.column] = screen.byte
+  // At the end of a strip it goes back to the first column of the same one.
+  screen.column = (screen.column + 1) % 128
+  screen.changed = nanos()
 }
-bus.onStop = () => {
-  const [kind, ...rest] = screen.message.splice(0)
-  if (kind === 0x40) {
-    for (const dots of rest) {
-      screen.dots[screen.strip]![screen.column] = dots
-      screen.column = (screen.column + 1) % 128
-    }
-    screen.changed = nanos()
-  } else if (kind === 0) {
-    // Words before the first strip are checked in `mixer-watch/tests/display.rs`. Here only the place counts, and on.
-    if (rest.at(-1) === 0xaf) screen.on = true
-    if (rest.length === 3 && rest[0]! >> 4 === 0xb) [screen.strip, screen.column] = [rest[0]! & 7, rest[1]! | (rest[2]! & 15) << 4]
-  } else if (kind !== undefined) wrong(`${kind} says neither words nor dots`)
-  bus.completeStop()
-}
+let up = 0
+wire(SCREEN_DATA, () => { if (!wires[SCREEN_SELECT]!.is) least('hold', up) })
+wire(SCREEN_DOTS, () => { if (screen.bits % 8) wrong('dots or words, that changed in the middle of a byte') })
+wire(SCREEN_CLOCK, (is) => {
+  if (wires[SCREEN_SELECT]!.is || !wires[SCREEN_RESET]!.is) return
+  if (!is) return least('high', up)
+  // The first clock has nothing before it.
+  if (screen.bits) (least('clock', up), least('low', wires[SCREEN_CLOCK]!.since))
+  least('setup', Math.max(wires[SCREEN_DATA]!.since, wires[SCREEN_DOTS]!.since))
+  least('select', wires[SCREEN_SELECT]!.since)
+  up = nanos()
+  bit()
+  if (screen.spark && wires[SCREEN_DOTS]!.is && screen.strip === 3 && screen.bits % 8 === 3) {
+    screen.spark = false
+    bit()
+  }
+  if (hang === 'soon' && screen.bits % 8 === 3) hang = 'now'
+})
+wire(SCREEN_SELECT, (is) => {
+  if (!is) return
+  if (screen.bits) least('end', up)
+  if (screen.bits % 8) screen.cut++
+  screen.bits = 0
+})
+let held_since = 0
+wire(SCREEN_RESET, (is) => {
+  if (!is) held_since = nanos()
+  else {
+    if (nanos() - held_since < 3000) wrong('a reset of the display that is shorter than 3 µs')
+    screen.on = false
+    screen.value = 0
+  }
+})
 const picture = () => Array.from({ length: 64 }, (_, y) => screen.dots[y >> 3]!.map((column) => (column >> (y & 7) & 1 ? '#' : '.')).join('')).join('\n') + '\n'
 const pictures: string[] = []
 const look = (what: string, since: number) => () => {
@@ -147,7 +211,7 @@ const look = (what: string, since: number) => () => {
 // How long each look takes, and how far apart two of them begin.
 let began = 0
 const looks: number[] = []
-let gaps = { least: Infinity, most: 0 }
+let gaps = { least: Infinity, most: 0, at: 0 }
 // The pin also falls when the chip starts again, and that ends no look.
 let busy = false
 chip.gpio[BUSY].addListener((now: number) => {
@@ -155,7 +219,7 @@ chip.gpio[BUSY].addListener((now: number) => {
     busy = true
     if (start && began && nanos() - began < MS) {
       gaps.least = Math.min(gaps.least, nanos() - began)
-      gaps.most = Math.max(gaps.most, nanos() - began)
+      if (nanos() - began > gaps.most) gaps = { ...gaps, most: nanos() - began, at: (nanos() - start) / MS }
     }
     began = nanos()
   } else {
@@ -164,6 +228,7 @@ chip.gpio[BUSY].addListener((now: number) => {
   }
 })
 chip.reset()
+restarts = 0
 
 const lines: string[] = []
 const later: { at: number; what: () => void }[] = []
@@ -257,6 +322,8 @@ const script: [number, () => void][] = [
   ...Array.from({ length: 200 }, (_, i): [number, () => void] => [260 + i / 10, knob(0, 5, 4048 - Math.round((i + 1) * 20))]),
   // One knob at each converter.
   [300, knob(0, 0, 1000)], [300, knob(1, 3, 3000)], [300, knob(2, 1, 500)],
+  // The display is fine, so it says so: nothing was cut on its way.
+  [324, () => { if (screen.cut) wrong(`${screen.cut} messages to the display don't end with a whole byte`) }],
   [325, look('what the mixer said', 191)],
   // One click of TIME forwards, two back.
   ...[[330, TIME_A, TIME_B], [350, TIME_B, TIME_A], [370, TIME_B, TIME_A]].flatMap(([at, one, two]): [number, () => void][] =>
@@ -278,21 +345,41 @@ const script: [number, () => void][] = [
     if (now !== 0n && now !== (CUE_A_LIGHT | CUE_B_LIGHT | EFFECT_LIGHT)) wrong(`a silent mixer, and the lights are ${now.toString(16)}`)
   }],
   [751, look('that the mixer is silent', 691)],
-  // From now on the display doesn't answer. Nothing else may suffer from that.
-  [770, () => { screen.there = false }],
-  // Cue A is held, and the looks stop. The chip has to start again by itself.
+  // Cue A is held, and the looks stop. The chip has to start again by itself, 50 ms later (the emulator counts twice as fast).
   [780, orders(3, 0b001, [120, 120, 120, 120])],
   [800, press(CUE_A, true)],
-  // The picture of 780 ms was refused once. The next try is a second later, and from the beginning.
-  [849, () => { if (screen.refused !== 1) wrong(`a display that doesn't answer was asked ${screen.refused} times`) }],
   [850, () => { stuck = true }], [851, () => { stuck = false }],
+  [910, () => { if (restarts !== 1) wrong('the looks had stopped, and the chip did not start again') }],
   [1_200, press(CUE_A, false)],
   ...tap(CUE_A, 1_300, 100),
+  // Half a second after the new start it knows that the mixer is silent. The words and the pictures since then are right.
+  [1_480, look('that the mixer is silent, after the hang,', 1_400)],
+  // The display loses its power for a moment. It is dark, with anything in its memory, and can't tell anybody.
+  [1_500, () => {
+    screen.on = false
+    for (const strip of screen.dots) strip.fill(0x5a)
+  }],
+  // When it gets everything again, a spark on the clock makes one bit too many in strip 3. Only that strip may suffer.
+  [1_501, () => { screen.spark = true }],
+  [2_090, look('all of it again, after its power was gone,', 1_500)],
+  // A new picture is on its way, and the main loop hangs after three bits of a byte. The display has got them.
+  [2_100, orders(4, 0b001, [120, 120, 120, 120], 0, [0x22, 5, 0, 1280 & 255, 1280 >> 8, 351 & 255, 351 >> 8])],
+  [2_105, () => { hang = 'soon' }],
+  [2_110, () => { if (hang !== 'yes') wrong('no byte was on its way to the display, so the hang tested nothing') }],
+  [2_170, () => { if (restarts !== 2) wrong('the main loop hung, and the chip did not start again') }],
+  // The words and the picture after that are right.
+  [2_300, orders(5, 0b001, [120, 120, 120, 120], 0, [0x21, 4, 0, 1280 & 255, 1280 >> 8, 234, 0])],
+  [2_380, look('what the mixer said, after the main loop hung,', 2_300)],
 ]
 
 const begun = Date.now()
 for (let steps = 1, planned = false; !start || micros() < END * 1000; steps++) {
   chip.step()
+  if (hang === 'now' && chip.core[0].regs.ipsr === 0) {
+    chip.writeUint16(chip.core[0].PC, 0xe7fe)
+    hang = 'yes'
+    hangs = looks.length
+  }
   if (steps % 16) continue
   if (start && !planned) {
     planned = true
@@ -316,12 +403,19 @@ await Bun.write(out, [
 ].join('\n'))
 await Bun.write(`${out}.display`, pictures.join('\n'))
 
+// The display could follow 10 MHz (data sheet p. 56), but over the cable each step gets 0.25 µs, also when a look comes in
+// between. The emulator is up to 10 ns off.
+if (fastest.clock < 490 || Object.values(fastest).some((ns) => ns < 240)) throw new Error(`too fast for the display: ${JSON.stringify(fastest)}`)
+// One was cut by the hang, and one has the bit of the spark.
+if (screen.cut !== 2 || screen.strange.length) throw new Error(`the display got ${screen.cut} messages with a part of a byte and not 2, and words that it doesn't know: ${screen.strange}`)
+
 // The clock of the converters: at most 1 MHz, 250 ns for each half, 500 ns between two questions.
 if (shortest.clock < 1000 || shortest.high < 250 || shortest.low < 250 || shortest.pause < 500) throw new Error(`too fast for an MCP3208: ${JSON.stringify(shortest)}`)
 if (Math.max(...ways) - Math.min(...ways) > 4) throw new Error(`not all ways are asked equally often: ${ways}`)
 looks.sort((a, b) => a - b)
 const part = (p: number) => (looks[Math.floor(p * (looks.length - 1))]! / 1000).toFixed(1)
 if (looks.at(-1)! > 90_000) throw new Error(`a look takes ${part(1)} of its 100 µs`)
-console.log(`${looks.length} looks: half of them take less than ${part(0.5)} µs, 99% less than ${part(0.99)}, the longest ${part(1)}. They begin ${gaps.least / 1000} to ${gaps.most / 1000} µs apart.`)
+console.log(`${looks.length} looks: half of them take less than ${part(0.5)} µs, 99% less than ${part(0.99)}, the longest ${part(1)}. They begin ${gaps.least / 1000} to ${gaps.most / 1000} µs apart, the most at ${gaps.at.toFixed(1)} ms.`)
 console.log(`The converters: shortest clock ${shortest.clock} ns, high ${shortest.high}, low ${shortest.low}, pause ${shortest.pause}. The lights changed ${latched} times.`)
+console.log(`The display got ${screen.bytes} bytes. In ns: ${JSON.stringify(fastest)}`)
 console.log(`${out}: ${lines.length} lines in ${(Date.now() - begun) / 1000} s`)

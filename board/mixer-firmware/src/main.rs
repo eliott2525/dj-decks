@@ -15,7 +15,7 @@ use core::sync::atomic::{AtomicU32, Ordering};
 use board_message::mixer::Orders;
 use board_message::{Flags, SIZE};
 use board_mixer_watch::pins::{CONVERTERS, PINS, Use, gp};
-use board_mixer_watch::{ADDRESS, Board, Display, LOOK, Looks};
+use board_mixer_watch::{Board, Display, LOOK, Looks};
 use cortex_m::peripheral::DWT;
 use critical_section::Mutex;
 use fugit::ExtU32;
@@ -69,6 +69,10 @@ const HALF: u32 = MHZ / 2;
 /// Half a clock of the light chips: 0.1 µs. They could go 6 times as fast, but their wires are long.
 const LIGHT_HALF: u32 = MHZ / 10;
 
+/// Half a clock of the display: at least 0.25 µs. With the steps in between, the clock is 1.4 MHz, and one byte takes 6 µs.
+/// Its chip can follow 10 MHz (SSD1309 data sheet p. 56), but there are 20 cm of cable and a level shifter in between.
+const DISPLAY_HALF: u32 = MHZ.div_ceil(4);
+
 const SELECT: u32 = 1 << gp(Use::Select);
 const CLOCK: u32 = 1 << gp(Use::Clock);
 const QUESTION: u32 = 1 << gp(Use::Question);
@@ -77,6 +81,10 @@ const LIGHTS_CLOCK: u32 = 1 << gp(Use::LightsClock);
 const LIGHTS_DATA: u32 = 1 << gp(Use::LightsData);
 const LIGHTS_LATCH: u32 = 1 << gp(Use::LightsLatch);
 const LIGHTS_OFF: u32 = 1 << gp(Use::LightsOff);
+const DISPLAY_CLOCK: u32 = 1 << gp(Use::DisplayClock);
+const DISPLAY_DATA: u32 = 1 << gp(Use::DisplayData);
+const DISPLAY_DOTS: u32 = 1 << gp(Use::DisplayDots);
+const DISPLAY_SELECT: u32 = 1 << gp(Use::DisplaySelect);
 const DISPLAY_RESET: u32 = 1 << gp(Use::DisplayReset);
 const SAW: u32 = 1 << gp(Use::Saw);
 const BUSY: u32 = 1 << gp(Use::Busy);
@@ -130,8 +138,6 @@ fn main() -> ! {
     let (io, pads, sio) = unsafe { (pac::IO_BANK0::steal(), pac::PADS_BANK0::steal(), pac::SIO::steal()) };
     wire(&io, &pads, &sio);
 
-    let screen = begin_bus(&mut chip.RESETS, chip.I2C0);
-
     let mut timer = hal::Timer::new_timer0(chip.TIMER0, &mut chip.RESETS, &clocks);
     let mut alarm = timer.alarm_0().unwrap();
     let next = timer.get_counter() + LOOK.micros();
@@ -158,11 +164,9 @@ fn main() -> ! {
         .build();
 
     // The display was held in its reset for much longer than the 3 µs that it needs.
-    critical_section::with(|cs| {
-        if let Some(eyes) = EYES.borrow_ref(cs).as_ref() {
-            high(&eyes.sio, DISPLAY_RESET);
-        }
-    });
+    // SAFETY: the interrupt uses the same registers, but each write to them only touches its own pins.
+    let sio = unsafe { pac::SIO::steal() };
+    high(&sio, DISPLAY_RESET);
 
     dog.pause_on_debug(true);
     dog.start(HUNG.millis());
@@ -172,7 +176,7 @@ fn main() -> ! {
     unsafe { pac::PSM::steal().wdsel().write(|w| w.bits(0x01ff_fff3)) };
     let (mut looks, mut display) = (0, Display::default());
     loop {
-        speak(&screen, &mut display, timer.get_counter_low());
+        speak(&sio, &mut display, timer.get_counter_low());
         cable.poll(&mut [&mut hid]);
         if cable.state() == UsbDeviceState::Configured {
             let mut orders = [0; SIZE];
@@ -294,8 +298,9 @@ fn show(sio: &pac::SIO, lights: u64) {
     low(sio, LIGHTS_LATCH | LIGHTS_OFF);
 }
 
-/// Until so many steps of the chip after the last mark. A step that came late moves everything behind it, so no half of a
-/// clock is ever shorter.
+/// Until so many steps of the chip after the last mark. What is lost between the mark and the wire is missing in the next
+/// half of a clock. In the interrupt that is a few steps, because nothing comes in between and nothing waits for the flash
+/// (`memory.x`).
 fn wait(mark: &mut u32, steps: u32) {
     while DWT::cycle_count().wrapping_sub(*mark) < steps {}
     *mark = DWT::cycle_count();
@@ -311,44 +316,38 @@ fn low(sio: &pac::SIO, pins: u32) {
     sio.gpio_out_clr().write(|w| unsafe { w.bits(pins) });
 }
 
-/// The bus of the display: 400,000 bits in a second. The chip sends by itself from a store of 16 bytes.
-fn begin_bus(resets: &mut pac::RESETS, bus: pac::I2C0) -> pac::I2C0 {
-    resets.reset().modify(|_, w| w.i2c0().set_bit());
-    resets.reset().modify(|_, w| w.i2c0().clear_bit());
-    while resets.reset_done().read().i2c0().bit_is_clear() {}
-    bus.ic_enable().write(|w| w.enable().disabled());
-    bus.ic_con().write(|w| {
-        w.master_mode().enabled().ic_slave_disable().slave_disabled().speed().fast().ic_restart_en().enabled();
-        w.tx_empty_ctrl().enabled()
-    });
-    // SAFETY: an address of 7 bits, and a bit of 375 steps of the chip: 140 high and 235 low. The bus asks for 0.6 µs and
-    // 1.3 µs, and a data line that holds for 0.3 µs.
-    unsafe {
-        bus.ic_tar().write(|w| w.ic_tar().bits(ADDRESS.into()));
-        bus.ic_fs_scl_hcnt().write(|w| w.ic_fs_scl_hcnt().bits(140));
-        bus.ic_fs_scl_lcnt().write(|w| w.ic_fs_scl_lcnt().bits(235));
-        bus.ic_fs_spklen().write(|w| w.ic_fs_spklen().bits(7));
-        bus.ic_sda_hold().modify(|_, w| w.ic_sda_tx_hold().bits(45));
-    }
-    bus.ic_enable().write(|w| w.enable().enabled());
-    bus
-}
-
-/// Gives the bus one byte for the display, if there is room and something to say. It never waits.
-fn speak(bus: &pac::I2C0, display: &mut Display, now: u32) {
-    if bus.ic_raw_intr_stat().read().tx_abrt().bit_is_set() {
-        // Nobody answered. Reading this makes the bus ready again.
-        let _ = bus.ic_clr_tx_abrt().read().bits();
-        display.failed(now);
-        return;
-    }
-    if bus.ic_status().read().tfnf().bit_is_clear() {
-        return;
-    }
+/// Gives the display one byte, if there is something to say: 6 µs, and a look may come in between, which only makes a half of
+/// the clock longer. While the converters measure, this stands still, and so do the wires.
+///
+/// The display takes a bit when the clock rises, the highest one first, and with the eighth it looks whether they are dots
+/// (SSD1309 data sheet p. 17).
+fn speak(sio: &pac::SIO, display: &mut Display, now: u32) {
     let told = with_board(|board| board.told().copied());
     let Some(byte) = display.next(now, told.as_ref()) else { return };
-    // SAFETY: a byte, and the bit that ends the message.
-    bus.ic_data_cmd().write(|w| unsafe { w.dat().bits(byte.value).stop().bit(byte.last) });
+    // It begins to wait only after the wire has moved. With one mark for the whole byte, a look just before the wire moves
+    // would leave nothing of this half.
+    let half = || wait(&mut DWT::cycle_count(), DISPLAY_HALF);
+    low(sio, DISPLAY_SELECT);
+    if byte.dots {
+        high(sio, DISPLAY_DOTS)
+    } else {
+        low(sio, DISPLAY_DOTS)
+    }
+    for bit in (0..8).rev() {
+        if byte.value >> bit & 1 == 1 {
+            high(sio, DISPLAY_DATA)
+        } else {
+            low(sio, DISPLAY_DATA)
+        }
+        half();
+        high(sio, DISPLAY_CLOCK);
+        half();
+        low(sio, DISPLAY_CLOCK);
+    }
+    if byte.last {
+        // Now it begins to count from the first bit again.
+        high(sio, DISPLAY_SELECT);
+    }
 }
 
 /// Gives each pin its work, from the table in `board-mixer-watch`.
@@ -360,20 +359,14 @@ fn wire(io: &pac::IO_BANK0, pads: &pac::PADS_BANK0, sio: &pac::SIO) {
             // isn't there as ones only.
             Use::Key(_) | Use::TimeA | Use::TimeB | Use::Answer(_) => (true, true, false),
             Use::LightsClock | Use::LightsData | Use::LightsLatch | Use::LightsOff => (false, false, true),
-            Use::Select | Use::Clock | Use::Question | Use::Saw | Use::Busy | Use::DisplayReset => (false, false, true),
+            Use::Select | Use::Clock | Use::Question | Use::Saw | Use::Busy => (false, false, true),
+            Use::DisplayData | Use::DisplayClock | Use::DisplayDots => (false, false, true),
+            Use::DisplaySelect | Use::DisplayReset => (false, false, true),
             // An input that nobody reads. Its resistor keeps it still.
             Use::Free => (false, true, false),
-            // The bus has its own resistors, and the part of the chip that drives it.
-            Use::DisplayData | Use::DisplayClock => {
-                pads.gpio(pin.gp.into()).modify(|_, w| {
-                    w.ie().set_bit().od().clear_bit().pue().set_bit().pde().clear_bit().iso().clear_bit()
-                });
-                io.gpio(pin.gp.into()).gpio_ctrl().modify(|_, w| w.funcsel().i2c());
-                continue;
-            }
         };
-        // The lights stay dark until they were told something, and the converters wait.
-        if matches!(pin.is, Use::LightsOff | Use::Select) {
+        // The lights stay dark until they were told something, and the converters and the display wait.
+        if matches!(pin.is, Use::LightsOff | Use::Select | Use::DisplaySelect) {
             high(sio, bit)
         } else {
             low(sio, bit)

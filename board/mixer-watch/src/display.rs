@@ -1,29 +1,25 @@
 use board_message::mixer::{Choice, Orders};
 
-/// The small display: 128 x 64 dots, with the chip SSD1309 and I2C. An SSD1306 understands the same words.
+/// The small display: 128 x 64 dots, with the chip SSD1309 and four wires: clock, data, "these are
+/// dots", and "this is for you".
 pub const WIDTH: usize = 128;
 /// It takes its picture in 8 strips of 8 dots each. The lowest bit of a byte is the upper dot.
 pub const STRIPS: usize = 8;
-/// Its address on the bus.
-pub const ADDRESS: u8 = 0x3c;
 /// After its power came, it gets this long before the first word, in microseconds.
 const WAKE: u32 = 100_000;
-/// When it didn't answer, it is asked again after this long.
-const AGAIN: u32 = 1_000_000;
+/// It can't answer, so nobody hears that it lost its power for a moment, or that a spark on the cable changed something.
+/// So it gets everything again after this long. A wrong picture then stays for a second at most. The whole of it is 1,068
+/// bytes, 6 ms of work in each second.
+pub const AGAIN: u32 = 1_000_000;
 /// A picture that stays for this long gets dark, because it would burn into the display: 10 minutes.
 pub const TIRED: u32 = 600_000_000;
 const BRIGHT: u8 = 0x7f;
 const DIM: u8 = 0x08;
 
-/// These bytes say what the next ones are.
-const WORDS: u8 = 0x00;
-const DOTS: u8 = 0x40;
 /// What it needs once (SSD1309, chapter 9 and 10): off, 64 lines from the first one, strips one after the other, the picture
 /// turned so that the flat cable points to the DJ, the wiring of the glass, and on.
-const BEGIN: [u8; 20] = [
-    WORDS, 0xae, 0xd5, 0xa0, 0xa8, 0x3f, 0xd3, 0x00, 0x40, 0x20, 0x02, 0xa1, 0xc8, 0xda, 0x12, 0xd9, 0x25, 0xa4, 0xa6,
-    0xaf,
-];
+const BEGIN: [u8; 19] =
+    [0xae, 0xd5, 0xa0, 0xa8, 0x3f, 0xd3, 0x00, 0x40, 0x20, 0x02, 0xa1, 0xc8, 0xda, 0x12, 0xd9, 0x25, 0xa4, 0xa6, 0xaf];
 
 /// The beats in the order of [`Orders::beat`].
 const BEATS: [&str; 8] = ["1/16", "1/8", "1/4", "1/2", "3/4", "1", "2", "4"];
@@ -37,21 +33,24 @@ struct Picture {
     time: u16,
 }
 
-/// One byte for the bus.
+/// One byte for the display.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Byte {
     pub value: u8,
-    /// The message ends with it.
+    /// Eight dots, and not a word. A wire of its own says so.
+    pub dots: bool,
+    /// The message ends with it. The display then stops counting bits, so a bit too many can't harm the next message.
     pub last: bool,
 }
 
-/// Says byte by byte what goes to the display, so the chip never waits for the bus.
+/// Says byte by byte what goes to the display, so nothing else waits for a whole picture.
 #[derive(Debug, Clone)]
 pub struct Display {
     /// Not before this moment, once `wait` is set.
     from: u32,
     wait: Option<u32>,
-    begun: bool,
+    /// When it last got the words of the beginning.
+    begun: Option<u32>,
     bright: Option<u8>,
     picture: Option<Option<Picture>>,
     changed: u32,
@@ -60,7 +59,9 @@ pub struct Display {
     open: u8,
     /// The strip whose dots come next, after its place was told.
     strip: Option<usize>,
-    message: [u8; WIDTH + 1],
+    message: [u8; WIDTH],
+    /// The message is dots.
+    dots: bool,
     size: usize,
     at: usize,
 }
@@ -70,14 +71,15 @@ impl Default for Display {
         Display {
             from: 0,
             wait: None,
-            begun: false,
+            begun: None,
             bright: None,
             picture: None,
             changed: 0,
             tired: false,
             open: 0,
             strip: None,
-            message: [0; WIDTH + 1],
+            message: [0; WIDTH],
+            dots: false,
             size: 0,
             at: 0,
         }
@@ -102,25 +104,23 @@ impl Display {
         }
         let value = *self.message.get(self.at)?;
         self.at += 1;
-        Some(Byte { value, last: self.at == self.size })
-    }
-
-    /// It didn't answer. It may not be there, or may have lost its power, so everything begins again.
-    pub fn failed(&mut self, now: u32) {
-        *self = Display { from: now, wait: Some(AGAIN), ..Display::default() };
+        Some(Byte { value, dots: self.dots, last: self.at == self.size })
     }
 
     fn more(&mut self, now: u32, told: Option<&Orders>) -> Option<()> {
-        if !self.begun {
-            self.begun = true;
-            return self.say(&BEGIN);
-        }
         if let Some(strip) = self.strip.take() {
-            self.message[0] = DOTS;
-            let dots = draw(self.picture.flatten().as_ref(), strip);
-            self.message[1..].copy_from_slice(&dots);
-            (self.size, self.at) = (WIDTH + 1, 0);
+            self.message = draw(self.picture.flatten().as_ref(), strip);
+            (self.dots, self.size, self.at) = (true, WIDTH, 0);
             return Some(());
+        }
+        let Some(begun) = self.begun else {
+            self.begun = Some(now);
+            return self.say(&BEGIN);
+        };
+        if now.wrapping_sub(begun) >= AGAIN {
+            // Not the first word: it would switch off a display that is fine, and that flickers.
+            (self.begun, self.bright, self.open) = (Some(now), None, u8::MAX);
+            return self.say(&BEGIN[1..]);
         }
         let picture = told.map(|o| Picture { choice: o.choice, beat: o.beat, tempo: o.tempo, time: o.time });
         if self.picture != Some(picture) {
@@ -129,7 +129,7 @@ impl Display {
         self.tired |= now.wrapping_sub(self.changed) >= TIRED;
         let bright = if self.tired { DIM } else { BRIGHT };
         if self.bright.replace(bright) != Some(bright) {
-            return self.say(&[WORDS, 0x81, bright]);
+            return self.say(&[0x81, bright]);
         }
         let strip = self.open.trailing_zeros();
         if strip as usize >= STRIPS {
@@ -138,12 +138,12 @@ impl Display {
         self.open &= !(1 << strip);
         self.strip = Some(strip as usize);
         // The strip, and its first column in two halves.
-        self.say(&[WORDS, 0xb0 | strip as u8, 0x00, 0x10])
+        self.say(&[0xb0 | strip as u8, 0x00, 0x10])
     }
 
     fn say(&mut self, words: &[u8]) -> Option<()> {
         self.message.get_mut(..words.len())?.copy_from_slice(words);
-        (self.size, self.at) = (words.len(), 0);
+        (self.dots, self.size, self.at) = (false, words.len(), 0);
         Some(())
     }
 }

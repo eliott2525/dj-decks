@@ -2,7 +2,7 @@
 //! compared, and the one in `src/place.rs` is the only one that does all four.
 mod bench;
 
-use bench::{Bench, Random, WIRE};
+use bench::{Bench, DOWN, HOLDS, Random, TAKES, WIRE};
 use board_message::mixer::{Knob, PLACES};
 use board_mixer_watch::*;
 
@@ -244,29 +244,41 @@ fn both_ends_are_told_exactly_and_hold_still() {
     assert!(told.windows(2).all(|two| two[1] >= two[0] && two[1] - two[0] <= 2) && told[40_000] > 100);
 }
 
-/// A worn slider: its contact lifts for 1 ms. The capacitor keeps the voltage, and the converter takes 1 part in 5,000 of
-/// the difference to the way before with each measurement. A spark is one wrong measurement.
+/// A worn slider: its contact lifts for 1 ms. The capacitor keeps the voltage, but the resistor to ground takes 4.4% of it in
+/// that time. The slider goes down by that and is back at once. A spark is one wrong measurement, and never counts.
 #[test]
-fn a_contact_that_lifts_for_a_millisecond_and_a_spark_are_no_movement() {
+fn a_contact_that_lifts_for_a_millisecond_only_dips_and_a_spark_is_no_movement() {
     let mut random = Random(3);
     let mut place = Place::default();
     let at = 3_000.3;
     (0..1_000).for_each(|_| place.look((at + 0.5 * random.noise()).round() as u16));
     let told = place.told();
+    let mut deepest = told;
     for i in 0..5_000 {
         let mut held = at;
         for _ in 0..3 {
-            held += (0.0 - held) / 5_000.0;
+            held *= (-EACH * 1e-3 / (DOWN * HOLDS)).exp();
+            held -= held * TAKES / HOLDS;
             place.look((held + 0.5 * random.noise()).round() as u16);
-            assert_eq!(place.told(), told, "contact {i}");
+            assert!(place.told() <= told + 2, "contact {i} opened it");
+            deepest = deepest.min(place.told());
+        }
+        for after in 0..200 {
+            place.look((at + 0.5 * random.noise()).round() as u16);
+            deepest = deepest.min(place.told());
+            // 4 ms later it is where it was, within its dead band.
+            assert!(after < 10 || place.told().abs_diff(told) <= 2, "{after} after {i}: {}", place.told());
         }
         if i % 3 == 0 {
+            let before = place.told();
             place.look(if i % 2 == 0 { 0 } else { 4095 });
-            assert_eq!(place.told(), told, "spark {i}");
-        }
-        for _ in 0..200 {
-            place.look((at + 0.5 * random.noise()).round() as u16);
-            assert_eq!(place.told(), told, "after {i}");
+            assert_eq!(place.told(), before, "spark {i}");
+            for _ in 0..200 {
+                place.look((at + 0.5 * random.noise()).round() as u16);
+                assert!(place.told().abs_diff(told) <= 2, "after spark {i}");
+            }
         }
     }
+    println!("{told} dips to {deepest}, {:.1} dB", 20.0 * (f64::from(deepest) / f64::from(told)).log10());
+    assert!(f64::from(told - deepest) < 0.045 * f64::from(told));
 }
