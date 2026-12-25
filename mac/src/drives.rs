@@ -12,7 +12,7 @@ use std::time::Duration;
 /// Something that the owner can copy to.
 #[derive(Debug, Clone)]
 pub enum Drive {
-    /// `image`: a test said that a disk image is fine. The app never does.
+    /// `image`: a test said that a disk image is fine. Nothing else does.
     Real { stick: Stick, image: bool },
     /// A folder that plays a stick in a test. It has no repair, and nobody can pull it out while a file is open.
     #[cfg(any(test, not(target_os = "macos")))]
@@ -88,11 +88,15 @@ impl Drive {
     }
 }
 
-/// All that are in now.
+/// All that are in now. A Mac has no pretend stick, so a test puts a file `test-image` into the folder of the library. It
+/// says where a disk image is mounted. A folder or a disk of the Mac itself never counts, whatever the file says.
 #[cfg(target_os = "macos")]
-fn find(_: &Path) -> Result<Vec<Drive>, String> {
+fn find(dir: &Path) -> Result<Vec<Drive>, String> {
     let all = Stick::all().map_err(|why| why.0)?;
-    Ok(all.into_iter().map(|stick| Drive::Real { stick, image: false }).collect())
+    let image = std::fs::read_to_string(dir.join("test-image"));
+    let image = image.ok().and_then(|folder| Stick::test_image(Path::new(folder.trim_end())).ok());
+    let real = all.into_iter().map(|stick| Drive::Real { stick, image: false });
+    Ok(real.chain(image.map(|stick| Drive::Real { stick, image: true })).collect())
 }
 
 /// Something that is other when a stick came or went. `diskutil` takes too long to ask it each second.
