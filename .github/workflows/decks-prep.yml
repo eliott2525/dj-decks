@@ -1,7 +1,7 @@
 name: Decks preparation
 on:
   push:
-    branches: ['export-check/page/sound-measure']
+    branches: ['export-check/page/sound-measure-2']
 permissions:
   contents: read
 concurrency:
@@ -20,36 +20,26 @@ jobs:
     steps:
       - uses: actions/checkout@v5
       - run: pip install --quiet --break-system-packages playwright==1.56.0
-      - name: Alone
-        run: timeout 100 python3 -B -u tests/measure/still.py . 3 0
-      - name: Beside three other files of tests, as when it failed
+      - name: 1 A fresh machine
         run: |
-          for part in core music_in window; do python3 -B -u tests/page/$part.py > /tmp/$part 2>&1 & done
-          # As long as the seven tests in Chromium took before it.
-          sleep 9
-          timeout 100 python3 -B -u tests/measure/still.py . 2 0
-          wait
-      - name: Alone again
-        run: timeout 100 python3 -B -u tests/measure/still.py . 2 0
-  mac_page:
-    name: Why the page stands still, on a Mac
-    runs-on: macos-15
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@v5
-      - run: |
-          python3 -m venv "$RUNNER_TEMP/window"
-          "$RUNNER_TEMP/window/bin/pip" install --quiet playwright==1.56.0
-          "$RUNNER_TEMP/window/bin/playwright" install webkit
-      - run: |
-          sysctl -n hw.model hw.ncpu; uptime
-          "$RUNNER_TEMP/window/bin/python" -B -u tests/measure/still.py . 4 0
-  blocks:
-    name: 2 and 16 channels
-    runs-on: macos-15
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@v5
-      - run: rustup toolchain install 1.100.1 --profile minimal && rustup default 1.100.1
-      - run: cargo build --release --locked
-      - run: bash tests/measure/blocks.sh "$PWD/target/release/decks-prep"
+          timeout 60 python3 -B -u tests/measure/still.py . 1 0
+      - name: 2 The next browser
+        run: |
+          timeout 60 python3 -B -u tests/measure/still.py . 1 0
+      - name: 3 Without the cache of the shaders
+        run: |
+          find / -name "*mesa_shader_cache*" -not -path "/proc/*" -prune -print -exec du -sh {} + -exec rm -rf {} + 2> /dev/null || true
+          timeout 60 python3 -B -u tests/measure/still.py . 1 0
+      - name: 4 The next browser
+        run: |
+          timeout 60 python3 -B -u tests/measure/still.py . 1 0
+      - name: 5 Without the cache again
+        run: |
+          find / -name "*mesa_shader_cache*" -not -path "/proc/*" -prune -exec rm -rf {} + 2> /dev/null || true
+          timeout 60 python3 -B -u tests/measure/still.py . 1 0
+      - name: 6 The next browser
+        run: |
+          timeout 60 python3 -B -u tests/measure/still.py . 1 0
+      - name: 7 The cache is never used
+        env: { MESA_SHADER_CACHE_DISABLE: 'true' }
+        run: timeout 60 python3 -B -u tests/measure/still.py . 2 0
