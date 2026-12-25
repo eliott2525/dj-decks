@@ -19,7 +19,7 @@ import small
 import verdict
 import watch
 from guard import Guard
-from set import BEFORE, SETS, Set, reports
+from set import BEFORE, HERE, SETS, Set, reports
 
 # Names, for the evenings that nobody plays.
 SONGS = {"A": ["one", "two"], "B": ["three", "four"]}
@@ -86,6 +86,51 @@ class Verdicts(unittest.TestCase):
     def seen(self, events, since, until):
         return [event for event in events if event["what"] == "seen" and since <= event["at"] < until]
 
+    GAP = "Nothing was missing that nobody had planned"
+
+    def test_a_player_that_is_away_excuses_no_lost_block(self):
+        plan = small.plan(SONGS, 60, small.failure(10, "cable", "A", 30))
+        for change in ({"left_out": 7}, {"late": 1}, {"losses": 1}):
+            events = evening(plan)
+            for event in self.seen(events, 20, 61):
+                event["look"].update(change)
+            self.assertWrong(self.GAP, events, plan=plan)
+        for change, text in [({"card": "gone"}, "the sound card"), ({"open": False}, "the outputs")]:
+            events = evening(plan)
+            for event in self.seen(events, 20, 24):
+                event["look"].update(change)
+            self.assertIn(text, self.assertWrong(self.GAP, events, plan=plan))
+        # A card that was planned to be away does.
+        plan = small.plan(SONGS, 60, small.failure(10, "card", None, 30))
+        events = evening(plan)
+        for event in self.seen(events, 20, 61):
+            event["look"]["left_out"] = 7
+        self.assertEqual(wrong(plan, events), {})
+
+    def test_a_short_standstill_excuses_no_long_silence(self):
+        stands = lambda at, late=0.0051: {"at": at, "what": "stands", "cpu": 0, "late": late}
+        plan = small.plan(SONGS, 60)
+        for long, right in [(0.2, None), (0.6, False), (4.9, False)]:
+            events = [*evening(plan), stands(29.9)]
+            for event in self.seen(events, 30, 30 + long):
+                event["look"]["players"][1]["state"] = "stopped"
+            self.assertWrong(self.GAP, events, right=right, plan=plan)
+        # The same after a repair.
+        plan = small.plan(SONGS, 60, small.failure(20, "cable", "B", 2))
+        for late, right in [(0.0051, False), (4.0, None)]:
+            events = [*evening(plan), stands(26.5, late)]
+            for event in self.seen(events, 22, 26.8):
+                event["look"]["players"][1]["state"] = "stopped"
+            found = wrong(plan, events)
+            self.assertEqual(found["After each repair, everything is there again"].right, right, found)
+
+    def test_a_player_that_needs_too_long_to_begin(self):
+        plan = small.plan(SONGS, 60)
+        events = evening(plan)
+        for event in self.seen(events, 0, 4.8):
+            event["look"]["players"][1]["state"] = "coming"
+        self.assertIn("player B was missing", self.assertWrong(self.GAP, events, plan=plan))
+
     def test_an_evening_as_it_should_be(self):
         self.assertEqual(wrong(self.PLAN, evening(self.PLAN)), {})
         text = verdict.table(verdict.judge(self.PLAN, evening(self.PLAN))[0])
@@ -100,7 +145,7 @@ class Verdicts(unittest.TestCase):
         # The mixer has never lost the card, although somebody told it.
         events = evening(self.PLAN)
         events[[event.get("failure") == 2 and event["what"] == "failed" for event in events].index(True)]["proof"] = None
-        for event in self.seen(events, 0, 60):
+        for event in self.seen(events, 0, 61):
             event["look"].update(card="running", losses=0, says=[line for line in event["look"]["says"] if "card" not in line])
         self.assertIn("The sound card is gone", self.assertWrong("Every planned failure really happened", events))
 
@@ -203,7 +248,7 @@ class Verdicts(unittest.TestCase):
         self.assertIn("A, life 2: first 1:03.0", both(odd).measured)
         self.assertIsNone(both({**player, "gave_up": 70.0}).right)
         self.assertIn("3 times a hand on the wheel", both({**player, "late_hands": 3}).measured)
-        with open(os.path.join(os.path.dirname(SETS), "../../src/judge/mod.rs")) as file:
+        with open(os.path.join(HERE, "sets/src/judge/mod.rs")) as file:
             text = file.read()
         self.assertEqual([name for name in verdict.NEEDS_TIME if f'"{name}"' not in text], [], "the judge says something else now")
 

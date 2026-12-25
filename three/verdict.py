@@ -6,6 +6,7 @@ everything there again, and was anything missing that nobody had planned? Whethe
 of `sets replay`."""
 
 import bisect
+import itertools
 import math
 from collections import namedtuple
 
@@ -21,10 +22,16 @@ BACK, SAYS = 1.0, 0.5
 # mixer, and the hands ask it every 0.02 s.
 STOOD_PIECE, STOOD_BLOCK = 0.005, watch.LATE
 AROUND, JUST_BEFORE = 0.3, 0.06
+# A player that lost its place in the mixer is heard again so soon. Whatever is away for longer than that and the standstill
+# together has another reason.
+HEARD_AGAIN = 0.3
 # So many bytes more or less can a player need with another song. Measured: 0.5 million at most.
 SONGS = 1_000_000
 # Shorter lives say nothing about growth: so many samples, one a second.
 ENOUGH = 240
+
+# What is missing when no player is: the card itself, and the outputs that the mixer keeps closed.
+CARD = "card"
 
 KINDS = {
     "crash": "{who} crashes",
@@ -85,6 +92,10 @@ class Failure:
         if self.kind in ("stick", "disk", "hands"):
             return ""
         return self.who if self.who in ("A", "B") else "AB"
+
+    def stops_card(self):
+        """Whether the card can lose blocks because of it, or the outputs can be closed. One player that is away is no reason."""
+        return self.who == "mixer" or self.kind in ("card", "card_stalls", "busy") or self.closes
 
     def sentence(self):
         """What the mixer has to say about it. None when it can't, or needs not."""
@@ -215,40 +226,62 @@ class Evening:
                 until = max(until, at + AROUND)
         return some / max(self.end, 1)
 
+    def still(self, since, until, least=STOOD_PIECE):
+        """For how long processors stood still in this time, all in all. Two at the same time count once."""
+        # Each of them is written down when it is over.
+        some = self.stands[bisect.bisect_left(self.stands, (since, 0)) :]
+        some = itertools.takewhile(lambda one: one[0] <= until + 10, some)
+        total, over = 0.0, since
+        for begun, ended in sorted((at - late, at) for at, late in some if late >= least):
+            total += max(0.0, min(ended, until) - max(begun, over))
+            over = max(over, ended)
+        return total
+
     def lost_a_block(self, at):
         """Why the card can have missed a block that the mixer has counted by now."""
         # While nobody was connected, nobody asked.
         away = [one.begins for one in self.failures if one.kind == "hands" and one.begins is not None and one.begins <= at <= self._until(one) + BACK]
-        stood = self.stood(min([at - JUST_BEFORE, *away]), at + 0.005) >= STOOD_BLOCK
-        return self.planned(at, "AB") or ("busy" if stood else None)
+        since = min([at - JUST_BEFORE, *away])
+        return self.planned(at, CARD, since) or ("busy" if self.stood(since, at + 0.005) >= STOOD_BLOCK else None)
 
-    def reason(self, at, players="AB"):
-        """Why something can be missing at this moment: `planned`, `busy` when the computer had no time, or None."""
-        return self.planned(at, players) or ("busy" if self.stood(at - AROUND, at + AROUND) > STOOD_PIECE else None)
+    def reason(self, at, what):
+        """Why this can be missing at this moment: `planned`, `busy` when the computer had no time, or None. `what` is `A`, `B`,
+        or CARD for what the players have nothing to do with."""
+        return self.planned(at, what) or ("busy" if self.stood(at - AROUND, at + AROUND) > STOOD_PIECE else None)
 
-    def planned(self, at, players):
-        """Why something can be missing at this moment, when somebody planned it: `planned`, or None."""
+    def planned(self, at, what, since=None):
+        """Why this can be missing at this moment, or since that one, when somebody planned it: `planned`, or None."""
+        since = at if since is None else since
         for one in self.failures:
-            if one.begins is not None and set(one.players()) & set(players) and one.begins - 0.01 <= at <= self._until(one) + BACK:
+            hits = one.stops_card() if what == CARD else what in one.players()
+            if hits and one.begins is not None and one.begins - 0.01 <= at and since <= self._until(one) + BACK:
                 return "planned"
         # A player that starts or ends, and a mixer that starts.
-        moments = [moment for who in players for life in self.lives[who] for moment in life] + self.mixers
-        if any(-0.05 <= at - moment <= BACK for moment in moments):
+        moments = self.mixers + [moment for life in self.lives.get(what, ()) for moment in life]
+        if any(-0.05 <= at - moment and since - moment <= BACK for moment in moments):
             return "planned"
         return None
 
 
 def _surprises(evening):
     """What was missing without a plan: when, what, and whether the computer was too busy."""
-    found, gone = [], set()
-    for at in evening.seen:
-        now = set(evening.missing(at))
+    found, gone = [], {}
+    # What is missing now, and since when and why it is so without a plan. None as long as the plan is the reason.
+    for at in [*evening.seen, None]:
+        now = set(evening.missing(at)) if at else set()
+        over = at["at"] if at else evening.end
+        for what in [what for what in gone if what not in now]:
+            if told := gone.pop(what):
+                since, reason = told
+                if reason == "busy" and over - since > HEARD_AGAIN + evening.still(since - AROUND, over):
+                    # Nobody is away for seconds because a processor stood still for some milliseconds.
+                    reason = None
+                found.append((since, f"{what} was missing for {over - since:.2f} s", reason))
         for what in sorted(now):
-            players = what[-1] if what.startswith("player") else "AB"
-            reason = evening.reason(at["at"], players)
-            if reason != "planned" and what not in gone:
-                found.append((at["at"], f"{what} was missing", reason))
-        gone = now
+            if gone.get(what) is None:
+                # Also when it began with a failure of the plan, and goes on for too long after it.
+                reason = evening.reason(over, what[-1] if what.startswith("player") else CARD)
+                gone[what] = None if reason == "planned" else (over, reason)
     # Something can be gone and back between two looks. The mixer counts it.
     for before, after in zip(evening.seen, evening.seen[1:]):
         if before["life"] != after["life"]:
@@ -299,7 +332,9 @@ def judge(plan, events, samples=(), reports=None):
         lasted = evening._until(one) - (one.sure or 0) if one.proof else 0
         if one.sentence() and lasted > SAYS and not evening._beside(one, one.begins - BACK, one.begins + SAYS):
             if one.said_after is None or one.said_after > SAYS:
-                mute.append((one.begins, f"nothing about: {words(one.kind, one.who)}", evening.reason(one.begins, "")))
+                needed = lasted if one.said_after is None else one.said_after
+                busy = needed <= SAYS + evening.still(one.begins, one.begins + needed)
+                mute.append((one.begins, f"nothing about: {words(one.kind, one.who)}", "busy" if busy else None))
             else:
                 slowest = max(slowest, one.said_after)
     check("The mixer says what is missing", _worst(mute), _some(mute) if mute else f"after {slowest:.2f} s at most")
@@ -307,7 +342,8 @@ def judge(plan, events, samples=(), reports=None):
     slow = []
     for one in evening.failures:
         if one.is_back is not None and (not one.is_back or one.back_after > BACK) and one.over < evening.end - BACK:
-            busy = evening.stood(one.over, one.over + one.back_after) > STOOD_PIECE
+            # Only as much later as the computer stood still.
+            busy = one.back_after <= BACK + evening.still(one.over, one.over + one.back_after)
             gone = f"not back after {one.back_after:.1f} s" if one.is_back else "it never came back"
             slow.append((one.begins, f"{words(one.kind, one.who)}: {gone}", "busy" if busy else None))
     longest = max((one.back_after for one in evening.failures if one.is_back), default=0)
