@@ -42,7 +42,7 @@ def test_two_songs_one_after_the_other(page):
     expect(page.locator('#say')).to_contain_text('Deck A is playing')
     assert deck(page, 0)['id'] == '0'
     for name in ['Library', 'One deck', 'Two decks']:
-        page.get_by_role('button', name=name, exact=True).click()
+        page.locator('#screens').get_by_role('button', name=name).click()
         page.wait_for_timeout(200)
         picture(page, name.replace(' ', '-'))
     assert page.evaluate('decksBeforeQuit()')

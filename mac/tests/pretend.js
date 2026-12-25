@@ -294,7 +294,7 @@
       return { number: serial, name, other, damaged, repair, chosen, corrections, lost,
         update: had && { tracks: had.ids.length, playlists: had.lists, older: false, all: false } }
     },
-    exportTo: () => (place = { number: ++serial, stick: null }, { number: serial, folder: '/Users/dj/Desktop', name: 'Decks test' }),
+    exportTo: () => (place = { number: ++serial, stick: null }, { number: serial, folder: '/Volumes/WORK/Desktop', name: 'Decks test' }),
     exportChanges() {
       const { ids = [], lists: named = [] } = place.stick?.had ?? {}
       const more = tracked.ids.filter(id => !ids.includes(id)), going = ids.filter(id => !tracked.ids.includes(id))
@@ -325,7 +325,7 @@
       }
       if (stick) Object.assign(stick, { had: { ids, lists: named }, chosen: args.chosen, free: stick.free - more * SONG, waiting: 0, repair: false })
       return { stopped: false, name, tracks: ids.length, new: more, went: seen.going.length, bytes: ids.length * SONG, playlists: named.length,
-        failed: [], missing: 0, corrections: 0, lost: null, unchecked: run.stop, ...(!stick && { folder: '/Users/dj/Desktop/Decks test' }) }
+        failed: [], missing: 0, corrections: 0, lost: null, unchecked: run.stop, ...(!stick && { folder: '/Volumes/WORK/Desktop/Decks test' }) }
     },
   })
   const { cancel } = answers
