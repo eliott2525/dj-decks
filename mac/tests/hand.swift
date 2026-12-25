@@ -2,6 +2,7 @@
 //   hand words PICTURE          every text in a picture of the whole screen
 //   hand click PICTURE TEXT     clicks where that text is on the screen
 //   hand double PICTURE TEXT    clicks there twice
+//   hand middle PICTURE TEXT    clicks there, but only around the middle of the window of Decks, where a dialog is
 //   hand where PICTURE TEXT     only says where it is, as "X Y"
 //   hand press X Y              clicks at a place in the window of Decks, from its top left
 //   hand drag X Y X2 Y2         pulls from there to another place in it
@@ -76,6 +77,18 @@ if given[1] == "words" {
     exit(0)
 }
 
+// The same words can also stand in the sidebar, behind an open dialog.
+var around = -Double.infinity...Double.infinity
+if given[1] == "middle" {
+    let all = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] ?? []
+    let mine = all.first { $0[kCGWindowOwnerName as String] as? String == "Decks" && $0[kCGWindowLayer as String] as? Int == 0 }
+    guard let box = mine?[kCGWindowBounds as String] as? [String: Double] else {
+        print("no window")
+        exit(1)
+    }
+    let middle = box["X"]! + box["Width"]! / 2
+    around = middle - 300...middle + 300
+}
 // A button has fewer words than a sentence that speaks about it.
 for line in lines.sorted(by: { $0.string.count < $1.string.count }) {
     // Two buttons beside each other can come as one line, so only the place of the wanted words counts.
@@ -84,6 +97,7 @@ for line in lines.sorted(by: { $0.string.count < $1.string.count }) {
     else { continue }
     let box = found.boundingBox, screen = CGDisplayBounds(CGMainDisplayID())
     let at = CGPoint(x: box.midX * screen.width, y: (1 - box.midY) * screen.height)
+    if !around.contains(at.x) { continue }
     if given[1] == "where" {
         print("\(Int(at.x)) \(Int(at.y))")
         exit(0)
