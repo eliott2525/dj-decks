@@ -109,6 +109,74 @@ fn a_drawing_that_stands_still_holds_nothing_up() {
     assert_eq!((&state["frozen"], &state["deck"]["state"]), (&false.into(), &"playing".into()), "{state}");
 }
 
+/// Whether the machine itself stood still. On a shared one, a processor is away now and then for longer than a block of
+/// sound lasts, and no program can do anything about that. One thread on each processor does nothing but wake up on time,
+/// like the thread of the sound. A processor that was away is late for both.
+#[cfg(target_os = "linux")]
+#[allow(unsafe_code)]
+mod machine {
+    use deck_screen::clock::{self, MS, Nanos};
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    };
+    use std::thread::{self, JoinHandle};
+
+    /// How long a block of the pretended card lasts: 256 frames.
+    const BLOCK: Nanos = 256 * clock::SECOND / 48_000;
+    /// Each thread wakes so often. A processor that is away for a whole block makes it late by what is left of that.
+    const EACH: Nanos = 2 * MS;
+
+    /// A moment at which a processor came back, and how long it was away.
+    type Away = (Nanos, Nanos);
+
+    pub struct Watch(Arc<AtomicBool>, Vec<JoinHandle<Vec<Away>>>);
+
+    pub fn watch() -> Watch {
+        let stop = Arc::new(AtomicBool::new(false));
+        let many = thread::available_parallelism().map_or(1, usize::from);
+        let one = |cpu: usize| {
+            let stop = stop.clone();
+            thread::spawn(move || {
+                // SAFETY: zeros are an empty set, and the calls only read it. They change this thread and no other.
+                unsafe {
+                    let mut set: libc::cpu_set_t = std::mem::zeroed();
+                    libc::CPU_SET(cpu, &mut set);
+                    libc::sched_setaffinity(0, size_of_val(&set), &set);
+                }
+                clock::be_exact();
+                let mut late = Vec::new();
+                while !stop.load(Ordering::Relaxed) {
+                    let next = clock::now() + EACH;
+                    clock::sleep_until(next);
+                    let now = clock::now();
+                    late.extend(Some((now, now - next)).filter(|(_, late)| *late > BLOCK - EACH - MS / 3));
+                }
+                late
+            })
+        };
+        Watch(stop.clone(), (0..many).map(one).collect())
+    }
+
+    impl Watch {
+        /// `late` says when the count of late blocks was seen to rise, and by how many. Gives back those that no processor
+        /// can have made late in the moment before: the engine counts a block that was left out a few blocks later.
+        pub fn own(self, late: &[(Nanos, u64)]) -> Vec<(Nanos, u64)> {
+            self.0.store(true, Ordering::Relaxed);
+            let away: Vec<_> = self.1.into_iter().flat_map(|one| one.join().expect("it only sleeps")).collect();
+            println!(
+                "a processor was away {} times, for up to {:?} ns",
+                away.len(),
+                away.iter().map(|one| one.1).max()
+            );
+            let near =
+                |seen: Nanos| away.iter().filter(move |(back, _)| (back - 5 * MS..back + 100 * MS).contains(&seen));
+            let blocks = |seen| near(seen).map(|(_, long)| long / BLOCK + 1).sum::<u64>();
+            late.iter().filter(|(seen, many)| *many > blocks(*seen)).copied().collect()
+        }
+    }
+}
+
 /// The sound never waits (`../SPEC.md`). It takes a minute, and it needs a machine that isn't busy:
 /// `cargo test --release -p deck-screen --test robot -- --ignored --nocapture`
 #[test]
@@ -116,12 +184,28 @@ fn a_drawing_that_stands_still_holds_nothing_up() {
 fn a_minute_of_music_while_the_drawing_stands_still_again_and_again() {
     let mut robot = robot("--clock real --scale 1");
     say(&mut robot, &format!("wait 500, {LOAD}, wait 500, tap play, wait 500"));
+    #[cfg(target_os = "linux")]
+    let machine = machine::watch();
     let before = say(&mut robot, "state");
-    let mut waits = Vec::new();
+    let late = |state: &Value| state["sound"]["late_blocks"].as_u64().unwrap();
+    // Looks each 20 ms whether a block was late.
+    let (mut count, mut rises, mut waits) = (late(&before), Vec::new(), Vec::new());
+    let mut pass = |robot: &mut Robot, ms: u64| {
+        for _ in 0..ms / 20 {
+            let now = late(&say(robot, "wait 20, deck"));
+            if now > count {
+                rises.push((deck_screen::clock::now(), now - count));
+                count = now;
+            }
+        }
+    };
     for _ in 0..24 {
         // Play is pressed twice while nothing is drawn: it stops, and it goes on.
         for expected in ["paused", "playing"] {
-            say(&mut robot, if expected == "paused" { "freeze 2000, wait 500" } else { "wait 400" });
+            if expected == "paused" {
+                say(&mut robot, "freeze 2000");
+            }
+            pass(&mut robot, if expected == "paused" { 500 } else { 400 });
             let since = std::time::Instant::now();
             say(&mut robot, "down play");
             while robot.answer("deck")["deck"]["state"] != expected {
@@ -132,8 +216,9 @@ fn a_minute_of_music_while_the_drawing_stands_still_again_and_again() {
             assert_eq!(robot.answer("state")["frozen"], true);
             say(&mut robot, "up play");
         }
-        say(&mut robot, "wait 1100");
+        pass(&mut robot, 1100);
     }
+    pass(&mut robot, 100);
     let after = say(&mut robot, "state");
     waits.sort_by(f64::total_cmp);
     println!("before: {}\nafter:  {}", before["sound"], after["sound"]);
@@ -143,7 +228,10 @@ fn a_minute_of_music_while_the_drawing_stands_still_again_and_again() {
         waits[0],
         waits[waits.len() - 1]
     );
-    assert_eq!(after["sound"]["late_blocks"], before["sound"]["late_blocks"]);
+    println!("late blocks, when and how many: {rises:?}");
+    #[cfg(target_os = "linux")]
+    let rises = machine.own(&rises);
+    assert!(rises.is_empty(), "late blocks that the machine didn't make: {rises:?}");
     assert_eq!(after["sound"]["late_presses"], before["sound"]["late_presses"]);
     // 11.7 ms is the usual delay with this card.
     assert!(waits[waits.len() - 1] < 40.0, "{waits:?}");

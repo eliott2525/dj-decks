@@ -1,7 +1,9 @@
 //! Heads with numbers that make no sense: too many channels, lengths that no file has, and any byte that is another one.
 //! A file like that is refused, or plays what is in it. It never stops the program, hangs, or fills the memory.
+#![allow(unsafe_code)]
 use deck_core::{Frame, SILENCE, Track};
 use deck_decode::{Outcome, Problem, open_from};
+use std::alloc::{GlobalAlloc, Layout, System};
 use std::io::Cursor;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -15,6 +17,39 @@ const ALAC: &[u8] = include_bytes!("made/lossless.m4a");
 const FLAC: &[u8] = include_bytes!("made/clicks.flac");
 const AIFF: &[u8] = include_bytes!("files/aiff_s16.aiff");
 const WAV: &[u8] = include_bytes!("files/wav_s16.wav");
+
+/// Counts the memory that this program asked for: now, and the most since it started.
+struct Counted;
+static NOW: AtomicUsize = AtomicUsize::new(0);
+static MOST: AtomicUsize = AtomicUsize::new(0);
+
+#[global_allocator]
+static MEMORY: Counted = Counted;
+
+fn more(bytes: usize) {
+    MOST.fetch_max(NOW.fetch_add(bytes, Ordering::Relaxed) + bytes, Ordering::Relaxed);
+}
+
+// SAFETY: the memory comes from the system, exactly as asked, and only numbers are counted beside it.
+unsafe impl GlobalAlloc for Counted {
+    unsafe fn alloc(&self, what: Layout) -> *mut u8 {
+        more(what.size());
+        unsafe { System.alloc(what) }
+    }
+    unsafe fn alloc_zeroed(&self, what: Layout) -> *mut u8 {
+        more(what.size());
+        unsafe { System.alloc_zeroed(what) }
+    }
+    unsafe fn dealloc(&self, at: *mut u8, what: Layout) {
+        NOW.fetch_sub(what.size(), Ordering::Relaxed);
+        unsafe { System.dealloc(at, what) }
+    }
+    unsafe fn realloc(&self, at: *mut u8, what: Layout, size: usize) -> *mut u8 {
+        more(size);
+        NOW.fetch_sub(what.size(), Ordering::Relaxed);
+        unsafe { System.realloc(at, what, size) }
+    }
+}
 
 fn read(bytes: Vec<u8>) -> Result<(Arc<Track>, Outcome), Problem> {
     let (send, receive) = mpsc::channel();
@@ -120,7 +155,11 @@ fn an_aiff_that_is_cut_plays_what_is_there() {
 /// Each byte of each head, with the values that break most: nothing, all, and the largest number with a sign and after it.
 #[test]
 fn any_byte_of_a_head_can_be_wrong() {
-    // In a program of its own, so a memory that is full can't stop the other tests.
+    // Four files at a time. One takes 8 MB at most, and a small file that takes much more would push a song out of memory.
+    const MOST_FOR_FOUR: usize = 64 << 20;
+    // In a program of its own, so a memory that is full can't stop the other tests, and so only this one is counted. The
+    // limit of Linux is only for that. It says nothing about the memory that is used: it also counts the 64 MB of addresses
+    // that glibc reserves for each thread, over 1 GB here, and a thread that doesn't fit any more fails the test.
     #[cfg(target_os = "linux")]
     if std::env::var_os("DECK_LIMITED_TEST").is_none() {
         let status = std::process::Command::new("sh")
@@ -180,5 +219,8 @@ fn any_byte_of_a_head_can_be_wrong() {
         println!("{name}: {plays:?} play, {refused:?} are refused");
         wrong.extend(found);
     }
+    let most = MOST.load(Ordering::Relaxed);
+    println!("at most {} kB for four files", most >> 10);
+    assert!(most < MOST_FOR_FOUR, "{most} bytes");
     assert!(wrong.is_empty(), "{wrong:#?}");
 }

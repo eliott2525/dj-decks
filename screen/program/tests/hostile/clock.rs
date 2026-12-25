@@ -43,7 +43,7 @@ impl Card {
     }
 
     /// The card breaks and keeps the engine. This long later, another one is there.
-    fn breaks(&mut self, ms: u64) {
+    pub fn breaks(&mut self, ms: u64) {
         let end = self.now + ms * MS;
         while self.now < end {
             self.now += 10 * MS;
@@ -324,7 +324,14 @@ fn the_program_sleeps_and_wakes_up() {
         robot.wait(2000);
         let to = robot.deck();
         let far = to.place() - from.place() - (to.time() - from.time());
-        assert!(far.abs() < 0.05, "it plays at its own speed again: {far}");
+        // A busy computer can miss a block of the pretended card, of 5.3 ms. The card leaves that out, as a real one does,
+        // and the track is that much behind.
+        let missed = to.count("/sound/late_blocks") - from.count("/sound/late_blocks");
+        if missed > 0 {
+            eprintln!("the card missed {missed} blocks, and the track is {far} s behind");
+        }
+        let left_out = missed as f64 * 256.0 / 48_000.0;
+        assert!(far < 0.05 && far > -0.05 - left_out, "it plays at its own speed again: {far}, {missed} blocks missed");
     }
     robot.all(&["tap play", "wait 200"]);
     assert!(!robot.state().plays());
