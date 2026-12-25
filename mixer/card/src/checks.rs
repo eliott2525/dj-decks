@@ -530,16 +530,12 @@ impl<'a> Bench<'a> {
                 );
             }
         }
-        for pitch in 0..PITCHES.len() {
+        for (pitch, hz) in PITCHES.into_iter().enumerate() {
             let at = Levels::at(&windows, pitch);
             for (i, x) in at.high.iter().enumerate() {
                 if *x > SILENT {
                     return no(
-                        format!(
-                            "INPUT {} hears our pitch ({} Hz) while nothing plays: {x:.1} dB",
-                            i + 1,
-                            PITCHES[pitch]
-                        ),
+                        format!("INPUT {} hears our pitch ({} Hz) while nothing plays: {x:.1} dB", i + 1, hz),
                         "Something else plays this note. Stop every player",
                     );
                 }
@@ -939,7 +935,7 @@ impl<'a> Bench<'a> {
         for _ in 0..200 {
             self.next()?;
             if let Some(sound) = self.caught.take() {
-                let one: Vec<f32> = sound.chunks_exact(FOUR).map(|f| f[0]).collect();
+                let one: Vec<f32> = sound.as_chunks::<FOUR>().0.iter().map(|f| f[0]).collect();
                 let Some((frames, _)) = find_pattern(&one).filter(|(_, sure)| sure.abs() > 3.0) else {
                     break;
                 };

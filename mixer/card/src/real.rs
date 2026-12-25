@@ -239,7 +239,8 @@ impl Card for RealCard {
         let mut done = 0;
         while done < self.block {
             let Some(Ways { out, .. }) = &self.ways else { return Err(Fault::Gone) };
-            match out.io_bytes().writei(self.bytes_out.get(done * size..).unwrap_or_default()) {
+            let went = out.io_bytes().writei(self.bytes_out.get(done * size..).unwrap_or_default());
+            match went {
                 Ok(frames) => done += frames,
                 Err(_) => return Err(self.fault()),
             }

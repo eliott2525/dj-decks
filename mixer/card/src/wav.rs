@@ -113,7 +113,7 @@ impl NoteFile {
             if i + u64::from(RATE) / 10 == frames {
                 gate.close();
             }
-            let x = wave(PITCHES[self.player], i) * gate.next() * 32_767.0;
+            let x = wave(PITCHES[self.player], i) * gate.play() * 32_767.0;
             for side in sides {
                 to.write_all(&((x * side).round() as i16).to_le_bytes())?;
             }

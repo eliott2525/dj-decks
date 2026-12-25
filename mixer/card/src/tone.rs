@@ -57,7 +57,7 @@ impl Gate {
     }
 
     /// The factor for the next frame.
-    pub fn next(&mut self) -> f64 {
+    pub fn play(&mut self) -> f64 {
         self.x = (self.x + self.step).clamp(0.0, 1.0);
         0.5 - 0.5 * (std::f64::consts::PI * self.x).cos()
     }
@@ -78,11 +78,11 @@ impl Note {
         Self { gate, at: 0, frames: frames.min(LONGEST) }
     }
 
-    pub fn next(&mut self) -> f32 {
+    pub fn play(&mut self) -> f32 {
         if self.at + FADE as u64 >= self.frames {
             self.gate.close();
         }
-        let x = wave(PITCHES[0], self.at) * LEVEL * self.gate.next();
+        let x = wave(PITCHES[0], self.at) * LEVEL * self.gate.play();
         self.at += 1;
         x as f32
     }
@@ -140,7 +140,7 @@ mod tests {
                 if stop == Some(all.len()) {
                     note.gate.close();
                 }
-                all.push(note.next());
+                all.push(note.play());
                 assert!(all.len() <= LONGEST as usize + 1);
             }
             assert!(all.iter().all(|x| x.abs() < LIMIT));
@@ -156,7 +156,7 @@ mod tests {
         let mut note = Note::new(u64::MAX);
         let mut frames = 0;
         while !note.is_over() {
-            note.next();
+            note.play();
             frames += 1;
         }
         assert!((LONGEST - 5..=LONGEST + 5).contains(&frames), "{frames}");

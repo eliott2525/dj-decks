@@ -51,6 +51,8 @@ pub enum Order {
 }
 
 /// What comes back.
+// A box for the large one would reserve memory between two blocks.
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug)]
 pub enum Event {
     Window(Window),
@@ -387,7 +389,7 @@ impl Worker {
         out.fill(0.0);
         if let Some((output, note)) = &mut self.note {
             for frame in out.chunks_exact_mut(outs.max(1)) {
-                let x = note.next();
+                let x = note.play();
                 if let Some(to) = frame.get_mut(*output - 1) {
                     *to = x;
                 }
@@ -410,9 +412,9 @@ impl Worker {
     fn catch_inputs(&mut self, came: usize) {
         let ins = self.facts.ins;
         if let Some(catch) = self.catch.as_mut().filter(|c| c.played > 0) {
-            let frames = catch.into.chunks_exact_mut(FOUR).skip(catch.caught);
+            let frames = catch.into.as_chunks_mut::<FOUR>().0.iter_mut().skip(catch.caught);
             for (to, from) in frames.zip(self.input.chunks_exact(ins.max(1)).take(came)) {
-                to.copy_from_slice(&four(from));
+                *to = four(from);
             }
             catch.caught += came;
         }
@@ -461,7 +463,7 @@ impl Worker {
             }
             self.write_down(&all);
             self.at += 1;
-            if self.at % PART == 0 {
+            if self.at.is_multiple_of(PART) {
                 self.meters.iter_mut().for_each(Meter::part);
             }
             if self.at == WINDOW {
@@ -491,10 +493,11 @@ impl Worker {
         }
         let part = |from: usize| std::array::from_fn(|i| sounds.get(from + i).copied().unwrap_or_default());
         let long = WINDOW as u64;
-        let playing = if self.silent_for >= long + CALM {
-            Playing::Nothing
-        } else if self.steady_for >= long + STEADY {
+        // First what plays: with everything closed, our mixer sends silence too.
+        let playing = if self.steady_for >= long + STEADY {
             self.note.as_ref().map_or(Playing::Mixer, |(output, _)| Playing::Note(*output))
+        } else if self.silent_for >= long + CALM {
+            Playing::Nothing
         } else {
             Playing::Changing
         };
@@ -539,8 +542,8 @@ impl Proof {
         }
         let mine = self.out.get_mut(..block * FOUR).unwrap_or_default();
         self.mixer.fill(&[], 0, mine, FOUR, now);
-        for (to, from) in out.chunks_exact_mut(outs.max(1)).zip(mine.chunks_exact(FOUR)) {
-            let gate = self.gate.next() as f32;
+        for (to, from) in out.chunks_exact_mut(outs.max(1)).zip(mine.as_chunks::<FOUR>().0) {
+            let gate = self.gate.play() as f32;
             for (to, x) in to.iter_mut().zip(from) {
                 *to += x * gate;
             }

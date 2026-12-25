@@ -79,7 +79,7 @@ fn the_way_through_the_card_is_the_same_each_time() {
                 _ => panic!("nothing was caught"),
             }
         };
-        let one: Vec<f32> = caught.chunks_exact(4).map(|f| f[0]).collect();
+        let one: Vec<f32> = caught.as_chunks::<4>().0.iter().map(|f| f[0]).collect();
         let (frames, sure) = find_pattern(&one).unwrap();
         assert!(sure > 3.0, "{sure}");
         all.push(frames);

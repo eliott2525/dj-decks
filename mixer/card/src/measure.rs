@@ -128,9 +128,9 @@ mod tests {
         let it = measure(|i| 0.01 * wave(PITCHES[1], i) + 0.003);
         assert!((db(it.at[1].into()) + 40.0).abs() < 0.001 && (db(it.loud.into()) + 40.0).abs() < 0.001, "{it:?}");
         assert!(db(it.at[0].into()) < -130.0, "{it:?}");
-        // A player has a clock of its own: 300 millionths change nothing.
+        // A player has a clock of its own. 300 millionths are 0.28 Hz here, and this window then shows 0.11 dB less [calculated].
         let it = measure(|i| 0.01 * wave(PITCHES[0] * 1.0003, i));
-        assert!((db(it.at[0].into()) + 40.0).abs() < 0.05, "{it:?}");
+        assert!((db(it.at[0].into()) + 40.11).abs() < 0.01, "{it:?}");
     }
 
     #[test]

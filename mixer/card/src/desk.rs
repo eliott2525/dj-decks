@@ -8,6 +8,7 @@ use std::sync::mpsc::RecvTimeoutError;
 use std::thread::JoinHandle;
 use std::time::Duration;
 
+#[allow(clippy::large_enum_variant)]
 pub enum Next {
     Event(Event),
     /// Nothing has come within the patience.
