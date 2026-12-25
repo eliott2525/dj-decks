@@ -148,6 +148,7 @@ One line per choice. If we change our mind, the old line moves to "Replaced" wit
 | 2026-12-25 | The Mac app has two decks on top and the music below, with a sidebar over the full height of the window. The old screens go | The owner tried four drawings and chose the one in the order of rekordbox. Both decks and all songs stay in view together. The price: the list gets half of the screen |
 | 2026-12-25 | All finished programs go into `main` when their tests pass, also before the owner has tried them. A part that isn't good enough comes out again with one `git revert` | Fifteen pieces of work waited side by side, and new work started from versions without them. Nothing here runs anywhere but at home, so a mistake in `main` costs little |
 | 2026-12-25 | Builds and tests run on rented machines and on GitHub. The owner's server does checks under a minute and time measurements. The rule is in [AGENTS.md](AGENTS.md#where-builds-and-tests-run) | On 23 and 24 December a build was waiting for about 10 of 37 hours, and twelve agents together would have waited even more |
+| 2026-12-25 | Keep our Rust sound engine and move to chapter 3, the music library | The owner passed the [last test of chapter 2](chapters/02-the-sound-engine/README.md#the-30-minute-test) on the Mac |
 
 ## Still open
 
