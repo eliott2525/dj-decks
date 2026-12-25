@@ -72,6 +72,8 @@ struct Inside {
     rim: Option<Rim>,
     /// What the edge did before it moves a deck that stands still.
     push: Push,
+    /// When the edge let go the last time. No press counts before that.
+    let_go: Nanos,
     /// The hand on the real wheel, or the wheel that it threw. `None`: there is none.
     top: Option<Real>,
     /// A hand let go of the record before the first frame of a deck that plays: when, and where it was, in seconds. The
@@ -253,6 +255,7 @@ impl DeckHandle {
             from: 0.0,
             rim: None,
             push: Push::default(),
+            let_go: 0,
             top: None,
             before: None,
             real: Wheel::JOG,
@@ -710,12 +713,14 @@ impl Inside {
 
     /// The edge lets go of a deck that stands still. Gives back the moment for a press that comes after it: at the same moment
     /// the engine does the press first, and under a hand most of them mean something else. The edge can have reported after
-    /// the finger pressed, because the board waits before it believes a press. It can't let go before its last report.
+    /// the finger pressed, because the board waits before it believes a press. It can't let go before its last report. And it
+    /// can have come to rest by itself since the finger pressed.
     fn end_rim(&mut self, when: Nanos) -> Nanos {
-        let Some(rim) = self.rim.take() else { return when };
+        let Some(rim) = self.rim.take() else { return when.max(self.let_go) };
         self.push = Push { last: rim.last, spent: Some(rim.way), gone: 0.0 };
         let when = when.max(rim.last + APART);
         self.moves(rim.gone, false, when - APART);
+        self.let_go = when;
         when
     }
 

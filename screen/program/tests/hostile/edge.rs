@@ -258,6 +258,49 @@ fn buttons_of_the_board_while_the_edge_turns() {
     assert_eq!((silent, lost), (0, 0), "a held Cue that was silent, and jumps that did nothing, of 80");
 }
 
+/// The edge lets go by itself 0.1 second after it stopped. A finger that pressed just before is told up to 5 ms later, and
+/// its press counts all the same.
+#[test]
+fn a_press_just_before_the_edge_comes_to_rest_is_not_lost() {
+    let mut wrong = Vec::new();
+    for (told, after) in [0, 3000, 5000].into_iter().flat_map(|told| (90..=106).map(move |after| (told, after))) {
+        let run = |act| {
+            let mut card = paused_with(64);
+            card.deck.set_wheel(deck_core::Wheel::JOG);
+            turn(&mut card, 0.1, 200);
+            let finger = card.now + after * MS;
+            card.wait(after);
+            let before = card.place();
+            while card.now < finger + told * 1000 {
+                card.wait(1);
+            }
+            card.deck.act(act, finger);
+            card.wait(300);
+            (card, before)
+        };
+        let mut must = |good: bool, what: &str, card: &Card| {
+            if !good {
+                wrong
+                    .push(format!("{what}: {after} ms after the edge stopped, told {told} us later: {}", card.place()));
+            }
+        };
+        for (act, far) in [(Act::Jump(4.0), 2.0), (Act::Down(Button::JumpBack), -2.0)] {
+            let (card, before) = run(act);
+            must((card.place() - before - far).abs() < 0.0001, "a jump", &card);
+        }
+        let (card, _) = run(Act::Place(0.75));
+        must((card.place() - 45.0).abs() < 0.0001, "a finger on the whole track", &card);
+        let (card, before) = run(Act::Down(Button::Cue));
+        let cue = card.deck.deck(card.now).0.status.cue as f64 / 44_100.0;
+        must(card.place() == cue && (cue - before).abs() < 0.0001, "Cue", &card);
+        let (card, _) = run(Act::Down(Button::Play));
+        must(card.state() == State::Playing, "Play", &card);
+        let (card, _) = run(Act::LoopSize(4.0));
+        must(card.deck.deck(card.now).0.status.looping.is_some(), "a loop", &card);
+    }
+    assert!(wrong.is_empty(), "{} are wrong:\n{}", wrong.len(), wrong.join("\n"));
+}
+
 /// A turn without a rest on a song that is still being read: 4 seconds are there when it begins, and a minute soon after.
 #[test]
 fn a_long_turn_goes_on_into_what_was_read_since() {
