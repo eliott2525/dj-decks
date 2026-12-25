@@ -65,14 +65,14 @@ window.hands = (() => {
 
   /* ---------- names, roles and places ---------- */
 
-  const CONTROLS = 'button, a[href], input, select, textarea, [tabindex], [role=button], [role=slider], [role=option], [role=checkbox], [role=switch], [role=tab], [role=radio], [role=menuitem], [role=combobox], [role=listbox], [role=spinbutton], [role=textbox]'
+  const CONTROLS = 'button, a[href], input, select, textarea, [tabindex], [role=button], [role=slider], [role=option], [role=checkbox], [role=switch], [role=tab], [role=radio], [role^=menuitem], [role=combobox], [role=listbox], [role=spinbutton], [role=textbox]'
   const role = e => e.getAttribute('role') ?? (e.tagName === 'INPUT'
     ? { range: 'slider', search: 'searchbox', checkbox: 'checkbox', radio: 'radio', button: 'button', number: 'spinbutton' }[e.type] ?? 'textbox'
     : { BUTTON: 'button', A: 'link', SELECT: 'combobox', TEXTAREA: 'textbox' }[e.tagName] ?? '')
   const flat = text => (text ?? '').replace(/\s+/g, ' ').trim()
   function name(e) {
     const by = e.getAttribute('aria-labelledby')?.split(' ').map(id => document.getElementById(id)?.textContent).join(' ')
-    const inside = ['button', 'option', 'link', 'tab', 'radio', 'menuitem', 'checkbox', 'switch'].includes(role(e)) ? e.textContent : ''
+    const inside = /^(button|option|link|tab|radio|menuitem\w*|checkbox|switch)$/.test(role(e)) ? e.textContent : ''
     return flat(by) || flat(e.getAttribute('aria-label')) || flat(e.labels?.[0]?.textContent) || flat(inside) || flat(e.title) || flat(e.placeholder)
   }
   const shown = e => e.checkVisibility({ visibilityProperty: true, opacityProperty: true, contentVisibilityAuto: true })
@@ -316,9 +316,11 @@ window.hands = (() => {
       if (box.share < .3 || box.w < 3 || box.h < 3) continue
       const top = covers(e, box), float = top?.closest(FLOATS)
       if (!top || (float && !float.contains(e))) continue
+      // The field for a name lies over its own row. And words in an empty list belong there.
+      if (top.matches('input') && hands.naming() || e === listbox() && part(top) === 'Songs' && !top.closest(CONTROLS)) continue
       const message = top.closest('[role=status], [role=alert]')
       faults.push({ kind: message ? 'under a message' : 'covered', part: part(top),
-        what: `${call(e)} lies under ${message ? 'a message' : top.closest(CONTROLS) ? call(top.closest(CONTROLS)) : top.id ? '#' + top.id : '.' + (top.getAttribute('class') || top.tagName)}` })
+        what: `${call(e)} lies under ${message ? `a message (“${short(flat(message.textContent), 50)}”)` : top.closest(CONTROLS) ? call(top.closest(CONTROLS)) : top.id ? '#' + top.id : '.' + (top.getAttribute('class') || top.tagName)}` })
     }
     return faults
   }

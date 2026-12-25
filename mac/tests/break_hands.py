@@ -230,7 +230,7 @@ class Robot:
         self.where = f'seed {seed}'
 
     def allow(self, *ops, deck=None, ids=None, key=None):
-        self.asked.append((time.monotonic(), set(ops), deck, ids, key))
+        self.asked.append([None, set(ops), deck, ids, key])
 
     async def pick(self):
         """One action with everything that it needs, so that a list of them can be repeated."""
@@ -372,10 +372,10 @@ class Robot:
             await asyncio.sleep(more[0] / 1000)
         return must
 
-    def explained(self, one, now):
-        for at, ops, deck, ids, key in self.asked:
+    def explained(self, one):
+        for until, ops, deck, ids, key in self.asked:
             args = one['args'] or {}
-            if now - at > 3 + self.w.slow / 200 or not ('any' in ops or one['op'] in ops):
+            if one['at'] > until or not ('any' in ops or one['op'] in ops):
                 continue
             if deck is not None and args.get('deck') not in [deck, None]:
                 continue
@@ -401,6 +401,10 @@ class Robot:
                 burst.append(step)
                 w.log.append(' '.join(str(part) for part in step))
                 must += await self.do(step)
+                # What this step may cause can still leave for some time after its end.
+                ended = await w.js('performance.now()')
+                for one in self.asked:
+                    one[0] = one[0] or ended + 2500 + 5 * w.slow
             way = f'{self.where}, step {len(self.done)}: ' + '; '.join(w.log[-5:])
             loads, adds = must.pop('load', 0), must.pop('playlistAdd', 0)
             loose = any(step[0] in ['press', 'key'] for step in burst)
@@ -418,9 +422,8 @@ class Robot:
                         w.fault('lost press', f'{op}: {wants} songs carried or double-clicked, {got} messages and no word about it', part, way)
                     elif got > wants and not loose:
                         w.fault('doubled press', f'{op}: {wants} songs carried or double-clicked, {got} messages', part, way)
-            now = time.monotonic()
             for one in await w.sent(since):
-                if CHANGES.match(one['op']) and not self.explained(one, now):
+                if CHANGES.match(one['op']) and not self.explained(one):
                     w.fault('nobody asked', f"{one['op']} {json.dumps(one['args'])[:120]} after {burst[-1][0]}", 'Shared', way)
             await w.settle(way=way)
         w.run.report.held['robot actions'] += len(self.done)
@@ -999,10 +1002,20 @@ async def by_hand(w, slow=0):
             await w.mouse.click(rows[0]['x'], rows[0]['y'])
             for _ in range(3):
                 await w.keys.press('Backspace')
-            await expect('Backspace three times', lambda own, _: own.get('Made by hand') == [], 'Songs')
-            for _ in range(3):
+            await asyncio.sleep(.2 + 4 * slow / 1000)
+            await expect('Backspace three times, faster than the answers', lambda own, _: own.get('Made by hand') == [], 'Songs')
+            left = len(next(one['ids'] for one in await w.own() if one['name'] == 'Made by hand'))
+            for _ in range(3 - left):
                 await w.keys.press('Control+z')
-            await expect('Undo three times', lambda own, _: own.get('Made by hand') == [a, c, b])
+            await expect(f'Undo {3 - left} times', lambda own, _: own.get('Made by hand') == [a, c, b])
+
+    async def more(name, what):
+        """The menu of a playlist. Its button shows when the hand is on the row."""
+        if at := await place(name):
+            await w.mouse.move(at['x'], at['y'])
+            await asyncio.sleep(.05)
+        if not await w.press('button', '^more for ' + re.escape(name) + '$', True) or not await w.press('menuitem', '^' + what, True):
+            w.fault('lost press', f'no menu with “{what}” for the playlist under the hand', 'Window')
 
     # Names.
     async def rename(old, how):
@@ -1012,8 +1025,7 @@ async def by_hand(w, slow=0):
         if how == 'double-click':
             await w.mouse.dblclick(at['x'], at['y'])
         else:
-            await w.press('button', '^more for ' + re.escape(old) + '$', True)
-            await w.press('menuitem', '^rename', True)
+            await more(old, 'rename')
     for how, new, end in [('double-click', 'Ünïcode <b>ليل</b> 🎧', 'Enter'), ('menu', 'Clicked away', None), ('double-click', 'Never', 'Escape')]:
         old = 'Made by hand' if how == 'double-click' and end == 'Enter' else 'Ünïcode <b>ليل</b> 🎧' if how == 'menu' else 'Clicked away'
         w.log.append(f'rename {old} with a {how}, end with {end or "a click on a song"}')
@@ -1030,8 +1042,7 @@ async def by_hand(w, slow=0):
     before = [one['name'] for one in await w.own()]
     for back in ['⌘Z', 'the list of deleted playlists']:
         w.log.append(f'delete {name}, back with {back}')
-        await w.press('button', '^more for ' + re.escape(name) + '$', True)
-        await w.press('menuitem', '^delete', True)
+        await more(name, 'delete')
         if not await expect('a playlist was deleted', lambda own, _: name not in own):
             break
         if back == '⌘Z':
@@ -1311,7 +1322,7 @@ async def keyboard(run):
     """Two songs onto two decks and a mix of both, without the mouse. Every way is found by its name."""
     w = await Window(run, 'only the keyboard').open(songs=300)
     try:
-        here = "(() => { const e = document.activeElement; return e && e !== document.body ? {name: e.getAttribute('aria-label') || e.textContent.trim() || e.placeholder || '', role: e.getAttribute('role') || e.tagName.toLowerCase(), ring: getComputedStyle(e).outlineStyle !== 'none' || getComputedStyle(e).boxShadow !== 'none'} : null })()"
+        here = "(() => { const e = document.activeElement; return e && e !== document.body ? {name: e.getAttribute('aria-label') || e.textContent.trim() || e.placeholder || '', role: e.getAttribute('role') || e.tagName.toLowerCase(), ring: [e, document.getElementById(e.getAttribute('aria-activedescendant'))].some(e => e && (getComputedStyle(e).outlineStyle !== 'none' || getComputedStyle(e).boxShadow !== 'none'))} : null })()"
 
         async def go(test, most=140):
             """Tab until the name fits."""
@@ -1337,6 +1348,13 @@ async def keyboard(run):
                 dark.add(now['name'][:40])
         for name in sorted(dark):
             w.fault('no ring', f'nobody sees that “{name}” has the keyboard', 'Shared', 'press Tab until it is there')
+        # The sidebar is one stop, and the arrows go on from there.
+        if await go('^all music'):
+            for _ in range(20):
+                await w.keys.press('ArrowDown')
+                if now := await w.js(here):
+                    reached.append(now['name'])
+            await w.open_list('All music')
         for one in await w.js('hands.controls()'):
             if one['role'] in ['button', 'slider', 'searchbox', 'listbox', 'combobox'] and not one['off'] and one['name'] not in reached and not one['row'] and not re.search('deck|^more for', one['name'], re.I):
                 # Rows of a group can share one stop: then the arrows go on from there.
@@ -1349,11 +1367,11 @@ async def keyboard(run):
         await w.until('app.ready', 5000)
         if not await go('^songs$'):
             return w.fault('not by keyboard', 'Tab never reaches the songs', 'Songs')
-        for key, most in [('ArrowDown', 12), ('ArrowUp', 5)]:
+        for key, most in [('ArrowDown', 14), ('ArrowUp', 3)]:
             for n in range(1, most + 1):
                 await w.keys.press(key)
             # The picked song is on the screen, and it is the right one.
-            want = await w.js('n => [...app.songs.keys()][n]', 12 if key == 'ArrowDown' else 7)
+            want = await w.js('n => [...app.songs.keys()][n]', 14 if key == 'ArrowDown' else 11)
             picked = await w.until("id => { const row = hands.rows().find(row => row.picked); return row && hands.idsOf(row.text).includes(id) }", 600, want)
             if not picked:
                 w.fault('not by keyboard', f'{key} {most} times doesn’t show the right chosen song', 'Songs', f'Tab to the songs, press {key} {most} times')
@@ -1407,9 +1425,10 @@ async def keyboard(run):
             else:
                 w.held('knobs moved with keys')
         # Somebody looks for the next song by its name while a deck plays for the room. No letter may touch that deck.
-        await w.until('hands.truth().decks[0]?.state === "playing"', 200) or await w.press('button', '^(play|pause), deck a$', True)
-        await asyncio.sleep(.2)
-        for words in ['late', 'nights', 'black', 'quiet', 'home', 'glow', 'dance']:
+        for words in ['late', 'nights', 'black', 'quiet', 'home', 'glow', 'dance', 'midnight', 'cold', 'take']:
+            await w.until('hands.truth().decks[0]?.state === "playing"', 200) or await w.press('button', '^(play|pause), deck a$', True)
+            await w.until('hands.truth().decks[0]?.state === "playing"', 800)
+            await w.js('app.active = 0')
             await w.open_list('All music')
             await go('^songs$')
             since = await w.mark()
@@ -1422,7 +1441,8 @@ async def keyboard(run):
             else:
                 w.held('words typed in the list that no deck heard')
             await w.press('searchbox', '^search', True)
-            await w.keys.press('Escape')
+            await w.keys.press('Control+a')
+            await w.keys.press('Backspace')
         # A button that isn't Play must do its own work with Space.
         if await go('^library$'):
             since = await w.mark()
