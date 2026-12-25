@@ -31,7 +31,9 @@ pub(crate) struct Hand {
     low: f64,
     high: f64,
     kind: Kind,
-    /// Where the real knob stands. Nothing until the board has said it.
+    /// Where the board last saw the real knob. Nothing until it has said it.
+    seen: Option<f64>,
+    /// Where the control goes. It is the same place, except after [`Hand::hold`].
     at: Option<f64>,
     /// How far from the hand the control still is, on its walk back. 0 when it isn't on one.
     behind: f64,
@@ -40,7 +42,7 @@ pub(crate) struct Hand {
 
 impl Hand {
     pub(crate) fn new((low, start, high): (f32, f32, f32), kind: Kind) -> Self {
-        Self { low: low.into(), high: high.into(), kind, at: None, behind: 0.0, now: start.into() }
+        Self { low: low.into(), high: high.into(), kind, seen: None, at: None, behind: 0.0, now: start.into() }
     }
 
     pub(crate) fn is_known(&self) -> bool {
@@ -53,6 +55,7 @@ impl Hand {
 
     /// The hand moved the knob. On a walk, the control moves by as much as the hand, and goes on walking.
     pub(crate) fn moved(&mut self, to: f64) {
+        self.seen = Some(to);
         if self.at.replace(to).is_none() {
             self.jump();
         }
@@ -72,6 +75,11 @@ impl Hand {
     pub(crate) fn hold(&mut self) {
         self.at = self.at.map(|at| at + self.behind);
         self.behind = 0.0;
+    }
+
+    /// The board sees the knobs again, and this one stands where it stood. Whether a walk that was stopped goes on.
+    pub(crate) fn seen_again(&mut self) -> bool {
+        self.seen.filter(|seen| self.at != Some(*seen)).is_some_and(|seen| self.found(seen))
     }
 
     /// Whether the control isn't where the hand is.

@@ -118,7 +118,12 @@ impl Panel {
             News::Moved { knob, place, at } => {
                 if std::mem::replace(&mut self.blind, false) {
                     self.saw = Some(at);
-                    self.says.add(Say::Sees { walks: 0 });
+                    // The board names only the knobs that moved meanwhile. All others stand where they stood.
+                    let mut walks = 0;
+                    for (knob, hand) in Knob::ALL.into_iter().zip(&mut self.hands) {
+                        walks |= u16::from(hand.seen_again()) << knob.number();
+                    }
+                    self.says.add(Say::Sees { walks });
                 }
                 if self.saw == Some(at) {
                     let walk = self.found(knob, place);

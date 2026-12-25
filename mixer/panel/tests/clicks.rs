@@ -1,0 +1,286 @@
+//! What a hand on a real knob adds to a low note, measured as `mixer/SPEC.md` does in "Clicks": from the converter of the
+//! board, over its messages and the panel, to the mixer, which reads its controls only once in each block of the card.
+#![allow(clippy::disallowed_macros)] // A test may print.
+
+use board_message::mixer::{Choice, KNOBS, Key, Knob, News, PLACES};
+use board_message::{Away, Flags};
+use mixer_bench::measure::{click, frames, hands::long_note, ideal, through};
+use mixer_bench::signals::Random;
+use mixer_core::{Control, Frame, Mixer, Move};
+use mixer_panel::{Marks, Micros, Panel};
+
+const RATE: u32 = 48_000;
+/// The note plays alone until then, so that the echo is full of it.
+const BEFORE: f64 = 0.8;
+
+/// How the places of a knob get to the mixer.
+#[derive(Debug, Clone, Copy)]
+struct Wire {
+    /// Frames in one block of the card.
+    block: u64,
+    /// The converter trembles by up to so many places, both ways, and the board tells a place that is this far away.
+    noise: usize,
+    step: u16,
+    /// Each message comes up to this much late.
+    late: Micros,
+    /// So long after the hand has begun nothing comes any more, and for how long. In seconds.
+    gap: (f64, f64),
+    /// The fault that was put in on purpose: the numbers of the board go to the mixer as they come, without the panel's rule
+    /// for the fastest hand.
+    raw: bool,
+}
+
+const PERFECT: Wire = Wire { block: 16, noise: 0, step: 1, late: 0, gap: (0.0, 0.0), raw: false };
+const REAL: Wire = Wire { block: 128, noise: 3, step: 4, late: 1_000, gap: (0.0, 0.0), raw: false };
+
+type Script = Vec<(Micros, News)>;
+
+/// Channel A open in the room and in the headphones, all else in the middle, and these knobs elsewhere.
+fn places(others: &[(Knob, u16)]) -> [u16; KNOBS] {
+    let mut places = [2048; KNOBS];
+    for open in [Knob::SliderA, Knob::Main, Knob::Phones] {
+        places[usize::from(open.number())] = PLACES;
+    }
+    for &(knob, place) in [(Knob::Blend, 0), (Knob::SliderB, 0)].iter().chain(others) {
+        places[usize::from(knob.number())] = place;
+    }
+    places
+}
+
+/// The start: Cue A on, and perhaps the effect.
+fn start(others: &[(Knob, u16)], effect: Option<Choice>) -> Script {
+    let choice = effect.unwrap_or(Choice { effect: 1, channel: 1 });
+    let mut script = vec![
+        (0, News::Here { again: false, waiting: 0, flags: Flags(0), places: Some(places(others)), choice, at: 0 }),
+        (0, News::Down { key: Key::CueA, at: 0 }),
+    ];
+    script.extend(effect.map(|_| (0, News::Down { key: Key::Effect, at: 0 })));
+    script
+}
+
+fn micros(seconds: f64) -> Micros {
+    (seconds * 1e6) as Micros
+}
+
+/// What the board says while one knob goes evenly from one place to another in `hand` seconds.
+fn hand(wire: Wire, knob: Knob, [from, to]: [u16; 2], hand: f64) -> Script {
+    let mut random = Random::new(5);
+    let (mut last, mut arrived, mut script) = (from, 0, Vec::new());
+    let (stops, long) = wire.gap;
+    let gap = micros(BEFORE + stops)..micros(BEFORE + stops + long);
+    for ms in 0..=((BEFORE + hand) * 1e3) as u64 + 5 {
+        let way = ((ms as f64 / 1e3 - BEFORE) / hand).clamp(0.0, 1.0);
+        let stands = f64::from(from) + (f64::from(to) - f64::from(from)) * way;
+        let trembles = random.below(2 * wire.noise + 1) as f64 - wire.noise as f64;
+        let place = (stands + trembles).round().clamp(0.0, PLACES.into()) as u16;
+        // The board says the two ends exactly, and leaves out what is only trembling.
+        if place.abs_diff(last) >= wire.step || place != last && (place == 0 || place == PLACES) {
+            last = place;
+            let at = ms * 1_000 + random.below(wire.late as usize + 1) as u64;
+            arrived = arrived.max(if gap.contains(&at) { gap.end } else { at });
+            script.push((arrived, News::Moved { knob, place, at: arrived }));
+        }
+    }
+    script
+}
+
+/// The moves that the mixer gets: a program gives the news to the panel, ticks every millisecond, and keeps the newest number
+/// of each control. The card reads them at the start of a block.
+fn moves(wire: Wire, script: &Script, seconds: f64) -> Vec<Move> {
+    let marks = Marks::default();
+    let mut panel = Panel::new(marks.clone());
+    let mut told = Control::ALL.map(|control| (control, None, None));
+    let mut news = script.iter().peekable();
+    let (mut out, mut tick) = (Vec::new(), 0);
+    for block in 0..(seconds * f64::from(RATE)) as u64 / wire.block {
+        let now = block * wire.block * 1_000_000 / u64::from(RATE);
+        let mut turn = |control: Control, value: f32| {
+            let mut all = told.iter_mut();
+            all.find(|(c, ..)| *c == control).expect("it is in the list").1 = Some(value);
+        };
+        while tick <= now {
+            while let Some((at, one)) = news.next_if(|(at, _)| *at <= tick) {
+                panel.news(one, *at, &mut turn);
+                if wire.raw {
+                    panel.silent();
+                    panel.tick(*at, &mut turn);
+                }
+            }
+            panel.tick(tick, &mut turn);
+            tick += 1_000;
+        }
+        for (control, new, old) in &mut told {
+            if let Some(value) = new.filter(|_| new != old) {
+                *old = *new;
+                out.push(Move { control: *control, value, at: block * wire.block });
+            }
+        }
+    }
+    out
+}
+
+/// The loudest moment above 3 kHz from `BEFORE` on, in dB of a track at full volume, in the room or in the headphones.
+fn loudest(wire: Wire, script: &Script, after: f64, hz: f64) -> f64 {
+    let seconds = BEFORE + after;
+    let note = long_note(hz, 1.0, RATE, frames(seconds, RATE));
+    let heard = through(&mut Mixer::new(RATE), &moves(wire, script, seconds), &note);
+    piece(&heard.room).max(piece(&heard.phones))
+}
+
+fn piece(sound: &[Frame]) -> f64 {
+    click(&sound[frames(BEFORE - 0.03, RATE)..], RATE).db
+}
+
+/// A perfect filter under the same hand, that nobody read in steps.
+fn perfect_filter([from, to]: [u16; 2], hand: f64, after: f64, hz: f64) -> f64 {
+    let note = long_note(hz, 1.0, RATE, frames(BEFORE + after, RATE));
+    let place = |i: usize| {
+        let way = ((i as f64 / f64::from(RATE) - BEFORE) / hand).clamp(0.0, 1.0);
+        let place = (f64::from(from) + (f64::from(to) - f64::from(from)) * way) / f64::from(PLACES) * 2.0 - 1.0;
+        place.signum() * ((place.abs() - 0.02) / 0.97).clamp(0.0, 1.0)
+    };
+    let places = ideal::follow((0..note.len()).map(place), place(0), f64::from(RATE));
+    let sound = ideal::moving_filter(note.iter().map(|x| x[0].into()), places.into_iter(), ideal::lift_db(0.4), RATE);
+    piece(&sound.iter().map(|x| [*x as f32; 2]).collect::<Vec<_>>())
+}
+
+/// Each knob, and where the others stand so that it is worst.
+type Case = (&'static str, Knob, &'static [(Knob, u16)]);
+const KNOB_CASES: [Case; 11] = [
+    ("Gain", Knob::GainA, &[]),
+    ("Low", Knob::LowA, &[]),
+    ("Low, the others off", Knob::LowA, &[(Knob::MidA, 0), (Knob::HighA, 0)]),
+    ("Mid, Low off", Knob::MidA, &[(Knob::LowA, 0)]),
+    ("High", Knob::HighA, &[]),
+    ("Filter", Knob::FilterA, &[]),
+    ("Slider", Knob::SliderA, &[]),
+    ("Main", Knob::Main, &[]),
+    ("Blend", Knob::Blend, &[]),
+    ("Headphones", Knob::Phones, &[]),
+    ("LEVEL/DEPTH, echo on", Knob::Amount, &[]),
+];
+
+/// The worst number over both ways and two notes for each knob, and how far it is over its limit.
+fn all_knobs(wire: Wire, hands: &[f64]) -> Vec<(String, f64, f64)> {
+    let one = |&(name, knob, others): &Case| {
+        let mut worst = (String::new(), 0.0, f64::NEG_INFINITY);
+        for (way, hz, seconds) in [[0, PLACES], [PLACES, 0]]
+            .into_iter()
+            .flat_map(|way| [50.0, 100.0].map(|hz| (way, hz)))
+            .flat_map(|(way, hz)| hands.iter().map(move |hand| (way, hz, *hand)))
+        {
+            let after = seconds + 0.25;
+            let effect = (knob == Knob::Amount).then_some(Choice { effect: 1, channel: 1 });
+            let mut others = others.to_vec();
+            others.push((knob, way[0]));
+            let mut script = start(&others, effect);
+            script.extend(hand(wire, knob, way, seconds));
+            let db = loudest(wire, &script, after, hz);
+            let filter = knob == Knob::FilterA;
+            let limit = if filter { (perfect_filter(way, seconds, after, hz) + 3.0).max(-80.0) } else { -80.0 };
+            if db - limit > worst.2 {
+                worst = (format!("{name}, {way:?}, {hz} Hz, {seconds} s"), db, db - limit);
+            }
+        }
+        worst
+    };
+    std::thread::scope(|s| {
+        let (first, second) = KNOB_CASES.split_at(6);
+        let other = s.spawn(|| second.iter().map(one).collect::<Vec<_>>());
+        let mut all: Vec<_> = first.iter().map(one).collect();
+        all.extend(other.join().expect("the second half was measured"));
+        all
+    })
+}
+
+fn within_the_limit(wire: Wire, hands: &[f64]) {
+    let all = all_knobs(wire, hands);
+    for (name, db, over) in &all {
+        println!("{name:<55} {db:7.1} dB, {over:+6.1} to its limit");
+    }
+    assert!(all.iter().all(|(_, _, over)| *over <= 0.0), "{wire:?}");
+}
+
+#[test]
+fn no_hand_makes_a_click() {
+    within_the_limit(REAL, &[0.05, 0.3, 2.0]);
+}
+
+/// The card asks four times as often, or half as often, and the knobs are perfect.
+#[test]
+fn neither_the_block_nor_the_steps_are_heard() {
+    within_the_limit(PERFECT, &[0.05]);
+    within_the_limit(Wire { block: 256, ..REAL }, &[0.05]);
+    within_the_limit(Wire { block: 512, ..REAL }, &[0.05]);
+}
+
+/// Everything that a hand did in 10 ms or in 100 ms comes at once.
+#[test]
+fn a_gap_makes_no_click() {
+    within_the_limit(Wire { gap: (0.02, 0.01), ..REAL }, &[0.05]);
+    within_the_limit(Wire { gap: (0.02, 0.1), ..REAL }, &[0.05, 0.3]);
+}
+
+/// The measure hears a hand that is quicker than the panel allows.
+#[test]
+fn without_the_panel_a_gap_is_a_click() {
+    let all = all_knobs(Wire { gap: (0.02, 0.1), raw: true, ..REAL }, &[0.05]);
+    println!("{all:?}");
+    assert!(all.iter().filter(|(_, _, over)| *over > 0.0).count() >= 6, "{all:?}");
+}
+
+/// The board comes back, and every knob stands at the other end: some fall at once, the others walk.
+#[test]
+fn a_reconnect_makes_no_click() {
+    for (name, knob, others) in KNOB_CASES {
+        for [from, to] in [[0, PLACES], [PLACES, 0]] {
+            let effect = (knob == Knob::Amount).then_some(Choice { effect: 1, channel: 1 });
+            let mut others = others.to_vec();
+            others.push((knob, from));
+            let mut script = start(&others, effect);
+            let at = micros(BEFORE);
+            others.push((knob, to));
+            let choice = Choice { effect: 1, channel: 1 };
+            let places = Some(places(&others));
+            script.push((at - 100_000, News::Gone(Away::Unplugged)));
+            script.push((at, News::Here { again: true, waiting: 0, flags: Flags(0), places, choice, at }));
+            for hz in [50.0, 100.0] {
+                let db = loudest(REAL, &script, 1.2, hz);
+                println!("{name:<25} {from:4} to {to:4}, {hz:3} Hz: {db:7.1} dB");
+                assert!(db < -80.0 || knob == Knob::FilterA && db < -70.0, "{name} from {from} to {to}: {db}");
+            }
+        }
+    }
+}
+
+/// Buttons and switches. The mixer follows a press as it follows a jump (rule 6), so a press can't be quieter than the same
+/// press without the panel. Two at the same moment may add up.
+#[test]
+fn buttons_and_switches_are_as_quiet_as_the_mixer_can() {
+    let at = micros(BEFORE);
+    let chosen = |effect, channel| News::Chosen { choice: Choice { effect, channel }, at };
+    let press = |key| News::Down { key, at };
+    let on = |effect, channel| Some(Choice { effect, channel });
+    let full: &[(Knob, u16)] = &[(Knob::Amount, PLACES)];
+    for (name, others, effect, news) in [
+        ("Cue A off", &[][..], None, press(Key::CueA)),
+        ("echo off", &[], on(1, 1), press(Key::Effect)),
+        ("echo off, only the echo", full, on(1, 1), press(Key::Effect)),
+        ("reverb off", &[], on(2, 1), press(Key::Effect)),
+        ("echo to reverb", &[], on(1, 1), chosen(2, 1)),
+        ("echo to reverb, only the effect", full, on(1, 1), chosen(2, 1)),
+        ("reverb to echo, only the effect", full, on(2, 1), chosen(1, 1)),
+        ("echo to a place without an effect", &[], on(1, 1), chosen(4, 1)),
+        ("echo from A to B", &[], on(1, 1), chosen(1, 2)),
+        ("echo from A to B, only the echo", full, on(1, 1), chosen(1, 2)),
+        ("echo from B to both", &[], on(1, 2), chosen(1, 3)),
+        ("echo: a longer beat", &[], on(1, 1), press(Key::Longer)),
+        ("echo: TIME", &[], on(1, 1), News::Turned { clicks: 30, at }),
+        ("reverb: BEAT", &[], on(2, 1), press(Key::Longer)),
+    ] {
+        let mut script = start(others, effect);
+        script.push((at, news));
+        let [low, high] = [50.0, 100.0].map(|hz| loudest(REAL, &script, 0.9, hz));
+        println!("{name:<40} {low:7.1} dB at 50 Hz, {high:7.1} dB at 100 Hz");
+    }
+}

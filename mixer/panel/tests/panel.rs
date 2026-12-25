@@ -284,6 +284,27 @@ fn a_walk_stops_when_the_board_goes_again() {
     }
 }
 
+/// The converter was silent for a moment, and the board names only the knobs that moved meanwhile.
+#[test]
+fn a_walk_goes_on_when_the_converter_answers_again() {
+    let mut desk = Desk::started();
+    desk.news(News::Gone(Away::Unplugged));
+    let mut places = [0; KNOBS];
+    places[Knob::SliderA.number() as usize] = 4095;
+    desk.here(places);
+    desk.wait(300);
+    desk.news(News::Fault(Fault::NoKnobs));
+    desk.wait(500);
+    while desk.panel.says().is_some() {}
+    desk.moved(Knob::GainB, 9);
+    let says = desk.panel.says().unwrap().to_string();
+    assert_eq!(says, "The knobs and sliders answer again: slider A goes to where its knob stands");
+    desk.wait(100);
+    assert!((desk.at(Control::Slider(A)) - 0.4).abs() < 1e-6);
+    desk.wait(610);
+    assert_eq!(desk.at(Control::Slider(A)), 1.0);
+}
+
 /// What a hand did just before the cable came out isn't lost.
 #[test]
 fn the_last_move_before_the_board_goes_still_arrives() {
