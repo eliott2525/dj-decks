@@ -116,6 +116,8 @@ pub struct Desk {
     list: Presses,
     listed: Option<Listed>,
     lists: u64,
+    /// The listen that the library looks up.
+    asked: Weak<()>,
     /// The newest wish to listen. An older one that is ready later is forgotten.
     listens: Arc<AtomicU64>,
     stage: Arc<Stage>,
@@ -272,6 +274,7 @@ impl Desk {
             list: Presses { remote: list, sent: 0, start: 0 },
             listed: None,
             lists: 0,
+            asked: Weak::new(),
             listens: Arc::default(),
             stage: Stage::new(rig),
             shared,
@@ -636,6 +639,17 @@ impl Desk {
         })
     }
 
+    /// The owner wants to listen to a song of the list, and the library looks it up. What they heard before ends here.
+    pub fn asked(&mut self, listen: Weak<()>) {
+        self.hush();
+        self.asked = listen;
+    }
+
+    /// Whether this listen still counts. Another one, and all that ends a listen, takes its place.
+    pub fn waits(&self, listen: &Arc<()>) -> bool {
+        self.asked.ptr_eq(&Arc::downgrade(listen))
+    }
+
     /// The newest wish to listen, for whoever opens the file.
     pub fn listens(&self) -> Arc<AtomicU64> {
         self.listens.clone()
@@ -692,6 +706,7 @@ impl Desk {
     /// Ends the listening, also one whose file still opens.
     fn hush(&mut self) {
         self.listens.fetch_add(1, Ordering::AcqRel);
+        self.asked = Weak::new();
         self.shared.set_song(false);
         if self.listed.take().is_some() {
             let now = self.outputs.now();

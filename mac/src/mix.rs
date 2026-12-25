@@ -44,6 +44,8 @@ enum Ask {
     Page(Request, Nanos),
     /// A load is on its way to the library. It ends with its answer.
     Coming(usize, Weak<()>),
+    /// The same for a listen in the headphones.
+    Asked(Weak<()>),
     /// The library has found the song for a load, or for a listen in the headphones.
     Song(Request, Result<(audio::Source, Song), String>),
     /// Its file is open.
@@ -136,15 +138,17 @@ impl Mix {
         self.send(Ask::Page(request, when));
     }
 
-    /// A load goes to the library first. The deck hears of it at once, so that Play after it never starts the song before.
+    /// A load and a listen go to the library first. The desk hears of them at once, so that Play after a load never starts
+    /// the song before, and nothing brings back a listen that has ended meanwhile.
     pub fn coming(&self, mut request: Request) -> Request {
-        if request.op == "mixLoad"
-            && let Ok(at) = deck(&request)
-        {
-            let load = Arc::new(());
-            self.send(Ask::Coming(at, Arc::downgrade(&load)));
-            request.coming = Some(load);
-        }
+        let wish = Arc::new(());
+        let ask = match (request.op.as_str(), deck(&request)) {
+            ("mixHear", _) => Ask::Asked(Arc::downgrade(&wish)),
+            (_, Ok(at)) => Ask::Coming(at, Arc::downgrade(&wish)),
+            _ => return request,
+        };
+        self.send(ask);
+        request.coming = Some(wish);
         request
     }
 
@@ -235,7 +239,11 @@ fn answer(desk: &mut Desk, ask: Ask, asks: &mpsc::Sender<Ask>, waiting: &AtomicI
             request.reply(result);
         }
         Ask::Coming(at, load) => desk.coming(at, load),
+        Ask::Asked(listen) => desk.asked(listen),
         Ask::Song(request, found) if request.op == "mixHear" => {
+            if request.coming.as_ref().is_some_and(|listen| !desk.waits(listen)) {
+                return request.reply(Ok(Value::Bool(false)));
+            }
             let ready = desk.listen().and_then(|wish| {
                 let (source, song) = found?;
                 Ok((wish, source, place(&request, &song)?, song))

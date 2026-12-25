@@ -209,8 +209,8 @@ fn h7_listening_never_clicks_and_never_asks_for_memory() {
         let mut dice = Dice(700 + seed);
         let mut t = mixing(sine(50.0));
         t.turn("cue", 0, 1.0);
-        t.run(0.1);
-        let (mut last, mut log) = ([0.0f32; 4], String::new());
+        let heard = t.run(0.1);
+        let (mut last, mut log) = ([0, 1, 2, 3].map(|n: usize| *heard[n].last().unwrap()), String::new());
         for step in 0..1500 {
             let what = dice.next(60);
             match what {
@@ -243,14 +243,20 @@ fn h7_listening_never_clicks_and_never_asks_for_memory() {
 /// other one it is silent. Whatever happens, everything but outputs 3 and 4 of a card with four or more is the same.
 #[test]
 fn h8_random_hands_never_bring_it_into_the_room() {
-    std::thread::scope(|scope| {
-        for part in 0..4 {
-            scope.spawn(move || (part * seeds(24) / 4..(part + 1) * seeds(24) / 4).for_each(script));
-        }
+    let all = seeds(24);
+    let heard: Vec<usize> = std::thread::scope(|scope| {
+        let work = (0..4)
+            .map(|part| scope.spawn(move || (part * all / 4..(part + 1) * all / 4).map(script).collect::<Vec<_>>()));
+        work.collect::<Vec<_>>().into_iter().flat_map(|one| one.join().unwrap()).collect()
     });
+    // A test of nothing would pass too.
+    let with = heard.iter().filter(|n| **n > 0).count();
+    println!("{with} of {all} evenings had a song in the headphones, {} numbers of it", heard.iter().sum::<usize>());
+    assert!(with * 2 > heard.len(), "{heard:?}");
 }
 
-fn script(seed: u64) {
+/// Gives how many numbers of the song were in the headphones.
+fn script(seed: u64) -> usize {
     let mut heard = 0;
     let rows = [
         ("one", 1, 48_000),
@@ -333,8 +339,7 @@ fn script(seed: u64) {
             t.desk.tick();
         }
     }
-    // A test of nothing would pass too.
-    assert!(heard > 0 || seed > 0, "nobody listened");
+    heard
 }
 
 /// Through the messages and the real thread: each one gets an answer, about its own song, and a load doesn't wait.
@@ -398,5 +403,50 @@ fn h9_every_message_gets_its_answer() {
     }
     mix.page(request(14, "mixState", json!({})));
     assert_eq!(answer(14)["result"]["hear"], Value::Null, "none of these is heard");
+
+    // The library is slow, and the hand goes on meanwhile. What ended a listen before it opened has ended it.
+    let mut number = 20;
+    let mut next = |op: &str, args: Value| {
+        number += 1;
+        (number, request(number, op, args))
+    };
+    type End = Option<(&'static str, Value)>;
+    let ends: [End; 5] = [
+        Some(("mixHush", json!({}))),
+        Some(("mixListen", json!({"to": "room"}))),
+        Some(("mixRest", json!({}))),
+        Some(("mixOutput", json!({"id": "speakers"}))),
+        None,
+    ];
+    for end in ends {
+        let (_, open) = next("mixOpen", json!({}));
+        mix.page(open);
+        let (_, card) = next("mixOutput", json!({"id": "interface"}));
+        mix.page(card);
+        let (_, own) = next("mixListen", json!({"to": "separate"}));
+        mix.page(own);
+        let (listen, wish) = next("mixHear", json!({"id": "x"}));
+        let wish = mix.coming(wish);
+        let what = end.clone().map_or("the page is gone", |(op, _)| op);
+        match end {
+            Some((op, args)) => mix.page(next(op, args).1),
+            None => mix.interrupt(),
+        }
+        mix.song(wish, found(&path, "x"));
+        assert_eq!(answer(listen)["result"], false, "{what}: {}", answer(listen));
+        let (state, asked) = next("mixState", json!({}));
+        mix.page(asked);
+        assert_eq!(answer(state)["result"]["hear"], Value::Null, "{what}");
+    }
+    // Two after each other: the library still looks for both.
+    let (_, own) = next("mixListen", json!({"to": "separate"}));
+    mix.page(own);
+    let [(first, one), (second, two)] = ["x", "y"].map(|id| {
+        let (number, wish) = next("mixHear", json!({"id": id}));
+        (number, mix.coming(wish))
+    });
+    mix.song(one, found(&path, "x"));
+    mix.song(two, found(&path, "y"));
+    assert_eq!([first, second].map(|n| answer(n)["result"].clone()), [json!(false), json!(true)]);
     fs::remove_file(path).unwrap();
 }
