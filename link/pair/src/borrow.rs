@@ -274,7 +274,8 @@ impl Shared {
         let mut told = false;
         if old.as_ref().is_none_or(|old| old.here != *here) {
             let same = old.as_ref().is_some_and(|old| old.here.which == here.which);
-            if !same {
+            // The screen forgets the songs when it hears another name. So that comes before them.
+            if !same || shown.name.as_ref().is_some_and(|other| *other != name) {
                 self.news(News::Source(Source::Reading { name: name.clone(), kind, songs: 0 }));
                 *shown = Said { name: Some(name.clone()), ..Said::default() };
             }
@@ -295,10 +296,6 @@ impl Shared {
             told = true;
         }
         if !shown.ready {
-            if shown.name.as_ref().is_some_and(|other| *other != name) {
-                // The screen would take the songs for those of the other one.
-                self.news(News::Source(Source::Reading { name: name.clone(), kind, songs: 0 }));
-            }
             // The screen forgets the songs of a source that went. They come before the word that it is there again.
             let list = lock(&self.state).list.clone().filter(|_| !told);
             if let Some(list) = list {
