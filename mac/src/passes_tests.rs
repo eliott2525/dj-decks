@@ -700,7 +700,7 @@ fn new_music_is_never_forgotten() {
     for number in 20..30 {
         put(&more, number);
     }
-    let places = crate::library::chosen(&room.f.dir, std::slice::from_ref(&more), &Value::Null).unwrap();
+    let places = crate::library::music::chosen(&room.f.dir, std::slice::from_ref(&more), &Value::Null).unwrap();
     let turn = room.passes.export().unwrap();
     room.begin("more", Look::These { places, all: false });
     room.passes.cancel_all();

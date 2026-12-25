@@ -305,7 +305,7 @@ impl App {
     /// Reads and writes on disks that can be slow, so the window doesn't wait for it.
     fn add(&self, request: Request, places: Vec<PathBuf>) {
         let (dir, passes) = (self.dir.clone(), self.passes.clone());
-        thread::spawn(move || match library::chosen(&dir, &places, &request.args["find"]) {
+        thread::spawn(move || match library::music::chosen(&dir, &places, &request.args["find"]) {
             Ok(places) => {
                 passes.begin(Look::These { places, all: false }, Box::new(|result| request.reply(result)));
             }
@@ -324,7 +324,7 @@ impl App {
             turn.ready();
             let place = request.args["place"].as_str().map(PathBuf::from);
             let answer = place.ok_or("Choose a folder of the library.".into());
-            let answer = answer.and_then(|place| library::leave(&dir, &place));
+            let answer = answer.and_then(|place| library::music::leave(&dir, &place));
             drop(turn);
             request.reply(answer);
         });

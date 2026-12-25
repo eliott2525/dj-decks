@@ -99,7 +99,7 @@ pub fn chosen(dir: &Path, places: &[PathBuf], find: &Value) -> Result<Vec<PathBu
 }
 
 /// All folders of the library, also those that wait for their first look.
-pub(super) fn folders(dir: &Path, home: &Home) -> Result<Vec<PathBuf>, String> {
+pub fn folders(dir: &Path, home: &Home) -> Result<Vec<PathBuf>, String> {
     let mut folders = home.folders().map_err(message)?;
     for place in pending(dir)? {
         if !folders.contains(&place) && !place.is_file() {
