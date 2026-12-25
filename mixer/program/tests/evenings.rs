@@ -401,7 +401,7 @@ fn the_mixer_opens_only_when_every_control_is_at_its_knob() {
             world.board.turn(Knob::SliderA, 4_095);
             world.run(300);
             world.plug();
-            world.run(500);
+            world.run(500 + seed % 11);
             assert!((0.01..0.9).contains(&world.at(SLIDER)), "it is on its way: {}", world.at(SLIDER));
             // After more than 0.6 s, the place isn't in the old messages that Linux has kept.
             world.freeze(frozen / 2);
