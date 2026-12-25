@@ -145,7 +145,9 @@ impl Link {
                 if now < since + NO_BOARD {
                     return;
                 }
-                now
+                // Only this question has its answer. When the mixer stood still once more, the card has a new one, and perhaps
+                // it hasn't asked it yet. With `now` in here, that would be answered too, and nobody would wait for the board.
+                asked + 1
             }
         };
         // The card is closed until it has the answer. So every control goes to its knob at once, and all of them before the

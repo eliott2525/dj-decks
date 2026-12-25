@@ -126,7 +126,8 @@ impl World {
     fn playing(seed: u64) -> World {
         let mut world = World::new(seed);
         world.plug();
-        world.run(1500);
+        // The board speaks every 10 ms. What a test does comes at another moment of these for each seed.
+        world.run(1500 + seed % 11);
         assert!(world.peak > 0.1, "the tone is heard: {}", world.peak);
         world
     }
@@ -446,6 +447,27 @@ fn a_program_that_was_frozen_without_a_board_waits_a_second_for_it() {
     }
 }
 
+/// It waits for a board, and is frozen again. The time in which it was frozen is no waiting.
+#[test]
+fn a_program_that_is_frozen_while_it_waits_begins_to_wait_again() {
+    for seed in 0..50 {
+        let mut world = World::playing(seed);
+        world.pull();
+        world.freeze(500);
+        world.is_silent(500, "it waits for a board");
+        world.board.turn(Knob::SliderA, 0);
+        world.plug();
+        world.freeze(3000);
+        // A hand is on another knob, so the board has news all the time.
+        for i in 0..400 {
+            world.board.turn(Knob::Phones, 2_000 + i);
+            world.go();
+        }
+        world.is_silent(1500, "the slider was closed while the program was frozen");
+        assert_eq!(world.opened_with, Some(0.0), "seed {seed}");
+    }
+}
+
 /// The cable goes in just before the program would go on without a board. That board gets the time to say something.
 #[test]
 fn a_board_that_comes_in_the_last_moment_is_heard_first() {
@@ -706,7 +728,12 @@ struct Seen {
 /// Many evenings in which everything happens at any moment.
 #[test]
 fn random_evenings() {
-    let evenings: u64 = std::env::var("KNOBS_EVENINGS").ok().and_then(|n| n.parse().ok()).unwrap_or(150);
+    let number = |name| std::env::var(name).ok().and_then(|n| n.parse::<u64>().ok());
+    if let Some(one) = number("KNOBS_EVENING") {
+        evening(one);
+        return;
+    }
+    let evenings = number("KNOBS_EVENINGS").unwrap_or(150);
     let threads = std::thread::available_parallelism().map_or(1, |n| n.get() as u64);
     let mut all = Seen::default();
     std::thread::scope(|scope| {
