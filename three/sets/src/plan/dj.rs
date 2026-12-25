@@ -208,8 +208,7 @@ impl Dj {
 
     /// Whether the program runs and gets the buttons.
     fn listens(&self, on: Channel) -> bool {
-        self.world.deck(on).is_some()
-            && !self.world.is_broken(self.world.now, |w| w == What::Freeze(Who::Player(on)))
+        self.world.deck(on).is_some() && !self.world.is_broken(self.world.now, |w| w == What::Freeze(Who::Player(on)))
     }
 
     fn act(&mut self, at: f64, act: Act) {

@@ -1,0 +1,434 @@
+//! Compares what the players have sent with what the calculated decks play, bit by bit.
+//!
+//! A real player isn't started at the same billionth of a second each time, but what it plays depends on only two things that
+//! the script doesn't say, and both can be seen in what it sent:
+//!
+//! - **How late its thread woke up for the first block.** The player adds that to the time that each press needs, so every
+//!   press of its life counts the same few frames earlier. The first sound shows how many.
+//! - **Which blocks it left out**, because it was frozen or got no processor. The sound goes on where it was, and everything
+//!   later is late by whole blocks. The moments at which the pieces came show it: from then on, all of them come later.
+//!
+//! With these two, the calculated deck has to make every number that the player has sent, on a computer that has time for it.
+//! Otherwise a third thing can happen: a press is brought to the deck after the moment at which it should have counted, or
+//! right after blocks were left out, when the player doesn't trust its clock yet. Then this one press counts some frames later
+//! or earlier. When something is different, this is tried: without the press, both sounds say when it counted. If the deck
+//! makes every number again with the press moved to there, that is what happened, and it is told. Otherwise the difference
+//! stays one.
+
+use crate::deck::{Deck, Shelf, Sound, moment};
+use crate::plan::{Life, Plan, Song, Step};
+use crate::{PIECE, RATE};
+use mixer_core::{Channel, Frame, SILENCE};
+use mixer_live::Nanos;
+use std::collections::VecDeque;
+use std::sync::Arc;
+use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
+use std::thread::JoinHandle;
+
+/// In this time after a piece, some piece comes without a delay, even when the computer is busy or the mixer was frozen.
+const WAIT: f64 = 3.0;
+/// So many frames pass between a press and its first sound: the block that is made then, and 1 ms.
+const DELAY: u64 = PIECE as u64 + RATE as u64 / 1000;
+/// A press that counted at another moment is looked for in this many frames around the first difference.
+const NEAR: u64 = RATE as u64 / 20;
+/// To believe that a press was moved, so many pieces around it have to be the same.
+const BEFORE: u64 = 8;
+const AFTER: usize = 40;
+/// After so many moved presses in one life the computer is too slow to compare anything.
+const MOST: usize = 40;
+/// The first sound of the calculated deck is looked for this many frames after the one of the player.
+const LATEST: u64 = RATE as u64 / 10;
+
+/// What came of one life.
+#[derive(Debug, Clone)]
+pub struct Sent {
+    pub channel: Channel,
+    /// Counted from 1.
+    pub life: usize,
+    /// Frames that were compared, and that were the same in every bit.
+    pub frames: u64,
+    pub same: u64,
+    /// Every press counts so many frames earlier than on a computer that never wakes up late.
+    pub earlier: u64,
+    /// Blocks that the player left out: the frame before which they are missing, and how many frames.
+    pub holes: Vec<(u64, u64)>,
+    /// Presses that counted at another moment: which one, and how many frames later. Below 0 it was earlier.
+    pub moved: Vec<(Step, i64)>,
+    pub first: Option<Other>,
+    /// The beginning didn't reach the mixer, so nobody can say what the calculated deck has to do.
+    pub unknown: bool,
+}
+
+/// The first number that the calculated deck doesn't make.
+#[derive(Debug, Clone, Copy)]
+pub struct Other {
+    /// Counted since the player started.
+    pub frame: u64,
+    /// When it came, in seconds of the set.
+    pub at: f64,
+    pub sent: Frame,
+    pub calculated: Frame,
+    /// The last thing that a hand did before.
+    pub after: Option<Step>,
+}
+
+impl Sent {
+    pub fn is_right(&self) -> bool {
+        self.first.is_none()
+    }
+}
+
+/// All moments are seconds of the set.
+enum Tells {
+    Starts { life: usize, at: f64 },
+    Stick { out: bool, at: f64 },
+    Piece { connection: u64, piece: Piece },
+}
+
+struct Piece {
+    number: u64,
+    at: f64,
+    sound: Box<[Frame]>,
+}
+
+/// Both players. Each one is compared on a thread of its own.
+pub struct Players {
+    to: [SyncSender<Tells>; 2],
+    threads: Vec<JoinHandle<Vec<Sent>>>,
+}
+
+impl Players {
+    pub fn new(plan: &Plan) -> Players {
+        let mut threads = Vec::new();
+        let to = Channel::ALL.map(|channel| {
+            let (to, from) = sync_channel(1024);
+            let lives = plan.lives[usize::from(channel == Channel::B)].clone();
+            let songs = plan.songs.clone();
+            threads.push(std::thread::spawn(move || compare(channel, &lives, &songs, &from)));
+            to
+        });
+        Players { to, threads }
+    }
+
+    fn tell(&self, channel: Channel, tells: Tells) {
+        // The thread only ends early when it panics, and `finish` says that.
+        let _ = self.to[usize::from(channel == Channel::B)].send(tells);
+    }
+
+    /// A program of this player was started. `life` counts from 1.
+    pub fn starts(&self, channel: Channel, life: usize, at: f64) {
+        self.tell(channel, Tells::Starts { life, at });
+    }
+
+    pub fn stick(&self, channel: Channel, out: bool, at: f64) {
+        self.tell(channel, Tells::Stick { out, at });
+    }
+
+    pub fn piece(&self, channel: Channel, connection: u64, number: u64, sound: &[Frame], at: f64) {
+        self.tell(channel, Tells::Piece { connection, piece: Piece { number, at, sound: sound.into() } });
+    }
+
+    pub fn finish(self) -> Result<Vec<Sent>, String> {
+        drop(self.to);
+        let mut all = Vec::new();
+        for thread in self.threads {
+            all.extend(thread.join().map_err(|_| "the comparison with the calculated decks has crashed")?);
+        }
+        Ok(all)
+    }
+}
+
+/// So late a piece came after its last frame was over in the time of the deck.
+fn lag(piece: &Piece) -> f64 {
+    piece.at - (piece.number + piece.sound.len() as u64) as f64 / f64::from(RATE)
+}
+
+/// One life while it is compared.
+struct Comparing {
+    /// With the presses at the moments at which they counted.
+    life: Life,
+    shelf: Arc<Shelf>,
+    deck: Option<Deck>,
+    /// The number of its next piece.
+    next: u64,
+    /// Nobody was too late for the first piece, so this is the moment at which the deck began to run.
+    least: f64,
+    sent: Sent,
+}
+
+fn compare(channel: Channel, lives: &[Life], songs: &[Song], from: &Receiver<Tells>) -> Vec<Sent> {
+    let mut starts: Vec<(usize, f64)> = Vec::new();
+    let mut sticks: Vec<(bool, f64)> = Vec::new();
+    let mut waiting: VecDeque<Piece> = VecDeque::new();
+    let mut now: Option<Comparing> = None;
+    let (mut connection_now, mut expected) = (None, 0);
+    let mut done = Vec::new();
+    for tells in from {
+        let (connection, piece) = match tells {
+            Tells::Starts { life, at } => {
+                starts.push((life, at));
+                continue;
+            }
+            Tells::Stick { out, at } => {
+                sticks.push((out, at));
+                continue;
+            }
+            Tells::Piece { connection, piece } => (connection, piece),
+        };
+        if connection_now != Some(connection) || piece.number < expected {
+            // The newest life that can have made this piece by now. What an older one had sent may be read late.
+            let made = piece.number as f64 / f64::from(RATE);
+            let life = starts.iter().rev().find(|(_, at)| at + made <= piece.at).map(|(life, _)| *life);
+            if life != now.as_ref().map(|now| now.sent.life) || piece.number < expected {
+                if let Some(mut old) = now.take() {
+                    old.go_on(&mut waiting, &sticks, true);
+                    done.push(old.sent);
+                }
+                now = life.and_then(|life| Some((life, lives.get(life.checked_sub(1)?)?))).map(|(number, life)| {
+                    let sent = Sent {
+                        channel,
+                        life: number,
+                        frames: 0,
+                        same: 0,
+                        earlier: 0,
+                        holes: Vec::new(),
+                        moved: Vec::new(),
+                        first: None,
+                        unknown: piece.number > 0,
+                    };
+                    let shelf = Shelf::new(songs);
+                    Comparing { life: life.clone(), shelf, deck: None, next: 0, least: f64::INFINITY, sent }
+                });
+            }
+        }
+        connection_now = Some(connection);
+        expected = piece.number + piece.sound.len() as u64;
+        waiting.push_back(piece);
+        if let Some(now) = &mut now {
+            now.go_on(&mut waiting, &sticks, false);
+        } else {
+            waiting.clear();
+        }
+    }
+    if let Some(mut last) = now {
+        last.go_on(&mut waiting, &sticks, true);
+        done.push(last.sent);
+    }
+    done
+}
+
+impl Comparing {
+    /// Compares the pieces for which it is known what came after them.
+    fn go_on(&mut self, waiting: &mut VecDeque<Piece>, sticks: &[(bool, f64)], all: bool) {
+        while let (Some(first), Some(last)) = (waiting.front(), waiting.back())
+            && (all || last.at >= first.at + WAIT)
+        {
+            let least = waiting.iter().map(lag).fold(f64::INFINITY, f64::min);
+            if let Some(piece) = waiting.pop_front() {
+                self.piece(&piece, least, waiting, sticks);
+            }
+        }
+    }
+
+    /// Frames of time that the player had left out before this frame.
+    fn gone(&self, number: u64) -> u64 {
+        self.sent.holes.iter().take_while(|(at, _)| *at <= number).map(|(_, count)| count).sum()
+    }
+
+    /// The calculated deck makes its piece with this number.
+    fn step(&self, deck: &mut Deck, number: u64, sticks: &[(bool, f64)], out: &mut [Frame]) {
+        let time = moment(number + self.gone(number));
+        let at = self.least + time as f64 / 1e9;
+        deck.stick_is_out(sticks.iter().rev().find(|(_, since)| *since <= at).is_some_and(|(out, _)| *out));
+        deck.piece(time + moment(self.sent.earlier), out);
+    }
+
+    /// One piece. `least` is how late this one or one of the next came, at least.
+    fn piece(&mut self, piece: &Piece, least: f64, next: &VecDeque<Piece>, sticks: &[(bool, f64)]) {
+        if self.sent.unknown || self.sent.first.is_some() {
+            return;
+        }
+        // Blocks are left out as a whole. What is less than that is a thread that woke up late.
+        let block = PIECE as f64 / f64::from(RATE);
+        let missing = |now: &Self| (least - now.least) / block - (now.gone(piece.number) / PIECE as u64) as f64;
+        if self.least.is_infinite() {
+            self.least = least;
+        }
+        while missing(self) < -0.5 && !self.sent.holes.is_empty() {
+            // Many pieces came late one after the other, and that looked like a hole.
+            self.fewer(self.sent.holes.len() - 1);
+            self.again(piece.number, sticks);
+        }
+        let more = missing(self);
+        if more < 0.0 {
+            self.least += more * block;
+        }
+        if more.round() >= 1.0 {
+            self.sent.holes.push((piece.number, more.round() as u64 * PIECE as u64));
+        }
+        let deck = match self.deck.take() {
+            Some(deck) => Some(deck),
+            None => match piece.sound.iter().position(|frame| *frame != SILENCE) {
+                // Nothing was heard so far.
+                None => {
+                    self.sent.frames += piece.sound.len() as u64;
+                    self.sent.same += piece.sound.len() as u64;
+                    return;
+                }
+                Some(at) => self.begin(piece, at, sticks),
+            },
+        };
+        let Some(mut deck) = deck else { return };
+        let mut ours = [SILENCE; PIECE];
+        // What didn't reach the mixer was played too.
+        while self.next <= piece.number {
+            self.step(&mut deck, self.next, sticks, &mut ours);
+            self.next += PIECE as u64;
+        }
+        self.deck = Some(deck);
+        self.sent.frames += piece.sound.len() as u64;
+        let bits = |frame: &Frame| frame.map(f32::to_bits);
+        match ours.iter().zip(&piece.sound).position(|(ours, theirs)| bits(ours) != bits(theirs)) {
+            None => self.sent.same += piece.sound.len() as u64,
+            Some(at) => match self.find_moved(piece, at, next, sticks) {
+                Some(deck) => {
+                    self.deck = Some(deck);
+                    self.sent.same += piece.sound.len() as u64;
+                }
+                None => self.differs(piece, at, ours[at]),
+            },
+        }
+    }
+
+    /// One block less in this hole.
+    fn fewer(&mut self, hole: usize) {
+        self.sent.holes[hole].1 -= PIECE as u64;
+        self.sent.holes.retain(|(_, count)| *count > 0);
+    }
+
+    /// The deck as it is before this piece, now that something else is known about what it did before.
+    fn again(&mut self, number: u64, sticks: &[(bool, f64)]) {
+        if self.deck.is_some() {
+            self.deck = Some(self.play(&self.life, number, number, sticks).1);
+            self.next = number;
+        }
+    }
+
+    /// Plays this life from its beginning, and gives the sound from one piece to before another, and the deck after it.
+    fn play(&self, life: &Life, from: u64, to: u64, sticks: &[(bool, f64)]) -> (Vec<Frame>, Deck) {
+        let mut deck = Deck::new(life, self.shelf.clone());
+        let mut sound = Vec::new();
+        let mut piece = [SILENCE; PIECE];
+        for number in (0..to).step_by(PIECE) {
+            self.step(&mut deck, number, sticks, &mut piece);
+            if number >= from {
+                sound.extend_from_slice(&piece);
+            }
+        }
+        (sound, deck)
+    }
+
+    /// Something is different at a frame of this piece. Looks for a hole that is in the wrong place, or for a press that
+    /// counted at another moment. Gives a deck that has just made this piece.
+    fn find_moved(&mut self, piece: &Piece, at: usize, next: &VecDeque<Piece>, sticks: &[(bool, f64)]) -> Option<Deck> {
+        if self.sent.moved.len() >= MOST {
+            return None;
+        }
+        let frame = piece.number + at as u64;
+        // What came, as far as nothing is missing in it. What was before this piece was the same as in the calculated deck.
+        let mut came = piece.sound.to_vec();
+        for piece in next.iter().take(AFTER).scan(piece.number, |last, piece| {
+            *last += PIECE as u64;
+            (*last == piece.number).then_some(piece)
+        }) {
+            came.extend_from_slice(&piece.sound);
+        }
+        let (from, to) = (piece.number.saturating_sub(BEFORE * PIECE as u64), piece.number + came.len() as u64);
+        let counts = |step: &Step| {
+            let since = (step.at - self.life.at) * f64::from(RATE);
+            (since as u64 + DELAY).saturating_sub(self.gone(frame) + self.sent.earlier)
+        };
+        let mut near: Vec<usize> = (0..self.life.steps.len()).collect();
+        near.sort_by_key(|i| counts(&self.life.steps[*i]).abs_diff(frame));
+        near.retain(|i| counts(&self.life.steps[*i]).abs_diff(frame) < NEAR);
+        if near.is_empty() {
+            return None;
+        }
+        let (with, _) = self.play(&self.life, from, to, sticks);
+        let before = &with[..(piece.number - from) as usize];
+        let came = [before, &came].concat();
+        let differ = |a: &[Frame], b: &[Frame]| {
+            a.iter().zip(b).position(|(a, b)| a.map(f32::to_bits) != b.map(f32::to_bits)).map(|at| at as i64)
+        };
+        // The computer was so slow that a hole looked like one that came some blocks before it, and this press was between them.
+        for hole in (0..self.sent.holes.len()).rev().take(4) {
+            let holes = self.sent.holes.clone();
+            self.fewer(hole);
+            let (sound, _) = self.play(&self.life, from, to, sticks);
+            if differ(&sound, &came).is_none() {
+                return Some(self.play(&self.life, to, piece.number + PIECE as u64, sticks).1);
+            }
+            self.sent.holes = holes;
+        }
+        for i in near.into_iter().take(3) {
+            let mut life = self.life.clone();
+            let step = life.steps.remove(i);
+            let (without, _) = self.play(&life, from, to, sticks);
+            let (Some(planned), Some(really)) = (differ(&with, &without), differ(&came, &without)) else { continue };
+            for more in [0, 1, -1, 2, -2] {
+                let later = really - planned + more;
+                let mut life = self.life.clone();
+                life.steps[i].at += later as f64 / f64::from(RATE);
+                if differ(&self.play(&life, from, to, sticks).0, &came).is_none() {
+                    self.life = life;
+                    self.sent.moved.push((step, later));
+                    return Some(self.play(&self.life, to, piece.number + PIECE as u64, sticks).1);
+                }
+            }
+        }
+        None
+    }
+
+    fn differs(&mut self, piece: &Piece, at: usize, calculated: Frame) {
+        let frame = piece.number + at as u64;
+        let seconds = self.life.at + (frame + self.gone(frame)) as f64 / f64::from(RATE);
+        self.sent.first = Some(Other {
+            frame,
+            at: piece.at,
+            sent: piece.sound[at],
+            calculated,
+            after: self.life.steps.iter().rev().find(|step| step.at <= seconds).copied(),
+        });
+    }
+
+    /// The first sound came, `at` frames after the beginning of this piece. Finds out by how much every press counts earlier,
+    /// and gives a deck that is as far as the player was before this piece.
+    fn begin(&mut self, piece: &Piece, at: usize, sticks: &[(bool, f64)]) -> Option<Deck> {
+        let sounds = piece.number + at as u64;
+        let mut deck = Deck::new(&self.life, self.shelf.clone());
+        let mut ours = [SILENCE; PIECE];
+        let mut number = 0;
+        let first = loop {
+            self.step(&mut deck, number, sticks, &mut ours);
+            if let Some(at) = ours.iter().position(|frame| *frame != SILENCE) {
+                break Some(number + at as u64);
+            }
+            number += PIECE as u64;
+            if number > sounds + LATEST {
+                break None;
+            }
+        };
+        // No thread wakes up too early, so the player is never the later one.
+        let Some(earlier) = first.and_then(|first| first.checked_sub(sounds)) else {
+            self.differs(piece, at, SILENCE);
+            return None;
+        };
+        self.sent.earlier = earlier;
+        let mut deck = Deck::new(&self.life, self.shelf.clone());
+        while self.next < piece.number {
+            self.step(&mut deck, self.next, sticks, &mut ours);
+            self.next += PIECE as u64;
+        }
+        Some(deck)
+    }
+}

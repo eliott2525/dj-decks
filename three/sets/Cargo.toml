@@ -35,7 +35,8 @@ decks-types = { path = "../../library/types" }
 blake3 = "1.8.9"
 # Gives the room of what was read back to the disk, while a set still runs.
 rustix = { version = "1.1", features = ["fs"] }
-serde_json = "1.0"
+# With the feature, a number that was written comes back as the same number.
+serde_json = { version = "1.0", features = ["float_roundtrip"] }
 
 [lints.rust]
 unused_must_use = "deny"
