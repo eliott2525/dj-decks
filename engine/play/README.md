@@ -43,6 +43,7 @@ Every report says which of the three it was, on its first line and in `"to"`. On
 | `--bpm N --first S` | The beats: N per minute, the first one at S seconds | From the library on the stick, from `TRACK.beats.txt`, or 120 and 0 for `made-up` |
 | `--beats known\|find` | `find` looks for the beats of a track without any, while it plays: [see below](#a-track-that-nobody-prepared). `find:SECONDS` gives them to the deck at this time at the earliest | `known`: it doesn't look |
 | `--busy N` | N more threads that use the processor and the memory as much as they can, 0 to 64 | 0 |
+| `--mixer SOCKET` | Only with `--to clock`, on Linux and a Mac: also sends the sound to a mixer that is a program of its own: [see below](#a-mixer-beside-it) | It sends nothing |
 | `--priority N` | Asks Linux for a real-time priority for the thread that makes the sound, 1 to 95. The report says what it got. 0 doesn't ask | 0 for `nowhere`, 70 otherwise |
 | `--save FILE.wav` | Writes the sound as 32-bit floats | No file |
 | `--json FILE` | Writes the report as JSON. `-` writes it to the output, and the text to the error output, so that the two never mix | No file |
@@ -143,6 +144,10 @@ With `--beats find`, the player looks for the beats itself. The track plays at o
 - **It saves nothing.** The beats are gone at the end, and the next run looks again.
 
 With `--to nowhere`, looking takes no time: the deck gets the beats exactly at the time after `find:`, or at the start. So each run is the same, and two reports can be compared. With `clock` and `card`, they come when the finder is ready.
+
+## A mixer beside it
+
+With `--mixer SOCKET`, each block also goes to the program that listens there, such as [`deck-mixer`](../../three/README.md). The mixer can come, go, freeze and come back: the deck never waits for it. What the mixer doesn't take is thrown away. The player looks for it every 50 ms, and needs no mixer to start. What goes over the socket is described in [`wire.rs`](../../mixer/program/src/wire.rs).
 
 ## Scripts
 
@@ -261,6 +266,7 @@ The text is for people. The JSON has the same numbers, for `compare` and for the
 - **`card_errors.xruns`** is how often the card itself said that it ran out of sound. It is counted apart from `late`, because one can happen without the other. `other` counts every other error of the card.
 - **`card.refused`** is why the card didn't take our size of block. Then it plays with its own size, which is in `block`. **`card.said`** has the first 20 errors with their time. The same kind comes at most once a second. When 1000 errors come with no block of sound between them, the run stops. Xruns don't count for that.
 - **`missing_frames`** is sound that wasn't decoded yet when it was needed ([rule 24](../SPEC.md)).
+- **`mixer`** is `null` without `--mixer`. Otherwise it counts the connections and the blocks: `sent`, `full` (the mixer didn't read), `away` (there was no mixer) and `no_room` (the thread that sends was too late). None of them is a fault of the sound, so they don't change the end code.
 - **`cpu`** is in percent of one core. `sound_percent` is the thread that makes the sound alone. Both are time of the processor for each second of sound, over all runs.
 - **`sections`** are in the order in which they first appear. What a script plays before its first section is called `start`.
 - **`allocations`** is how often the thread that makes the sound reserved or freed memory after the first block. It must be 0. `page_faults` are those of the same thread and the same time.

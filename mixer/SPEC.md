@@ -178,7 +178,7 @@ A second open question goes with it: each player has its own clock, and the mixe
 
 ## Live sounds
 
-On a table, the two sounds don't come out of files. They come from two players that start late, stop and come back. `live` is the part between them and the mix. It works for both kinds of cables, because chapter 10 hasn't chosen yet. All of these rules are a proposal, and all of them were tested with pretend players and a pretend card only.
+On a table, the two sounds don't come out of files. They come from two players that start late, stop and come back. `live` is the part between them and the mix. It works for both kinds of cables, because chapter 10 hasn't chosen yet. All of these rules are a proposal, and all of them were tested with pretend players and a pretend card only. For rules 105, 109 and 114 to 118, [the players were the real program](../three/README.md), with a pretend card.
 
 A **piece** is what a player sends in one go. A **block** is what the mixer's card asks for in one go.
 
@@ -211,6 +211,11 @@ It comes over a network, from another card or from another program.
 115. **Too few inputs or outputs.** What is missing is silent, and nothing takes its place. With fewer than four outputs there are no headphones.
 116. **Closed is closed.** With both sliders closed and no Cue, all outputs are exactly 0, whatever the players and the card do.
 
+### Exact rules: the mixer as a program of its own
+
+117. **Nothing is heard before the hands are known.** After its start, all outputs are exactly 0 until every control has said where it is. After the program stood still for more than 100 ms, they are 0 again until the controls have been read once more. Then rule 114 follows. Without this, a slider that was closed while the program was frozen would still be open for the first blocks.
+118. **A player is let in again without a question,** as often as it comes, and the other one notices nothing (rule 105). An input has one connection at a time.
+
 **What no program can know:** which socket plays which number, and how the switches and knobs on a sound card stand. A wrong one can send the next track into the room, past the mixer, and every number in here is still right. Only a test tone and an ear find that. [The list](live/README.md#what-the-program-cant-know).
 
 ## How it is built
@@ -222,6 +227,7 @@ A Rust workspace of its own, in `mixer/`. Nothing in `engine/` changes, and noth
 | `core` | The sound: two inputs, all controls, two outputs | Uses no other library. The five [rules for code that makes sound](../engine/SPEC.md#rules-for-the-code-that-makes-sound) count here too |
 | `bench` | Measures `core` against this file, in blocks of any size | May use the engine's own measures, by path |
 | `live` | [Two live players](#live-sounds) into `core`, and both of its sounds to one card. It opens no card itself | Never waits. One thread writes into a reserve, one reads. The same five rules |
+| `program` | [`deck-mixer`](../three/README.md): `live` as a program of its own, with a socket for each player and one for the controls. Its card is a pretend one | The thread of the card waits only for its clock. The others may wait |
 | `listen` | A web page to try it by ear, with the same `core` inside | A test bench for the ear. It says nothing about how the mixer will look |
 
 - **The same bits everywhere.** `core` uses only plus, minus, times, divide and square root, which give the same result on every processor. So the page plays what the tests measured.
