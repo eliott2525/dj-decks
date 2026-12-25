@@ -141,13 +141,14 @@ fn load(place: Place, title: &str, other: Option<&&str>) -> Result<(), Box<dyn E
                 }
                 Step::Wave(_) => note("wave_ms", begun),
                 Step::Cover(_) => note("cover_ms", begun),
-                Step::NoRoom(_) | Step::Names(_) => {}
                 Step::Beats { .. } => note("beats_ms", begun),
                 Step::End { whole: is } => {
                     whole = is;
                     note("whole_ms", begun);
                 }
                 Step::Refused { why } => return Err(format!("refused: {why}").into()),
+                // Not by name: `loading.yml` also builds this with the shelf of an older version, which has fewer steps.
+                _ => {}
             }
         }
         if quiet {
