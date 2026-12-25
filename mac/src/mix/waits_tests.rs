@@ -101,3 +101,75 @@ fn f2_two_clicks_go_to_the_last_one_however_long_they_wait() {
     }
     assert!(wrong.is_empty(), "{} times:\n{}", wrong.len(), wrong.join("\n"));
 }
+
+/// Songs that are one steady number, so each number that comes out says which song it is from. Everything that can make a
+/// press wait happens in any order.
+#[test]
+fn f3_only_the_song_on_the_deck_is_heard_and_only_after_a_press() {
+    let mut wrong = Vec::new();
+    let mut loads = 0;
+    for seed in 0..seeds(60) {
+        let mut dice = Dice(4000 + seed);
+        let mut t = Trial::new(&[SPEAKERS]);
+        // The loudest number that may come out: half of what is in the file.
+        let level = |number: i16| f32::from(number) / 65_536.0 + 1e-6;
+        let (mut most, mut armed, mut coming) = (0.0f32, false, None);
+        let mut log = Vec::new();
+        for step in 0..400 {
+            match dice.next(12) {
+                0 | 1 => armed |= t.ask("mixPress", json!({"deck": 0, "press": "play"})).is_ok(),
+                2 => armed |= t.ask("mixPress", json!({"deck": 0, "press": "cueDown"})).is_ok(),
+                3 => t.press(0, "cueUp", Value::Null),
+                4 | 5 => {
+                    let number = 1000 + 1000 * dice.next(25) as i16;
+                    let (song, file) = sound("n", 0.5, |_| number);
+                    if let Ok(wish) = t.desk.wish(0, Some(&song)) {
+                        coming = Some((wish, number, song, file));
+                    }
+                    log.push(format!("{step}: wish {number}"));
+                }
+                6 | 7 => {
+                    if let Some((wish, number, song, file)) = coming.take()
+                        && t.desk.load(0, wish, Ok((song, file))) == Ok(true)
+                    {
+                        (most, armed) = (level(number), false);
+                        loads += 1;
+                        log.push(format!("{step}: load {number}"));
+                    }
+                }
+                8 if dice.next(6) == 0 => {
+                    t.plug(&[]);
+                    wait_for_a_look(&mut t);
+                    t.plug(&[SPEAKERS]);
+                    t.choose("speakers");
+                    armed = false;
+                }
+                9 if dice.next(4) == 0 => drop(t.sleep()),
+                _ => {}
+            }
+            for number in 0..dice.next(4) {
+                let heard = match dice.next(8) {
+                    0 => loudest(&block(&mut t, 5000, false).unwrap().1),
+                    1 | 2 => short(&mut t, Slow::Clock, number),
+                    _ => short(&mut t, Slow::Blocks, number),
+                };
+                t.desk.tick();
+                if heard > if armed { most } else { 0.0 } {
+                    let last = log.iter().rev().take(3).cloned().collect::<Vec<_>>().join(" < ");
+                    wrong.push(format!("seed {seed}, step {step}: {heard}, armed {armed}, most {most} < {last}"));
+                }
+            }
+            if wrong.len() > 5 {
+                break;
+            }
+        }
+    }
+    assert!(loads > 300, "only {loads} songs were loaded");
+    assert!(wrong.is_empty(), "{} times:\n{}", wrong.len(), wrong.join("\n"));
+}
+
+/// Nobody asks for sound any more, and then the desk looks.
+fn wait_for_a_look(t: &mut Trial) {
+    t.wait(LOOK);
+    assert!(t.bench.runs.lock().unwrap().is_none());
+}
