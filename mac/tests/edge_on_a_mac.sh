@@ -43,12 +43,18 @@ setInterval(() => {
   if (!window.pretend || typeof app === 'undefined' || !app.ready) return
   if (!begun) begin()
   const at = {}
-  for (const one of document.querySelectorAll('#screens button, #lists .item')) at[one.textContent.replace(/[\d,]+$/, '')] = middle(one)
-  const row = document.querySelector('.row')
-  if (row) at.song = middle(row)
+  for (const one of document.querySelectorAll('#screens button, #lists .item')) at[one.textContent.trim().replace(/[\d,]+$/, '')] = middle(one)
+  // The first one that is all on the screen. In the document the rows can stand in any order.
+  const list = document.getElementById('list').getBoundingClientRect(), seen = Array.from(document.querySelectorAll('.row'), row => [row, row.getBoundingClientRect()])
+    .filter(([, box]) => box.top >= list.top && box.bottom <= list.bottom).sort(([, a], [, b]) => a.top - b.top)
+  if (seen.length) at.song = middle(seen[0][0])
   const effects = document.querySelector('[aria-controls=effects]')
   if (effects) at.Effects = middle(effects)
+  // A place in the top edge with nothing to press near it.
+  const free = x => !document.elementFromPoint(x, 12)?.closest('button, input, select, label, canvas, a, [role], [tabindex], #say, #side')
+  for (let x = innerWidth - 40; x > 40 && !at.empty; x -= 20) if ([-40, -20, 0, 20, 40].every(n => free(x + n))) at.empty = [x, 12]
   out.postMessage(JSON.stringify({ view: app.view, open: app.open, size: [innerWidth, innerHeight], presses, at, rate, effects: document.body.classList.contains('more'),
+    notice: !document.getElementById('say').hidden,
     playing: [0, 1].filter(n => app.moving(n)).length,
     lists: app.playlists.map(one => [one.name, one.ids.length]), carrying: document.body.classList.contains('carrying'),
     typing: document.activeElement.matches('input'), shell: pretend.shell }))
@@ -101,6 +107,7 @@ if CommandLine.arguments.last == "screen" {
 guard let mine = all.first(where: { $0[kCGWindowOwnerName as String] as? String == "Decks" && $0[kCGWindowLayer as String] as? Int == 0 }),
       let box = mine[kCGWindowBounds as String] as? [String: Double] else { print("no window"); exit(1) }
 let words = CommandLine.arguments.dropFirst(), n = words.dropFirst().compactMap { Double($0) }
+if n.count < (["click": 2, "double": 2, "drag": 4, "carry": 4, "key": 1][words.first ?? ""] ?? 0) { print("no place in:", words.joined(separator: " ")); exit(1) }
 func send(_ kind: CGEventType, _ x: Double, _ y: Double, _ clicks: Int64 = 1) {
     let event = CGEvent(mouseEventSource: nil, mouseType: kind, mouseCursorPosition: CGPoint(x: box["X"]! + x, y: box["Y"]! + y), mouseButton: .left)
     event?.setIntegerValueField(.mouseEventClickState, value: clicks)
@@ -166,7 +173,7 @@ start() {
 }
 quit() {
     osascript -e 'tell application "Decks" to quit'
-    for _ in $(seq 20); do pgrep -x Decks > /dev/null || return; sleep 0.25; done
+    for _ in $(seq 20); do pgrep -x Decks > /dev/null || return 0; sleep 0.25; done
     pkill -x Decks
     return 1
 }
@@ -195,7 +202,7 @@ rate() { sleep 2.2; echo "Pictures a second, $1: $(ask "s['rate']")"; }
 rate "two decks"
 shot two
 if moved "the sidebar" 130 20; then result "the top of the sidebar moves the window" yes; else result "the top of the sidebar moves the window" NO; fi
-if moved "the top bar" 420 12; then result "the empty top bar moves the window" yes; else result "the empty top bar moves the window" NO; fi
+if moved "the top bar" $(at empty); then result "the empty top bar moves the window" yes; else result "the empty top bar moves the window" NO; fi
 hand click $(at Library)
 check "a click on Library in the title bar opens it" "s['view'] == 'music'"
 if moved "the button" $(at Library) still; then result "a button in the title bar doesn’t move the window" yes; else result "a button in the title bar doesn’t move the window" NO; fi
@@ -215,8 +222,10 @@ wait
 check "a song in the hand of a Mac goes into a playlist" "dict(s['lists'])['Warm-up'] == 41"
 hand key 6 command
 check "Command-Z takes it out again, once" "dict(s['lists'])['Warm-up'] == 40 and dict(s['lists'])['Friday at the Cellar'] == 24"
+# A notice lies over the top bar for four seconds.
+true_soon "not s['notice']" || true_soon "not s['notice']"
 before=$(bounds)
-hand double 420 12
+hand double $(at empty)
 sleep 1.5
 echo "A double click: from $before to $(bounds)"
 if [[ $before != "$(bounds)" ]]; then result "a double click on the top edge zooms" yes; else result "a double click on the top edge zooms" NO; fi
