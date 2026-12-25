@@ -341,6 +341,7 @@ A Rust workspace of its own, in `mixer/`. Nothing in `engine/` changes, and noth
 | `live` | [Two live players](#live-sounds) into `core`, and both of its sounds to one card. It opens no card itself | Never waits. One thread writes into a reserve, one reads. The same five rules |
 | `program` | [`deck-mixer`](../three/README.md): `live` as a program of its own, with a socket for each player and one for the controls, or with [the real knobs](program/README.md). Its card is a pretend one | The thread of the card waits only for its clock. The others may wait |
 | `panel` | [The hands](#the-hands): from what the board says to the numbers for the controls, and back to its lights | Opens no cable, has no thread and no clock. The same five rules |
+| `card` | [`card-check`](card/README.md): is the real sound card connected right? It measures itself through two cables, with `live` in the way, before anybody listens | Nothing above -20 dB leaves it, and it opens no other card |
 | `listen` | A web page to try it by ear, with the same `core` inside | A test bench for the ear. It says nothing about how the mixer will look |
 
 - **The same bits everywhere.** `core` uses only plus, minus, times, divide and square root, which give the same result on every processor. So the page plays what the tests measured.
