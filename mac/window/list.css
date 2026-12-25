@@ -33,6 +33,7 @@
 .to { display: flex; gap: 5px }
 .to button { width: 30px; padding: 0; background: #fff; box-shadow: 0 0 0 1px var(--edge) inset; font-weight: 600; opacity: 0 } .to button:hover { background: var(--over) }
 .to button.in { background: #29292c; color: #fff; box-shadow: none; opacity: 1 }
+.to button.coming { opacity: 1; color: var(--faint) }
 :is(.row, .tile):is(:hover, [aria-selected=true]) .to button { opacity: 1 } :is(.row, .tile) .to button:disabled:not(.in) { opacity: .35 }
 :is(.row, .tile):not(:hover, [aria-selected=true]) .to button:disabled:not(.in) { opacity: 0 }
 .one [data-deck="1"] { display: none }

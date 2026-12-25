@@ -154,8 +154,8 @@ app.part('list', () => {
     // New songs come first by themselves, so that arrow points down.
     text($('listSort'), by ? `${name} ${down !== (by === 'added') ? '↓' : '↑'}` : name)
     $('listSort').setAttribute('aria-label', `Order: ${name}`)
-    $('listNone').hidden = !!ids.length || !app.ready && !app.songs.size
-    text($('listNone'), shown?.words ? 'No song with these words.'
+    $('listNone').hidden = !!ids.length || !app.ready && !app.failed
+    text($('listNone'), app.failed ? 'The library didn’t open. ' + app.failed : shown?.words ? 'No song with these words.'
       : !open ? 'Your songs appear here when you add music.'
         : own() ? 'Drag songs here, or press + beside a song.' : 'There are no songs here.')
   }
@@ -308,8 +308,11 @@ app.part('list', () => {
     const { element, n, id } = cell, name = names[n], playing = heard() === id
     element.setAttribute('aria-selected', chosen.has(name))
     element.classList.toggle('lead', n === lead && chosen.size > 1)
-    const there = cell.decks.length ? ['A', 'B'].filter((_, deck) => app.decks[deck]?.id === id) : []
-    cell.decks.forEach((button, deck) => button.classList.toggle('in', app.decks[deck]?.id === id))
+    const there = ['A', 'B'].filter((_, deck) => app.decks[deck]?.id === id)
+    cell.decks.forEach((button, deck) => {
+      button.classList.toggle('in', app.decks[deck]?.id === id)
+      button.classList.toggle('coming', app.loading[deck] === id && app.decks[deck]?.id !== id)
+    })
     element.setAttribute('aria-label', [...cell.words, ...cell.facts, there.length && 'on deck ' + there.join(' and ')].filter(Boolean).join(', '))
     if (cell.playing !== playing) {
       cell.playing = playing
@@ -444,10 +447,11 @@ app.part('list', () => {
   }
 
   // The deck that a double-click fills: an empty one, or else one that is silent.
+  const full = deck => app.decks[deck]?.busy ? 3 : app.loading[deck] ? 2 : app.decks[deck] ? 1 : 0
   const free = () => {
     if (app.view === 'one') return 0
-    const empty = app.decks.findIndex(on => !on), silent = app.decks.findIndex(on => !on?.busy)
-    return Math.max(0, empty >= 0 ? empty : silent)
+    const best = [0, 1].sort((a, b) => full(a) - full(b))
+    return best[0]
   }
 
   function load(deck, id) {
@@ -878,7 +882,7 @@ app.part('list', () => {
     draw(before !== wide)
   }).observe(list)
 
-  app.on('songs', find)
+  app.on('songs', () => { app.failed ? label() : find() })
   app.on('playlists', () => {
     // Nothing in All music depends on a playlist.
     if (app.open !== 'all' || !shown || shown.open !== 'all') find()
@@ -887,9 +891,10 @@ app.part('list', () => {
     search.value = ''
     find()
   })
-  app.on('ready', () => { if (shown) label(); else find() })
+  app.on('ready', label)
   app.on('view', () => { stopper() })
   app.on('decks', marks)
+  app.on('loading', marks)
   app.on('song', id => {
     each(id, cell => { cell.drawn = ''; fill(cell, cell.n) })
     if ([...cells.values()].some(cell => cell.id === id)) bring(Math.min(...cells.keys()), Math.max(...cells.keys()) + 1)
