@@ -208,6 +208,7 @@ impl Judge {
         let mut checks = vec![
             self.look_at_blocks(),
             copies.bits.check(check::BITS, format!("the same in every bit, {}", time(copies.frames))),
+            self.look_at_sound(),
             copies.leaks.check(
                 check::LEAK,
                 format!(
@@ -271,6 +272,8 @@ impl Judge {
         checks.push(
             self.unheard.check(check::HEARD, format!("A for {}, B for {}", time(self.heard[0]), time(self.heard[1]))),
         );
+        let begun = format!("{} began, {:.1} frames from the line at most", self.begun, self.farthest);
+        checks.push(self.other_delay.check(check::RETURNS, begun));
         checks.extend(self.look_at_delays());
         checks.push(self.gate.check(check::GATE, "always".into()));
         let (mut found, reason) = self.events(&self.late_hands, |_| Of::Hands);
@@ -338,6 +341,18 @@ impl Judge {
         }
         let reason = self.away.len() - found.count as usize;
         found.check(check::ARRIVES, format!("away {reason} times, all with a reason"))
+    }
+
+    fn look_at_sound(&self) -> Check {
+        let [room, ears, silent] = self.sound_is.looked.map(|frames| hours(frames, self.rate));
+        let measured = format!("the room {room}, the headphones {ears}, and nothing to hear for {silent}");
+        let mut check = self.sound_is.found.check(check::SOUND, measured);
+        if check.right && self.sound_is.looked[..2].contains(&0) {
+            // The knobs were never in the middle.
+            check.measured = format!("NOT LOOKED AT everything: {}", check.measured);
+            check.right = seconds(self.end) < LONG_SET;
+        }
+        check
     }
 
     /// The failure to which a silence belongs: of all that explain it, the last one that had begun by then.

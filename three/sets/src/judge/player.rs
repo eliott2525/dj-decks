@@ -27,6 +27,8 @@ pub(super) struct Seen {
     pub ended: bool,
     /// It began to fade, because its end was near, and then more came.
     pub faded: bool,
+    /// The sound began in this block, and its delay was so far from where it should be, in frames.
+    pub began: Option<f64>,
     /// How far the delay is from where it should be, in frames. Only while the sound goes on.
     pub far: Option<f64>,
     /// The player has sent something louder than -80 dB that should be heard about now, everywhere in this block.
@@ -208,6 +210,10 @@ impl Player {
         }
         let line = self.inlet.line() as f64;
         if let Some((exists, since)) = self.exists(now) {
+            if playing && !was {
+                let begun = self.inlet.place() - n as f64 * (1.0 + self.inlet.pace());
+                seen.began = Some(exists - begun - line);
+            }
             if playing && was && !ended {
                 seen.far = Some(exists - from - line);
                 let risen = self.begun.is_some_and(|begun| now.saturating_sub(begun) > RISEN);

@@ -27,6 +27,14 @@ pub enum Way {
     StaysAway,
     /// Such a player is only let in 0.9 s after its first piece.
     ComesLate,
+    /// Each player that comes begins 4 ms too early in its reserve. The clocks correct that in ten seconds.
+    BeginsWrong,
+    /// One output is dead.
+    Dead(usize),
+    /// Left and right are changed over.
+    Sides,
+    /// A block of silence in the room every ten seconds.
+    Clicks,
 }
 
 #[derive(Debug, Clone)]
@@ -51,6 +59,12 @@ impl Wrong {
     /// Changes what a mixer has made of `sound`.
     pub fn spoil(&mut self, sound: [&[Frame]; 2], out: &mut [f32]) {
         let [a, b] = sound;
+        if self.way == Way::Clicks {
+            self.at += 1;
+            if self.at.is_multiple_of(3_750) {
+                out.as_chunks_mut::<OUTS>().0.iter_mut().for_each(|out| out[..2].fill(0.0));
+            }
+        }
         for ((out, a), b) in out.as_chunks_mut::<OUTS>().0.iter_mut().zip(a).zip(b) {
             // The twins get numbers that aren't numbers too, and a mixer makes silence out of them.
             let clean = |x: f32| if x.is_finite() { x } else { 0.0 };
@@ -64,8 +78,15 @@ impl Wrong {
                 }
                 Way::EarsIntoRoom(loud) => (0..2).for_each(|i| out[i] += out[i + 2] * loud),
                 Way::PastCue(loud) => (0..2).for_each(|i| out[i + 2] += both[i] * loud),
+                Way::Dead(output) => out[output] = 0.0,
+                Way::Sides => out.swap(0, 1),
                 Way::Louder(loud) => out.iter_mut().for_each(|x| *x *= loud),
-                Way::DelayGrows | Way::NotCorrected | Way::StaysAway | Way::ComesLate => (),
+                Way::DelayGrows
+                | Way::NotCorrected
+                | Way::StaysAway
+                | Way::ComesLate
+                | Way::BeginsWrong
+                | Way::Clicks => (),
             }
         }
     }
@@ -92,6 +113,14 @@ impl Wrong {
                 }
                 self.last = Some((now, false));
                 if now < self.until { now.saturating_sub(1_000_000_000) } else { now }
+            }
+            Way::BeginsWrong => {
+                // For the first 0.2 s its pieces seem to be older than they are.
+                if self.last.is_none_or(|(last, _)| now.saturating_sub(last) > 100_000_000) {
+                    self.until = now + 200_000_000;
+                }
+                self.last = Some((now, false));
+                if now < self.until { now.saturating_sub(4_000_000) } else { now }
             }
             _ => now,
         }
