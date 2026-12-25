@@ -116,6 +116,11 @@ class Outputs(unittest.TestCase):
         with self.assertRaises(ValueError):
             look.heard(out[::2], came(B, 0, 300), B, look.ROOM, 0.5)
 
+    def test_what_the_card_left_out_is_counted(self):
+        out = went(10)
+        self.assertEqual(look.left_out(out), [])
+        self.assertEqual(look.left_out(out[:3] + out[5:]), [(out[2].at, 2)])
+
     def test_one_quiet_block_is_a_gap(self):
         out = look.during(went(200, phones=[(B, 0.5)]), 0.1, 1)
         self.assertGreater(look.quietest(out, look.PHONES), 0.8)

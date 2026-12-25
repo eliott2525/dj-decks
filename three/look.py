@@ -132,3 +132,9 @@ def quietest(out, output):
     peaks = [max(map(abs, _side(block.sound, OUTS, output)), default=0.0) for block in out]
     middle = sorted(peaks)[len(peaks) // 2] if peaks else 0.0
     return min(peaks) / middle if middle else 0.0
+
+
+def left_out(blocks):
+    """The moments at which the pretend card left out blocks, and how many."""
+    pairs = zip(blocks, blocks[1:])
+    return [(before.at, after.number - before.number - 1) for before, after in pairs if after.number != before.number + 1]

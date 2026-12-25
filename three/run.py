@@ -314,16 +314,19 @@ def checks(setup, results, t, seen):
         check(
             f"Player {name} reserved no memory in its sound, and missed no frame of its stick",
             good,
-            f"{late['blocks']} late blocks of {report['time']['blocks']:,}, the slowest took {report['time']['max_us'] / 1000:.1f} ms "
-            f"of {report['time']['deadline_us'] / 1000:.1f}",
+            f"{late['blocks']} late blocks of {report['time']['blocks']:,}, the slowest took {report['time']['max_us']:.0f} µs "
+            f"of {report['time']['deadline_us']:.0f}",
         )
         print(
             f"     Its blocks since its last start: {got['sent']:,} went to the mixer, {got['full']:,} found the pipe full, "
             f"{got['away']:,} found no mixer, {got['no_room']:,} came too late to be sent"
         )
     mixer = seen["mixer"]
-    left_out = sum(out[-1].number + 1 - len(out) for _, _, out in runs)
-    check("Everything was kept for these checks", mixer["not_saved"] == 0, f"{left_out} blocks were left out by the pretend card")
+    holes = [hole for _, _, blocks in runs for hole in look.left_out(blocks)]
+    frozen = sum(count for at, count in holes if t["mixer freezes"] - 0.1 < at < t["mixer thaws"] + 0.1)
+    others = sum(count for _, count in holes) - frozen
+    check("Everything was kept for these checks", mixer["not_saved"] == 0)
+    print(f"     The pretend card left out {frozen:,} blocks while the mixer was frozen, and {others} at other times")
 
 
 WORDS = """

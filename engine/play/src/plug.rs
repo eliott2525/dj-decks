@@ -335,7 +335,7 @@ mod tests {
         while let Ok(count @ 1..) = mixer.read(&mut some) {
             bytes.extend_from_slice(&some[..count]);
         }
-        let numbers: Vec<u64> = bytes.chunks_exact(BYTES).map(number).collect();
+        let numbers: Vec<u64> = bytes.as_chunks::<BYTES>().0.iter().map(|one| number(one)).collect();
         assert_eq!(bytes.len() % BYTES, 0);
         assert!(numbers.is_sorted_by(|a, b| a < b), "{numbers:?}");
         assert!(numbers.ends_with(&(2001..2100).collect::<Vec<_>>()), "{numbers:?}");

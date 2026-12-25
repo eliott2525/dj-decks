@@ -37,22 +37,26 @@ jobs:
             mixer
           key: ${{ runner.arch }}
           save-if: ${{ !startsWith(github.ref, 'refs/heads/three-check/') }}
-      - run: python3 three/test_look.py
-      - run: cargo fmt --check -p mixer-program && cargo clippy --locked -p mixer-program --all-targets -- -D warnings
-        if: ${{ !cancelled() }}
-        working-directory: mixer
-      - run: cargo test --locked -p mixer-program --no-fail-fast
-        if: ${{ !cancelled() }}
-        working-directory: mixer
-      - run: cargo fmt --check -p deck-play && cargo clippy --locked -p deck-play --all-targets -- -D warnings
-        if: ${{ !cancelled() }}
-        working-directory: engine
-      - run: cargo test --locked -p deck-play --bins --no-fail-fast
-        if: ${{ !cancelled() }}
-        working-directory: engine
-      - name: Build the three programs
-        if: ${{ !cancelled() }}
-        run: python3 three/run.py --build
+      # At the same time, because none of these needs another one. Each one tells its own end.
+      - name: Test the code, and build the three programs
+        run: |
+          failed=0
+          part() {
+            name=$1 folder=$2
+            shift 2
+            (cd "$folder" && bash -ec "$*") >"$RUNNER_TEMP/$name.txt" 2>&1 && echo "$name: passed" || { echo "$name: FAILED"; return 1; }
+          }
+          part look . python3 three/test_look.py &
+          part mixer mixer "cargo fmt --check -p mixer-program
+            cargo clippy --locked -p mixer-program --all-targets -- -D warnings
+            cargo test --locked -p mixer-program --no-fail-fast" &
+          part player engine "cargo fmt --check -p deck-play
+            cargo clippy --locked -p deck-play --all-targets -- -D warnings
+            cargo test --locked -p deck-play --bins --no-fail-fast" &
+          part programs . python3 three/run.py --build &
+          for one in $(jobs -p); do wait "$one" || failed=1; done
+          for name in look mixer player programs; do echo "::group::$name"; cat "$RUNNER_TEMP/$name.txt"; echo "::endgroup::"; done
+          exit $failed
       # Three times, because these machines are shared and each run falls differently.
       - name: Break them one after the other
         if: ${{ !cancelled() }}
