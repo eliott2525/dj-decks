@@ -264,8 +264,9 @@ struct Numbers {
     expected: Option<u64>,
     pulse: Pulse,
     pieces: u64,
-    /// When the last one came.
+    /// When the last one was given to the reserve, and when one came at all.
     last: Nanos,
+    came: Nanos,
     /// The player was started, or something of it has come.
     known: bool,
     /// Only silence has come from it since this moment.
@@ -471,7 +472,7 @@ impl Judge {
         remember(&mut self.starts, (channel, now));
         let numbers = &mut self.numbers[index(channel)];
         if !std::mem::replace(&mut numbers.known, true) {
-            numbers.last = now;
+            (numbers.last, numbers.came) = (now, now);
         }
     }
 
@@ -487,15 +488,28 @@ impl Judge {
         }
     }
 
+    /// The mixer has read this piece. When its outputs are closed for long, nobody empties the reserve. Then there is no room
+    /// for the piece, and this is all that happens with it. Otherwise [`Judge::piece`] comes next, and nobody needs this.
+    pub fn comes(&mut self, channel: Channel, sound: &[Frame], now: Nanos) {
+        let numbers = &mut self.numbers[index(channel)];
+        let before = std::mem::replace(&mut numbers.came, now);
+        if std::mem::replace(&mut numbers.known, true) && now.saturating_sub(before) > AWAY {
+            remember(&mut self.away, (channel, before, now));
+        }
+        if sound.as_flattened().iter().all(|x| x.abs() < HUSH) {
+            numbers.hushed.get_or_insert(now);
+        } else if let Some(since) = numbers.hushed.take().filter(|since| now - since > HUSHED) {
+            remember(&mut self.hushed, (channel, since, now));
+        }
+    }
+
     /// The mixer has called `Receiver::piece` with this number, this sound and this moment.
     pub fn piece(&mut self, channel: Channel, number: u64, sound: &[Frame], now: Nanos) {
+        self.comes(channel, sound, now);
         let numbers = &mut self.numbers[index(channel)];
         numbers.pieces += 1;
         // What is missing before this piece was lost at some time since the last one.
         let before = std::mem::replace(&mut numbers.last, now);
-        if std::mem::replace(&mut numbers.known, true) && now.saturating_sub(before) > AWAY {
-            remember(&mut self.away, (channel, before, now));
-        }
         let event = |from, size, what| Event { from, now, channel: Some(channel), size, short: 0.0, what };
         match numbers.expected {
             Some(expected) if expected != number => {
@@ -511,11 +525,6 @@ impl Judge {
                 }
             }
             _ => (),
-        }
-        if sound.as_flattened().iter().all(|x| x.abs() < HUSH) {
-            numbers.hushed.get_or_insert(now);
-        } else if let Some(since) = numbers.hushed.take().filter(|since| now - since > HUSHED) {
-            remember(&mut self.hushed, (channel, since, now));
         }
         let end = number + sound.len() as u64;
         numbers.expected = Some(end);

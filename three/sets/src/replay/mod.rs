@@ -72,6 +72,7 @@ impl Ear for Listens<'_> {
     }
     fn sent(&mut self, channel: Channel, connection: u64, number: u64, sound: &[Frame], now: Nanos) {
         self.events.tell(self.judge, self.players, self.zero + now);
+        self.judge.comes(channel, sound, self.zero + now);
         self.players.inspect(|players| players.piece(channel, connection, number, sound, seconds(self.zero + now)));
     }
     fn ends(&mut self, channel: Channel, now: Nanos) {
