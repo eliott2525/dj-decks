@@ -1,4 +1,4 @@
-"""Makes the pictures of the drawing and checks it: contrast of all text, nothing outside the window, and the keys.
+"""Makes the pictures of the drawing and checks it: contrast of all text, nothing outside the window or covered, and the keys.
 python look.py <folder> [width x height] [names of pictures ...]"""
 import os
 import sys
@@ -33,6 +33,18 @@ OUTSIDE = '''() => [...document.querySelectorAll('button, .pop, .drawer, .dialog
   return box.width && (box.right > innerWidth + 1 || box.left < -1 || (el.matches('.pop') && (box.bottom > innerHeight || box.top < 0)) || (el.matches('.name b') && box.width < 60))
 }).map(el => el.className + ' ' + el.textContent.trim().slice(0, 30))'''
 
+# Something else lies on a button. What is open lies on the rest on purpose, so then only its own buttons count.
+COVERED = '''() => {
+  const open = document.querySelector('dialog[open], .pop, .menu') ?? document
+  return [...open.querySelectorAll('button, .slide, .fader, .knob')].filter(el => {
+    const box = el.getBoundingClientRect(), x = box.left + box.width / 2, y = box.top + box.height / 2
+    if (!box.width || getComputedStyle(el).pointerEvents === 'none') return false
+    return [[box.left + 3, y], [box.right - 3, y], [x, box.top + 3], [x, box.bottom - 3]].some(at => {
+      const top = document.elementFromPoint(...at)
+      return top && !el.contains(top) && !top.contains(el)
+    })
+  }).map(el => el.getAttribute('aria-label') || el.textContent.trim().slice(0, 30))
+}'''
 
 def keys(page):
     """What a hand on the keyboard does, in the drawing itself."""
@@ -110,7 +122,7 @@ with sync_playwright() as play:
         page.evaluate('n => { location.hash = n }', name)
         page.wait_for_timeout(50)
         page.screenshot(path=FOLDER / f'{name}.png')
-        for fault in page.evaluate(CONTRAST) + ['outside: ' + one for one in page.evaluate(OUTSIDE)]:
+        for fault in page.evaluate(CONTRAST) + ['outside: ' + one for one in page.evaluate(OUTSIDE)] + ['covered: ' + one for one in page.evaluate(COVERED)]:
             print(name, fault)
     if not NAMES:
         keys(page)

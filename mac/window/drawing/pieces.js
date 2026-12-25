@@ -66,16 +66,16 @@ function topBar(s, view) {
 }
 
 /* ---------- a deck ---------- */
-const DECK = { song: null, at: 0, playing: false, tempo: 0, lock: true, quantize: true, loop: 0, held: '', open: '', ear: false, high: 0, mid: 0, low: 0, filter: 0, volume: .8, level: 0, hot: false }
+const DECK = { song: null, at: 0, playing: false, tempo: 0, lock: true, quantize: true, loop: 0, held: '', open: '', ear: false, gain: 0, high: 0, mid: 0, low: 0, filter: 0, volume: .8, level: 0, hot: false }
 
 function deckParts(d, i) {
-  const L = 'AB'[i], ab = 'ab'[i], s = d.song, no = s ? '' : ' disabled', up = i ? ' up' : ''
+  const L = 'AB'[i], ab = 'ab'[i], s = d.song, no = s ? '' : ' disabled'
   const bpm = s?.bpm && s.bpm * (1 + d.tempo), wide = Math.abs(d.tempo) > .1 ? .16 : .1
-  const tempo = `<div class="pop${up}" role="dialog" aria-label="Tempo, deck ${L}"><div class="entry"><h2>Tempo</h2><span class="far" data-shows="tempo">${percent(d.tempo) || '0.00%'}</span></div>
+  const tempo = `<div class="pop" role="dialog" aria-label="Tempo, deck ${L}"><div class="entry"><h2>Tempo</h2><span class="far" data-shows="tempo">${percent(d.tempo) || '0.00%'}</span></div>
     ${slide(`Tempo, deck ${L}`, d.tempo, { kind: 'middle', least: -wide, most: wide, step: .001, say: 'tempo' })}
     <div class="entry" style="margin-top:-8px"><small>−${wide * 100}%</small><small class="far">+${wide * 100}%</small></div>
     <div class="entry"><button data-do="rest">Original, ${s?.bpm?.toFixed(1)}</button><small class="far">⌥ for small steps</small></div></div>`
-  const mend = `<div class="pop mend${up}" role="dialog" aria-label="Beat lines, deck ${L}">
+  const mend = `<div class="pop mend" role="dialog" aria-label="Beat lines, deck ${L}">
     <div class="entry"><div class="grow">Quantize<p style="font-weight:400">Cue and loops land on the beat lines</p></div><button class="switch" role="switch" aria-label="Quantize, deck ${L}" aria-checked="${yes(d.quantize)}"></button></div><hr>
     <h2>Do the lines miss the kicks?</h2><p>Move the song until the first beat of a bar is under the blue line.</p>
     <div class="entry"><button class="main">First beat is here</button></div>
@@ -88,7 +88,7 @@ function deckParts(d, i) {
   <div class="art cover ${ab}"${s && s.cover !== '' ? ` style='background-image:${covers[s.id]}'` : ''}></div>
   <div class="name ${ab}"><b class="cut"${s ? ` title="${s.title}"` : ''}>${s ? s.title : 'Drop a song here'}</b><span class="cut">${s ? s.artist : `or press ${L} next to a song`}</span></div>
   <div class="tools ${ab}">${s ? `<span class="set" role="group" aria-label="Jump, deck ${L}"><button aria-label="4 beats back"${grid ? '' : ' disabled'}>◂ 4</button><button aria-label="4 beats on"${grid ? '' : ' disabled'}>4 ▸</button></span>
-    <span class="set" role="group" aria-label="Loop, deck ${L}"><button class="wide" aria-label="Half the loop"${grid ? '' : ' disabled'}>½</button><button class="loop" aria-pressed="${yes(d.loop)}"${grid ? '' : ' disabled'}>Loop ${d.loop || 4}</button><button class="wide" aria-label="Double the loop"${grid ? '' : ' disabled'}>×2</button></span>
+    <span class="set" role="group" aria-label="Loop, deck ${L}"><button aria-label="Half the loop"${grid ? '' : ' disabled'}>½</button><button class="loop" aria-pressed="${yes(d.loop)}"${grid ? '' : ' disabled'}>Loop ${d.loop || 4}</button><button aria-label="Double the loop"${grid ? '' : ' disabled'}>×2</button></span>
     <span class="set" role="group" aria-label="Tempo, deck ${L}"><button class="hold${d.held === '-' ? ' held' : ''}" aria-label="Slower while held" title="Hold: a little slower">−</button><button${grid ? '' : ' disabled'}>Match<span class="wide"> tempo</span></button><button class="hold${d.held === '+' ? ' held' : ''}" aria-label="Faster while held" title="Hold: a little faster">+</button></span>
     <button class="opens" data-open="grid${i}" aria-haspopup="dialog" aria-expanded="${yes(d.open === 'grid')}">Grid</button>` : ''}</div>
   <div class="facts ${ab}">${s ? `<button class="fact bpm" data-open="tempo${i}" aria-haspopup="dialog" aria-expanded="${yes(d.open === 'tempo')}" aria-label="Tempo, deck ${L}: ${bpm ? bpm.toFixed(1) + ' BPM' : 'no beats'}"><b>${bpm ? bpm.toFixed(1) : '–'}</b><small>${d.tempo ? percent(d.tempo) : 'BPM'}</small></button>${d.open === 'tempo' ? tempo : ''}${d.open === 'grid' ? mend : ''}
@@ -96,7 +96,7 @@ function deckParts(d, i) {
     <div class="time"><b>−${clock((s.seconds - d.at) / (1 + d.tempo))}</b><small>${clock(d.at)}</small></div>` : ''}</div>
   <div class="whole ${ab}"><canvas></canvas>${s ? `<i style="width:${d.at / s.seconds * 100}%"></i><u style="left:${d.at / s.seconds * 100}%"></u>` : ''}</div>
   <div class="big ${ab}${s ? '' : ' none'}"><canvas></canvas>${s?.note || !s ? `<p>${s?.note ?? ''}</p>` : ''}</div>
-  <div class="chan ${ab}"><b>${L}</b>${['High', 'Mid', 'Low', 'Filter'].map(name => knob(name, L, d[name.toLowerCase()])).join('')}
+  <div class="chan ${ab}"><svg class="knob letter" viewBox="0 0 32 32" ${range(`Gain, deck ${L}`, d.gain, { least: -1, say: 'band' })}><title>Gain: how loud the song comes in</title><circle cx="16" cy="16" r="14.5"/><path d="M16 5V2.5"/><text x="16" y="20.5">${L}</text></svg>${['High', 'Mid', 'Low', 'Filter'].map(name => knob(name, L, d[name.toLowerCase()])).join('')}
     <div class="ride"><div class="fader" ${range(`Volume, deck ${L}`, d.volume, { rest: d.volume })} aria-orientation="vertical"><i></i></div><span class="level${d.hot ? ' hot' : ''}" style="--is:${d.playing ? d.level : 0}"></span></div>
     <button class="bare ear" aria-pressed="${yes(d.ear)}" aria-label="Deck ${L} in the headphones" title="Hear deck ${L} in the headphones">${icon('phones')}</button></div>`
 }
@@ -131,7 +131,7 @@ function put(el, value) {
   el.setAttribute('aria-valuetext', SAY[el.dataset.say](+x.toFixed(4)))
   if (!el.matches('.knob')) return void el.style.setProperty('--is', (x - least) / (most - least))
   el.style.setProperty('--turn', x)
-  el.classList.toggle('on', el.dataset.say === 'filter' ? !!x : x <= -1)
+  el.classList.toggle('on', el.dataset.say === 'filter' ? !!x : x <= -1 && !el.matches('.letter'))
 }
 function handSlider(el) {
   put(el, num(el, 'now'))

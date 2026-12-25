@@ -28,7 +28,7 @@ const NOW = { feet: { out: ['12 of 48 songs', .25] } }
 // view, sound (what differs from SOUND), decks, feet (work at the bottom of the sidebar), open (the playlist), music (what is under the decks)
 const SCENES = {
   mixing: { name: '1 · The strips: B in the headphones, A plays', decks: [{ ...A, filter: 0 }, { ...B, playing: true, low: -1 }] },
-  strips: { name: '1 · The strips: filter on, too loud', decks: [{ ...A, filter: .45, low: -.4, volume: .55, level: .5 }, { ...B, playing: true, high: .2, ear: false, volume: .8, level: .97, hot: true }] },
+  strips: { name: '1 · The strips: filter on, too loud', decks: [{ ...A, filter: .45, low: -.4, volume: .55, level: .5 }, { ...B, playing: true, gain: -.25, high: .2, ear: false, volume: .8, level: .97, hot: true }] },
   one: { name: '1 · One deck', view: 'one', decks: [{ ...A }, { ...B }] },
   library: { name: '1 · Library', view: 'music', decks: [{ ...A }, { ...B }] },
   output: { name: '2 · Output and headphones, open', sound: { open: 'out' } },
@@ -45,7 +45,7 @@ const SCENES = {
   first: { name: '6 · The first start', total: 0, all: 0, lists: [], rows: [], decks: [{ ...empty }, { ...empty }], sound: { output: 'MacBook Pro Speakers', listen: 'room' } },
   firstSongs: { name: '6 · The first songs are being prepared', total: 1280, lists: [], rows: [...list([0, 1, 2]), ...ODD.slice(1, 3), ...[3, 4, 6, 8].map(id => ({ song: odd(id, { bpm: null, key: null, low: null }), waits: 'Waiting' }))], decks: [{ ...empty }, { ...empty }], feet: { in: ['4 of 1,280', 4 / 1280] } },
   noSong: { name: '6 · A deck without a song', decks: [{ ...A }, { ...empty }] },
-  odd: { name: '6 · Awkward songs, B is still being prepared', rows: ODD, chosen: 1, check: 4, decks: [{ ...A }, { ...B, song: NEW, at: 12, ear: false, lock: false }] },
+  odd: { name: '6 · Awkward songs, B is still being prepared', rows: [0, 1, 3, 7, 4, 6, 5, 2, 8].map(n => ODD[n]), chosen: 1, check: 4, decks: [{ ...A }, { ...B, song: NEW, at: 12, ear: false, lock: false }] },
   noBeats: { name: '6 · A song without beats on deck B', rows: ODD, chosen: 3, check: 4, decks: [{ ...A }, { ...B, song: ODD[3].song, at: 41 }] },
   check: { name: '6 · Songs to check: the first beat', rows: CHECK, chosen: 0, check: 4, checking: true, asks: 0 },
   checkKey: { name: '6 · Songs to check: the key', rows: CHECK, chosen: 1, check: 4, checking: true, asks: 1 },
