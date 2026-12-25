@@ -16,7 +16,8 @@ enum {
     NSWindowStyleMaskMiniaturizable = 4, NSWindowStyleMaskResizable = 8,
     NSBackingStoreBuffered = 2, NSApplicationActivationPolicyRegular = 0, NSModalResponseOK = 1,
     WKNavigationActionPolicyAllow = 1, WKNavigationActionPolicyCancel = 0,
-    NSWindowStyleMaskFullSizeContentView = 1 << 15, NSWindowTitleHidden = 1, NSEventMaskLeftMouseDown = 1 << 1,
+    NSWindowStyleMaskFullSizeContentView = 1 << 15, NSWindowTitleHidden = 1, NSWindowToolbarStyleUnifiedCompact = 4,
+    NSEventMaskLeftMouseDown = 1 << 1,
     NSEventModifierFlagControl = 1 << 18, NSEventModifierFlagOption = 1 << 19, NSEventModifierFlagCommand = 1 << 20,
     WKUserScriptInjectionTimeAtDocumentStart = 0
 };
@@ -103,7 +104,11 @@ enum {
 @property(weak) id delegate;
 @property(strong) NSMenu *mainMenu, *windowsMenu;
 @end
+@interface NSToolbar : NSObject
+@end
 @interface NSWindow : NSObject
+@property(strong) NSToolbar *toolbar;
+@property long toolbarStyle;
 - (instancetype)initWithContentRect:(NSRect)rect styleMask:(unsigned long)mask backing:(unsigned long)backing defer:(BOOL)d;
 - (BOOL)setFrameAutosaveName:(NSString *)name;
 - (BOOL)setFrameUsingName:(NSString *)name;

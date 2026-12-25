@@ -17,20 +17,37 @@ mkdir -p "$inside/MacOS" "$inside/Resources"
 
 # The page says ten times a second what it knows, through the real way to the program.
 bash "$here/tests/try.sh" "$inside/Resources/ui" > /dev/null
+# WebKit in an app doesn't let a page put something else in the place of its way to the program.
+sed -i '' "s|Object.defineProperty(window, 'webkit'|Object.defineProperty(window, 'pretended'|" "$inside/Resources/ui/pretend.js"
+sed -i '' 's|window\.webkit?\.|(window.pretended ?? window.webkit)?.|' "$inside/Resources/ui/"{bridge,window}.js
 cat > "$inside/Resources/ui/report.js" <<'JS'
 const out = window.webkit.messageHandlers.library, middle = one => {
   const box = one.getBoundingClientRect()
   return [Math.round(box.x + box.width / 2), Math.round(box.y + box.height / 2)]
 }
-let presses = 0
+let presses = 0, frames = 0, since = performance.now(), rate = 0, begun = false
+requestAnimationFrame(function count() { frames++; requestAnimationFrame(count) })
+setInterval(() => {
+  rate = Math.round(frames * 1000 / (performance.now() - since))
+  frames = 0
+  since = performance.now()
+}, 1000)
+// Both decks play, as on a real evening.
+async function begin() {
+  begun = true
+  for (const n of [0, 1]) await app.load(n, String(20 + n))
+  for (const n of [0, 1]) app.press(n, 'play')
+}
 addEventListener('pointerdown', () => { presses++ }, true)
 setInterval(() => {
   if (!window.pretend || typeof app === 'undefined' || !app.ready) return
+  if (!begun) begin()
   const at = {}
   for (const one of document.querySelectorAll('#screens button, #lists .item')) at[one.textContent.replace(/[\d,]+$/, '')] = middle(one)
   const row = document.querySelector('.row')
   if (row) at.song = middle(row)
-  out.postMessage(JSON.stringify({ view: app.view, open: app.open, size: [innerWidth, innerHeight], presses, at,
+  out.postMessage(JSON.stringify({ view: app.view, open: app.open, size: [innerWidth, innerHeight], presses, at, rate,
+    playing: [0, 1].filter(n => app.moving(n)).length,
     lists: app.playlists.map(one => [one.name, one.ids.length]), carrying: document.body.classList.contains('carrying'),
     typing: document.activeElement.matches('input'), shell: pretend.shell }))
 }, 100)
@@ -68,6 +85,18 @@ codesign --force --sign - "$app"
 cat > "$work/hand.swift" <<'SWIFT'
 import AppKit
 let all = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] ?? []
+if CommandLine.arguments.last == "screen" {
+    // As large as it goes, up to 1920 points. A window that fills the screen sticks to its edges.
+    let modes = CGDisplayCopyAllDisplayModes(CGMainDisplayID(), nil) as? [CGDisplayMode] ?? []
+    if let best = modes.filter({ $0.width <= 1920 && $0.isUsableForDesktopGUI() }).max(by: { $0.width * $0.height < $1.width * $1.height }) {
+        var change: CGDisplayConfigRef?
+        CGBeginDisplayConfiguration(&change)
+        CGConfigureDisplayWithDisplayMode(change, CGMainDisplayID(), best, nil)
+        CGCompleteDisplayConfiguration(change, .forSession)
+    }
+    print("The screen has \(CGDisplayPixelsWide(CGMainDisplayID())) x \(CGDisplayPixelsHigh(CGMainDisplayID())) points")
+    exit(0)
+}
 guard let mine = all.first(where: { $0[kCGWindowOwnerName as String] as? String == "Decks" && $0[kCGWindowLayer as String] as? Int == 0 }),
       let box = mine[kCGWindowBounds as String] as? [String: Double] else { print("no window"); exit(1) }
 let words = CommandLine.arguments.dropFirst(), n = words.dropFirst().compactMap { Double($0) }
@@ -131,7 +160,7 @@ bounds() { hand window | cut -d' ' -f2-; }
 start() {
     rm -f "$said"
     open "$app"
-    for _ in $(seq 40); do [[ -s $said ]] && break; sleep 0.25; done
+    for _ in $(seq 40); do [[ $(ask "'size' in s") == True ]] && break; sleep 0.25; done
     sleep 1.5
 }
 quit() {
@@ -140,31 +169,40 @@ quit() {
     pkill -x Decks
     return 1
 }
+# The window goes along with the hand. It starts a few points late, because the page is asked first.
 moved() {
     local before after
     before=$(bounds) && hand drag "$2" "$3" $(($2 + 40)) $(($3 + 60)) && sleep 0.6 && after=$(bounds)
     echo "$1: from $before to $after"
-    [[ $(python3 -c "a, b = '$before'.split(), '$after'.split(); print(int(b[0]) - int(a[0]) == 40 and int(b[1]) - int(a[1]) == 60 and a[2:] == b[2:])") == "${4:-True}" ]]
+    if [[ ${4:-} == still ]]; then [[ $before == "$after" ]]; return; fi
+    [[ $(python3 -c "a, b = '$before'.split(), '$after'.split(); print(30 <= int(b[0]) - int(a[0]) <= 40 and 45 <= int(b[1]) - int(a[1]) <= 60 and a[2:] == b[2:])") == True ]]
 }
 
-system_profiler SPDisplaysDataType | grep -i resolution
+hand screen
+sleep 2
 start
-if [[ ! -s $said ]]; then
+if [[ $(ask "'size' in s") != True ]]; then
+    ask s
     screencapture -x "$to/nothing.png"
     result "the page opens" NO
     exit 1
 fi
 echo "Window: $(bounds). Page: $(ask "s['size']"). Middles of the three buttons, from the top left: $(cat "$work/buttons" 2>&1)"
 check "the page has the whole window, also under the title bar" "s['size'][1] == $(bounds | cut -d' ' -f4)"
+check "both decks play" "s['playing'] == 2"
+rate() { sleep 2.2; echo "Pictures a second, $1: $(ask "s['rate']")"; }
+rate "two decks"
 shot two
 if moved "the sidebar" 130 20; then result "the top of the sidebar moves the window" yes; else result "the top of the sidebar moves the window" NO; fi
 if moved "the top bar" 420 12; then result "the empty top bar moves the window" yes; else result "the empty top bar moves the window" NO; fi
 hand click $(at Library)
 check "a click on Library in the title bar opens it" "s['view'] == 'music'"
-if moved "the button" $(at Library) False; then result "a button in the title bar doesn’t move the window" yes; else result "a button in the title bar doesn’t move the window" NO; fi
+if moved "the button" $(at Library) still; then result "a button in the title bar doesn’t move the window" yes; else result "a button in the title bar doesn’t move the window" NO; fi
+rate library
 shot music
 hand key 18 command
 check "Command-1 shows one deck" "s['view'] == 'one'"
+rate "one deck"
 shot one
 hand key 45 command
 check "Command-N begins a new playlist" "s['typing']"

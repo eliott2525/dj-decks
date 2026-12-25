@@ -18,7 +18,7 @@ extern void decks_request(const char *json, const char *selectedFolder);
 // The new page draws the whole window, also under the title bar. The old one can't.
 @property BOOL whole;
 @property(strong) NSEvent *press;
-@property(copy) NSString *view;
+@property(strong) NSString *view;
 @end
 
 static Decks *app;
@@ -73,6 +73,15 @@ static double least(double a, double b) { return a < b ? a : b; }
         [NSUserDefaults.standardUserDefaults setObject:self.view forKey:@"view"];
     }
 }
+
+// An empty toolbar puts the three buttons a bit lower and further in, so they line up with the sidebar. On a full
+// screen it would lie over the page as a bar.
+- (void)toolbar:(BOOL)on {
+    self.window.toolbar = on ? [NSToolbar new] : nil;
+    self.window.toolbarStyle = NSWindowToolbarStyleUnifiedCompact;
+}
+- (void)windowWillEnterFullScreen:(NSNotification *)note { if (self.whole) [self toolbar:NO]; }
+- (void)windowDidExitFullScreen:(NSNotification *)note { if (self.whole) [self toolbar:YES]; }
 
 // The page starts with this screen, also when WebKit starts it again.
 - (void)keep:(NSString *)view {
@@ -191,6 +200,7 @@ static double least(double a, double b) { return a < b ? a : b; }
     if (self.whole) {
         self.window.titlebarAppearsTransparent = YES;
         self.window.titleVisibility = NSWindowTitleHidden;
+        [self toolbar:YES];
         // Below this, two decks and three songs don't fit any more. A small screen still shows the whole window.
         self.window.contentMinSize = (NSSize){least(1180, room.width), least(680, room.height)};
         if (![self.window setFrameUsingName:@"Decks"]) [self.window center];

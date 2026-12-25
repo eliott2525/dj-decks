@@ -1,5 +1,5 @@
 """The window and its sidebar: the three screens, the playlists, and songs that are put on one."""
-from hand import asked, deck, drag, expect, load, opens, picture, run, until
+from hand import asked, deck, drag, expect, load, opens, picture, run, until, work
 
 OWN = ['Friday at the Cellar', 'Warm-up', 'Closing', 'Everything from the last three summers that still works', 'Empty']
 
@@ -202,7 +202,6 @@ def test_a_name_that_is_typed_is_saved_when_decks_quits(page):
 
 
 def test_delete_and_back(page):
-    page.locator('#own .pl').nth(1).hover()
     more = page.get_by_role('button', name='More for Warm-up')
     expect(more).to_have_css('opacity', '0')
     row(page, 'Warm-up').hover()
@@ -423,6 +422,28 @@ def test_many_playlists_cost_little(page):
     assert cost < 30
     # Only the pictures that can be seen are read.
     assert len(asked(page, 'cover')) < 260, len(asked(page, 'cover'))
+
+
+@opens(before=MANY)
+def test_the_pictures_keep_up(page):
+    load(page, 0, 20)
+    load(page, 1, 21)
+    until(page, 'app.decks[0] && app.decks[1]')
+    page.evaluate("app.press(0, 'play'); app.press(1, 'play')")
+    until(page, 'app.moving(0) && app.moving(1)')
+    slowest = {}
+    for view in ['one', 'music', 'two']:
+        page.evaluate('view => app.show(view)', view)
+        slowest[view] = work(page, 1)
+    # Songs in the hand at the lower edge of the sidebar, which goes along.
+    lists = page.locator('#lists').bounding_box()
+    songs(page, None, ['7', '8'], 100, lists['y'] + lists['height'] - 4)
+    slowest['carry'] = work(page, 1)
+    page.keyboard.press('Escape')
+    page.mouse.up()
+    for what, (pictures, mean, worst) in slowest.items():
+        print(f'        {what}: {pictures:.0f} pictures a second, {mean:.1f} ms of work for each, {worst:.1f} ms at worst')
+        assert mean < 8, what
 
 
 @opens(size=(1180, 760))
