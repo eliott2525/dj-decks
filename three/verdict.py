@@ -651,14 +651,14 @@ def code(checks):
 # What the judge also finds when a computer has no time for the programs, and how long it may last then, on top of the standstill.
 # Everything else must be right even then. The names are the ones in `three/sets/src/judge/mod.rs`. The judge knows the
 # standstills itself, and has left out what a short one explains.
-BLOCKS = "the card gets every block that it asks for"
+BLOCKS, CLOCKS = "the card gets every block that it asks for", "the clocks are corrected"
 NEEDS_TIME = {
     BLOCKS: 0.01,
     "no piece is missing or in the wrong place without a reason": HEARD_AGAIN,
     "no sound ends without a reason": HEARD_AGAIN,
     "the room isn't silent without a reason": HEARD_AGAIN,
     "a player whose slider is up is heard": HEARD_AGAIN,
-    "the clocks are corrected": 1.0,
+    CLOCKS: 0.0,
     "everything is back soon after a failure": BACK,
     "the mixer says what is missing": SAYS,
 }
@@ -688,6 +688,10 @@ def _excused(evening, check, later):
     """Whether the computer stood still at each moment of this check. One standstill excuses its own moment, and nothing else."""
     if check["what"] not in NEEDS_TIME or not (moments := _moments(check, later)):
         return False
+    if check["what"] == CLOCKS:
+        # A block that is made late is as far from its line as the computer stood still just then. Here `lasts` is what is more
+        # than the judge allows.
+        return all(STOOD_BLOCK <= (stood := evening.stood(at - JUST_BEFORE, at + JUST_AFTER)) and lasts <= stood for at, lasts in moments)
     return all(
         (evening.late_pieces(at, at + max(0.0, lasts - AROUND)) or check["what"] == BLOCKS and _lost_a_block(evening, at, lasts))
         and lasts <= NEEDS_TIME[check["what"]] + evening.still(at - AROUND, at + max(AROUND, lasts))

@@ -465,7 +465,9 @@ impl Judge {
                     }
                     worst = worst.max(second.worst.abs());
                     if second.worst.abs() > FAR {
-                        far.add(second.at, || format!("{c:?} {:.0} frames", second.worst));
+                        // By how much, as a time: a standstill that is shorter explains nothing.
+                        let more = f64::from(second.worst.abs() - FAR) / f64::from(self.rate);
+                        far.add_long(second.at, more, || format!("{c:?} {:.0} frames", second.worst));
                     }
                 }
                 // Half a minute of blocks. In less, the clock of a player may just have changed.
@@ -811,8 +813,12 @@ mod tests {
         judge.delays[0] = vec![Second { blocks: 1, ..Second::default() }; 40];
         judge.delays[0][35].worst = 300.0;
         judge.end = 60 * S;
-        let text = judge.finish().to_string();
+        let said = judge.finish();
+        let text = said.to_string();
         assert!(text.contains("NO  the clocks") && text.contains("?   the delay stays the same: NOT"), "{text}");
+        // 60 frames more than one block may be away.
+        let clocks = said.checks.iter().find(|one| one.what == check::RESERVE).unwrap();
+        assert_eq!(clocks.lasts, [60.0 / 48_000.0]);
     }
 
     /// A player that was started and never comes is missed, also when nobody has ever heard it.

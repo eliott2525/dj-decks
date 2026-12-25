@@ -466,6 +466,11 @@ class Verdicts(unittest.TestCase):
         ]:
             self.assertIs(self.replayed(stands, judge).right, False, (stands, judge))
         self.assertIsNone(self.replayed(both, one(silent, measured="1 times, at 0:00:28.000 the room for 40.0 ms")).right)
+        # A block is as far away as the standstill was long, just then and not a little before.
+        clocks = lambda at, lasts: one(verdict.CLOCKS, at=[at], lasts=[lasts])
+        for at, lasts, right in [(25.0, 0.0006, None), (25.01, 0.0059, None), (25.0, 0.0061, False), (25.1, 0.0006, False), (24.9, 0.0006, False)]:
+            self.assertIs(self.replayed(both, clocks(at, lasts)).right, right, (at, lasts))
+        self.assertIs(self.replayed((), clocks(25.0, 0.0)).right, False)
         # The cable of B is back at 21 s.
         back = lambda lasts: one("everything is back soon after a failure", at=[21.0], lasts=[lasts])
         self.assertIsNone(self.replayed([(22.0, 0.9)], back(1.5)).right)
