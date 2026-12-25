@@ -192,6 +192,40 @@ fn a_stick_that_hangs_and_is_pulled_lets_the_dj_go_on() {
     stick.until("the song is there", 10.0, |seen| seen.track().is_some());
 }
 
+/// A stick that never answers again. The DJ puts in another one, and that one must work: its songs come and one plays.
+#[test]
+fn another_stick_works_while_the_first_one_hangs_for_ever() {
+    for during_the_load in [true, false] {
+        let mut stick = Stick::new("hangs_for_ever");
+        let other = folder("the_other_stick");
+        put(&other, "other.wav", &wav(30.0));
+        stick.ready();
+        if during_the_load {
+            stick.choose(0);
+            stick.until("the first song is there", 10.0, |seen| seen.track().is_some() && seen.at("/coming").is_null());
+            stick.robot.all(&["tap play", "wait 200"]);
+            stick.hang(true);
+            stick.choose(2);
+            stick.robot.wait(700);
+            assert!(stick.robot.state().plays(), "the music goes on\n{}", stick.robot.story());
+        } else {
+            stick.hang(true);
+            stick.robot.wait(700);
+        }
+        stick.robot.say(&format!("folder {}", other.display()));
+        stick.until("the other stick is read", 5.0, |seen| {
+            seen.text("/source/is") == "ready" && seen.count("/source/songs") == 1
+        });
+        let load = stick.robot.state().at("/deck/load").as_i64().unwrap_or(0);
+        stick.choose(0);
+        let landed = |seen: &Seen| seen.at("/deck/load").as_i64().unwrap_or(0) > load;
+        stick.until("the song of the other stick is there", 10.0, landed);
+        stick.robot.all(&["tap play", "wait 500"]);
+        let seen = stick.robot.state();
+        assert!(seen.plays() && seen.text("/deck/track/title") == "other", "{}", seen.at("/deck"));
+    }
+}
+
 /// N3: pulled out while the folder is read, and put back, many times.
 #[test]
 fn pulled_out_while_the_folder_is_read() {

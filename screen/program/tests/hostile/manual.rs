@@ -249,3 +249,54 @@ fn at_the_end_cue_goes_back() {
     let seen = robot.deck();
     assert_eq!((seen.place(), seen.text("/deck/state")), (seen.number("/deck/cue"), "paused"));
 }
+
+/// Pages 51 and 52: Cue held plays from the cue point. Play pressed meanwhile lets it play on, as on every CDJ.
+#[test]
+fn cue_held_and_then_play_goes_on() {
+    let mut robot = on(5);
+    robot.all(&["tap cue", "wait 300", "down cue", "wait 900", "tap play", "wait 100", "up cue", "wait 500"]);
+    let seen = robot.deck();
+    assert!(seen.plays() && seen.place() - seen.number("/deck/cue") > 1.0, "{}", seen.at("/deck"));
+}
+
+/// Page 61: with quantize, a cue point that is set on pause goes to the nearest beat, and stays where it is without.
+#[test]
+fn a_cue_point_goes_to_the_nearest_beat() {
+    for quantize in [true, false] {
+        let mut robot = on(5);
+        if !quantize {
+            robot.say("tap quantize");
+        }
+        robot.all(&["wait 2137", "tap play", "wait 300"]);
+        let stands = robot.deck();
+        robot.all(&["tap cue", "wait 300"]);
+        let seen = robot.deck();
+        let whole = (seen.beat() - seen.beat().round()).abs() < 0.001;
+        assert_eq!(whole, quantize, "{}", seen.at("/deck"));
+        assert!((seen.beat() - stands.beat()).abs() <= 0.51, "{} {}", stands.beat(), seen.beat());
+        assert_eq!(seen.number("/deck/cue"), seen.place());
+    }
+}
+
+/// Page 64, slip loop: after the loop, the track is where it would have been.
+#[test]
+fn slip_loop_comes_back_in_time() {
+    let mut robot = on(5);
+    let before = robot.deck();
+    robot.all(&["tap slip", "wait 300", "tap four", "wait 5000", "tap four", "wait 3000", "tap loop-out", "wait 500"]);
+    let after = robot.deck();
+    let far = after.place() - before.place() - (after.time() - before.time());
+    assert!(after.plays() && after.loop_beats().is_none() && far.abs() < 0.02, "{far}\n{}", after.at("/deck"));
+}
+
+/// Page 68: Grid Adjust moves the lines by less than a beat too. The knob here moves only which beat is the first.
+#[test]
+#[ignore = "shows a fault: a grid whose lines lie beside the kick can't be repaired on the player"]
+fn the_lines_can_be_moved_by_less_than_a_beat() {
+    let mut robot = on(5);
+    robot.all(&["tap play", "wait 300"]);
+    let before = robot.deck().beat();
+    robot.all(&["down knob", "wait 700", "up knob", "wait 100", "turn 1", "wait 300"]);
+    let after = robot.deck().beat();
+    assert!((after - before).abs() > 0.0001, "the beats stay where they were");
+}

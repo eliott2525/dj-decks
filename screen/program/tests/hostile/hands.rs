@@ -71,6 +71,8 @@ struct Hands {
     before: Option<Seen>,
     /// How often the deck was seen to play, to know that these hands do something.
     plays: usize,
+    /// How high the picture is. With the drawn controls around the screen, a finger can hit Play, Cue and the wheel too.
+    high: u64,
     /// The source can go away.
     folder: Option<String>,
     there: bool,
@@ -94,6 +96,7 @@ impl Hands {
             chosen: far,
             before: None,
             plays: 0,
+            high: 720,
             folder: None,
             there: true,
         }
@@ -103,6 +106,9 @@ impl Hands {
         let now = self.robot.say(order).time();
         if order.ends_with("play") {
             self.play = now;
+        }
+        if self.high > 720 && ["finger", "touch", "scroll"].iter().any(|name| order.starts_with(name)) {
+            (self.play, self.cue) = (now, now);
         }
         if order.starts_with("board") && (order.ends_with("cue") || order.ends_with("plug")) {
             self.releases += 1;
@@ -176,11 +182,14 @@ impl Hands {
                 self.say(&format!("turn {steps} {rate}"));
             }
             55..=69 => {
-                let (x, y) = (dice.roll(1280), dice.roll(720));
-                if dice.often(70) {
+                let (x, y) = (dice.roll(1280), dice.roll(self.high));
+                if self.high > 720 && dice.often(20) {
+                    let down = dice.roll(400) as i64 - 200;
+                    self.say(&format!("scroll {x} {y} {down}"));
+                } else if dice.often(70) {
                     self.say(&format!("finger {x} {y}"));
                 } else {
-                    let (to_x, to_y, ms) = (dice.roll(1280), dice.roll(720), dice.one(&[0, 30, 200, 500]));
+                    let (to_x, to_y, ms) = (dice.roll(1280), dice.roll(self.high), dice.one(&[0, 30, 200, 500]));
                     for order in [
                         format!("touch down {x} {y}"),
                         format!("wait {ms}"),
@@ -418,6 +427,19 @@ fn random_hands_on_made_up_songs() {
         robot.wait(100);
         eprintln!("seed {seed}");
         Hands::new(robot, seed).script(120);
+    }
+}
+
+/// The same with the controls that the window draws: its wheel, its slider and its buttons.
+#[test]
+fn random_hands_on_the_drawn_controls() {
+    for seed in seeds(12) {
+        let mut robot = Robot::start(&["--songs", "40", "--scale", "0.1", "--body"]);
+        robot.wait(100);
+        eprintln!("seed {seed}");
+        let mut hands = Hands::new(robot, 2000 + seed);
+        hands.high = (deck_face::OVER + 720.0 + deck_face::BELOW) as u64;
+        hands.script(120);
     }
 }
 
