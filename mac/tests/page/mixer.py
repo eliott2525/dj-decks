@@ -316,9 +316,9 @@ def test_the_line_of_the_effects_stays_until_it_is_closed(page):
     expect(fx).to_have_attribute('aria-pressed', 'false')
 
 
-@opens(before="""() => { window.told = []; window.decksEffects = true
-  window.webkit.messageHandlers.window = { postMessage: words => { told.push(words) } } }""", begins=SHOWN)
+@opens(before='() => { window.decksEffects = true }', begins=SHOWN)
 def test_the_mac_keeps_the_line_for_the_next_start(page):
+    page.evaluate('() => { window.told = []; webkit.messageHandlers.window = { postMessage: words => { told.push(words) } } }')
     expect(page.locator('#effects')).to_be_visible()
     for _ in range(2):
         page.locator('[aria-controls=effects]').click()

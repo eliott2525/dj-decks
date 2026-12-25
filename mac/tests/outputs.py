@@ -61,12 +61,12 @@ class Session(mix.Session):
         for title, bpm in [('Alpha', 120), ('Beta', 125)]:
             await self.ask('edit', id=ids[title], field='grid', value={'first': 0, 'bpm': bpm, 'bar': True})
         await self.open()
-        self.goes, self.sheet, self.sure = page.locator('.goes'), page.locator('.sheet.out'), page.locator('.sure')
-        self.news = page.locator('.news')
-        self.yes = self.sure.get_by_text('Yes, only my headphones')
+        self.goes, self.pop, self.sure = page.locator('#output'), page.locator('#sound .pop'), page.locator('.sure')
+        self.news = page.locator('.news b')
+        self.yes = self.sure.get_by_text('Only my headphones')
         await page.evaluate('ids => app.load(0, ids.Alpha).then(() => app.load(1, ids.Beta))', ids)
         await expect(self.goes).to_contain_text('Test headphones')
-        await expect(self.goes).to_contain_text('Room')
+        await self.plays_room('Test headphones')
         near(await self.heard(), 0, 0, 0, 0)
         return self
 
@@ -74,6 +74,10 @@ class Session(mix.Session):
         self.waiting.clear()
         await self.page.goto((APP / 'window/index.html').as_uri())
         await until(self.page, 'app.ready && app.state')
+
+    async def plays_room(self, name):
+        """What the button with the output says to a screen reader. For the eyes, only the name is there."""
+        await expect(self.goes).to_have_attribute('aria-label', f'Sound output: {name}, Room only')
 
     def place(self, name):
         return self.page.locator('.places button', has_text=name)
@@ -90,13 +94,12 @@ class Session(mix.Session):
         """The next song plays, and only in the headphones. Its volume is closed. The window offers a way for them."""
         await self.play(1)
         await named(self.page, 'Headphones, deck B').click()
-        await expect(self.sheet).to_be_visible()
+        await expect(self.pop).to_be_visible()
 
     async def chosen(self, name):
         """A click on an output, and Play. Whatever was there before, the room hears nothing of B."""
         await self.place(name).click()
-        await expect(self.goes).to_contain_text(name)
-        await expect(self.goes).to_contain_text('Room')
+        await self.plays_room(name)
         await self.play(1)
         near(await self.heard(), 0, 0, 0, 0)
 
@@ -115,10 +118,10 @@ async def headphones_and_room(s):
     assert max(abs(a - b) for a, b in zip(room, cued)) < 1e-4, (room, cued)
     # A double-click asks the question and doesn't answer it.
     await plays('phones').dblclick()
-    await expect(sure).to_contain_text('If a speaker plays Test headphones too, everyone hears your next song.')
+    await expect(sure).to_contain_text('On speakers, everyone would hear your next song.')
     near(await s.heard(), .39, .39, 0, 0)
     await s.picture('question')
-    await sure.get_by_text('No, keep the room').click()
+    await sure.get_by_text('Cancel').click()
     await expect(sure).to_be_hidden()
     near(await s.heard(), .39, .39, 0, 0)
     await plays('phones').focus()
@@ -131,7 +134,7 @@ async def headphones_and_room(s):
 
     await plays('phones').click()
     await s.yes.click()
-    await expect(s.goes).to_contain_text('Phones, no room')
+    await expect(s.goes).to_contain_text('Headphones mix')
     near(await s.heard(), .127, .127, 0, 0)
     await s.picture('headphones')
     await plays('split').click()
@@ -175,24 +178,25 @@ async def cables(s):
     await s.place('Test interface').click()
     await expect(s.goes).to_contain_text('Test interface')
     for to in ['phones', 'split']:
-        await expect(plays(to)).to_be_disabled()
+        await expect(plays(to)).to_be_hidden()
     await plays('separate').click()
-    await expect(s.goes).to_contain_text('Room and phones')
+    await expect(s.goes).to_have_attribute('aria-label', 'Sound output: Test interface, Room and headphones apart')
     near(await s.heard(), 0, 0, .127, .127)
     await page.keyboard.press('Escape')
     await s.picture('separate')
     print('Four channels: the headphones have 3 and 4, and the room hears nothing of them')
 
     await s.ask('mixTest', device='interface', channels=2)
-    await expect(s.sheet).to_be_visible()
-    await expect(s.goes).to_contain_text('No sound')
-    await expect(s.news).to_have_text('Test interface was disconnected or changed. Both decks are paused. Choose where the sound goes.')
+    await expect(s.pop).to_be_visible()
+    await expect(s.goes).to_have_text('Choose an output')
+    await expect(s.news).to_have_text('Test interface was disconnected or changed.')
+    await expect(s.pop).to_contain_text('Both decks are paused at their place. Choose where the sound goes.')
     await expect(page.locator('.plays')).to_be_hidden()
     near(await s.heard(1.2), 0, 0, 0, 0)
     await s.picture('lost')
     await s.chosen('Test interface')
     # The headphones were in use, so the sheet stays and offers them.
-    await expect(s.sheet).to_be_visible()
+    await expect(s.pop).to_be_visible()
     await expect(s.news).to_have_text('The room plays on Test interface. Press Play to go on.')
     await plays('phones').click()
     await expect(s.sure).to_be_visible()
@@ -200,14 +204,15 @@ async def cables(s):
     # The cable is pulled while the question is open.
     await s.ask('mixTest', device='interface', plugged=False)
     await expect(s.sure).to_be_hidden()
-    await expect(s.goes).to_contain_text('No sound')
+    await expect(s.goes).to_have_text('Choose an output')
     await s.ask('mixTest', device='interface', plugged=True)
     await expect(s.place('Test interface')).to_be_visible()
     near(await s.heard(1.2), 0, 0, 0, 0)
     await s.chosen('Test speakers')
     await s.goes.click()
-    await expect(plays('phones')).to_be_disabled()
-    await expect(plays('phones')).to_contain_text('is a loudspeaker')
+    for to in ['phones', 'split', 'separate']:
+        await expect(plays(to)).to_be_hidden()
+    await expect(page.locator('.never')).to_contain_text('is a loudspeaker')
     await s.picture('speakers')
     print('Fewer channels, a pulled cable, and the cable back: silent each time, until an output is chosen. Then the room')
 
@@ -221,7 +226,7 @@ async def changes(s):
     near(await s.heard(), .127, .127, 0, 0)
     await page.keyboard.press('Escape')
     await s.ask('mixTest', device='ears', rate=48000)
-    await expect(s.goes).to_have_class('goes unread')
+    await expect(s.goes).to_have_class('opens unread')
     near(await s.heard(), 0, 0, 0, 0)
     await s.goes.click()
     await expect(s.news).to_contain_text('You hear the room again, without Cue.')
@@ -238,7 +243,7 @@ async def changes(s):
     await expect(s.place('Test headphones')).to_be_visible()
     near(await s.heard(1.2), 0, 0, 0, 0)
     await s.place('Test headphones').click()
-    await expect(s.goes).to_contain_text('Room')
+    await s.plays_room('Test headphones')
     await named(page, 'Volume, deck B').press('End')
     near(await s.heard(), 0, 0, 0, 0)
     await s.play(1)
