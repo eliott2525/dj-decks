@@ -132,8 +132,7 @@ shot start
 
 echo "== A folder"
 press "Add music"
-# Nothing touches the mouse or the keys until the panel stands there. On a Mac with Intel and macOS 26 it came only with the
-# next movement of the mouse (run 51729649522), and typing hid that.
+# Nothing touches the mouse or the keys until the panel stands there. Typing right away would hide one that comes late.
 from=$SECONDS
 if reads "music to analyse" 20; then
     result "the panel for folders comes by itself" "yes, seen after $((SECONDS - from)) seconds"

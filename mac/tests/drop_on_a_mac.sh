@@ -103,16 +103,22 @@ drop "Quiet Hour" "$music/Quiet Hour.wav" "a song from Finder is dropped on the 
 drop "Bought today" "$music/Bought today" "a folder from Finder is dropped on the window"
 [[ $(hand words) == *"Drop it to add"* ]] && result "the window is free again" "NO" || result "the window is free again" yes
 
+# On GitHub's Intel Macs with macOS 26, making an NSOpenPanel waits for the panel service of macOS itself, from 15 seconds to
+# more than 120, and it is the same however the page asks for it (run 51730658816). On Apple Silicon it takes about a
+# second. window_on_a_mac.sh looks at that one in the packed app.
+if [[ $(uname -m) == x86_64 && $(sw_vers -productVersion) == 26* ]]; then
+    echo "NOT TRIED: the panel. macOS 26 on this Intel Mac takes minutes to open one."
+    pkill -f "^$app/Contents/MacOS/Decks"
+    exit $missed
+fi
 echo "== The panel"
 script 'tell application "Finder" to close every window' > /dev/null
 open "$app"
 sleep 1
 rm -f "$got"
 hand click "Add music"
-# The first panel of a Mac that has just started: macOS 26 held the whole window for 55 seconds on a slow one with Intel.
-# The page had its click at once (run 51729099525).
 from=$SECONDS opens=NO
-while ((SECONDS - from < 120)); do
+while ((SECONDS - from < 30)); do
     sleep 1
     [[ $(hand words) == *"music to analyse"* ]] && opens="yes, after $((SECONDS - from)) seconds" && break
 done
