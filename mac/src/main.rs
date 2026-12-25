@@ -187,7 +187,7 @@ impl App {
                         }
                         Err(why) => Err(why),
                     },
-                    Ok(catalog) if request.op == "mixLoad" => {
+                    Ok(catalog) if matches!(request.op.as_str(), "mixLoad" | "mixHear") => {
                         let found = catalog.song(request.id());
                         decks.song(request, found);
                         continue;
@@ -323,7 +323,7 @@ impl App {
                 let heard = mix::test(&request.args);
                 request.reply(Ok(heard));
             }
-            "mixLoad" => self.library(request),
+            "mixLoad" | "mixHear" => self.library(request),
             op if op.starts_with("mix") => self.mix.page(request),
             "audio" | "stop" | "frames" => {
                 if request.op != "frames" {
