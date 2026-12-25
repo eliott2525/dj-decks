@@ -73,6 +73,7 @@ struct Room {
     passes: Passes,
     told: Receiver<Told>,
     send: std::sync::mpsc::Sender<Told>,
+    looks: Arc<Mutex<Vec<(&'static str, Value)>>>,
 }
 
 enum Ears {
@@ -107,12 +108,29 @@ impl Room {
             wanted: Box::new(move || want.lock().unwrap().clone()),
             tell: Box::new(move |event| drop(events.send(Told::Event(event)))),
         });
-        Self { f, ear, wanted, passes, told, send }
+        Self { f, ear, wanted, passes, told, send, looks: Arc::default() }
     }
 
+    /// The answer comes without what the look found, which has tests of its own.
     fn begin(&self, name: &'static str, look: Look) {
-        let send = self.send.clone();
-        self.passes.begin(look, Box::new(move |answer| drop(send.send(Told::Reply(name, answer)))));
+        self.passes.begin(look, self.reply(name));
+    }
+
+    fn reply(&self, name: &'static str) -> Reply {
+        let (send, looks) = (self.send.clone(), self.looks.clone());
+        Box::new(move |mut answer| {
+            if let Some(look) = answer.as_mut().ok().and_then(|answer| answer.as_object_mut()?.remove("look")) {
+                looks.lock().unwrap().push((name, look));
+            }
+            drop(send.send(Told::Reply(name, answer)));
+        })
+    }
+
+    /// What the look of this answer found.
+    fn look(&self, name: &str) -> Value {
+        let mut looks = self.looks.lock().unwrap();
+        let place = looks.iter().position(|(whose, _)| *whose == name).expect("it looked for nothing");
+        looks.remove(place).1
     }
 
     fn choose(&self, name: &'static str) {
@@ -428,7 +446,7 @@ fn a_folder_doesnt_wait_for_what_nobody_asked_for() {
 fn whoever_asks_while_it_works_gets_an_answer() {
     let room = Room::new(6, Ears::Good);
     room.choose("choose");
-    room.choose("too much");
+    room.begin("too much", Look::All);
     room.begin("new page", Look::Nowhere);
     assert_eq!(room.next_reply(), Told::Reply("too much", Err(BUSY.into())));
     let done = json!({"stopped": false, "warnings": []});
@@ -532,9 +550,7 @@ fn an_export_at_the_very_end_of_a_pass_loses_nothing() {
         (now.doing, now.yields, now.stop) = (Doing::Quick, true, stop.clone());
         drop(now);
         let turn = room.passes.export().unwrap();
-        let send = room.send.clone();
-        let reply = Box::new(move |answer| drop(send.send(Told::Reply(name, answer))));
-        room.passes.ended(Ok(json!({"stopped": stopped, "warnings": [warning]})), reply, &stop);
+        room.passes.ended(Ok(json!({"stopped": stopped, "warnings": [warning]})), room.reply(name), &stop);
         turn
     };
     // It has read `stop` for the last time before the export came.
@@ -567,18 +583,14 @@ fn an_export_at_the_very_end_of_a_pass_loses_nothing() {
     room.passes.ended(Ok(json!({"stopped": true, "warnings": []})), reply, &stop);
     assert_eq!(room.next(), Told::Reply("stopped", Ok(json!({"stopped": true, "warnings": ["Three broke."]}))));
     // Or it gives way to a folder, which tells it then.
-    let send = |name| -> Reply {
-        let send = room.send.clone();
-        Box::new(move |answer| drop(send.send(Told::Reply(name, answer))))
-    };
     let mut now = room.passes.lock();
     (now.doing, now.yields, now.stop) = (Doing::Quick, true, stop.clone());
-    now.next = Some((Look::All, send("folder")));
+    now.next = Some((Look::All, room.reply("folder")));
     // The end is made by hand, so the thread of the passes must not begin with the folder before it.
     now.export = Some(stop.clone());
     let turn = Turn { passes: room.passes.clone(), stop: stop.clone() };
     drop(now);
-    room.passes.ended(Ok(json!({"stopped": true, "warnings": ["Four broke."]})), send("start"), &stop);
+    room.passes.ended(Ok(json!({"stopped": true, "warnings": ["Four broke."]})), room.reply("start"), &stop);
     assert_eq!(room.next(), Told::Reply("start", Ok(json!({"stopped": true, "warnings": []}))));
     drop(turn);
     let folder = Told::Reply("folder", Ok(json!({"stopped": false, "warnings": ["Four broke."]})));
@@ -642,4 +654,116 @@ fn a_stop_ends_the_export_alone_and_the_end_ends_all() {
     drop(turn);
     thread::sleep(Duration::from_millis(50));
     assert_eq!(room.ear.begun.lock().unwrap().len(), begun);
+}
+
+/// Bought songs that are dropped on the window while a large folder is prepared. The large one goes on afterwards, and
+/// whoever waits for it hears of its real end.
+#[test]
+fn new_music_doesnt_wait_for_other_music() {
+    let room = Room::new(40, Ears::Good);
+    room.choose("large");
+    room.until(|told| matches!(told, Told::Event(Event::Song(_))));
+    let (bought, single) = (room.f.root.join("bought"), room.f.root.join("Downloads"));
+    put(&bought, 50);
+    put(&single, 51);
+    put(&single, 52);
+    let file = single.join("51.wav");
+    room.begin("bought", Look::These { places: vec![bought, file.clone()], all: false });
+    let before = room.until(|told| matches!(told, Told::Event(Event::Progress(news)) if news["stage"] == "Scanning"));
+    let told = room.until(|told| matches!(told, Told::Reply(..)));
+    assert_eq!(told.last(), Some(&Told::Reply("large", Ok(json!({"stopped": false, "warnings": []})))));
+    assert_eq!(room.next(), Told::Reply("bought", Ok(json!({"stopped": false, "warnings": []}))));
+    assert_eq!(room.ready(), (42, 0), "and not the other file beside the one that was dropped");
+    let (ready, new) = (songs(&told), [room.id(50), room.id(51)]);
+    // Three songs are worked on at once.
+    let last = new.map(|id| ready.iter().position(|one| *one == id).unwrap()).into_iter().max().unwrap();
+    assert!(last < 6 && ready.len() > 10 && songs(&before).len() < 30, "{last} of {}", ready.len());
+    assert_eq!(room.home().single_files().unwrap(), [file]);
+    let look = room.look("bought");
+    assert_eq!((&look["new"], &look["troubles"]), (&json!(42), &json!([])));
+}
+
+/// The folder was dropped while an export runs, or just before the owner stopped everything.
+#[test]
+fn new_music_is_never_forgotten() {
+    let room = Room::new(3, Ears::Good);
+    let turn = room.passes.export().unwrap();
+    turn.ready();
+    room.choose("choose");
+    room.nothing_more();
+    drop(turn);
+    room.until_reply("choose");
+    assert_eq!(room.ready(), (3, 0));
+    room.passes.finish();
+
+    let more = room.f.root.join("more");
+    for number in 20..30 {
+        put(&more, number);
+    }
+    let places = crate::library::chosen(&room.f.dir, std::slice::from_ref(&more), &Value::Null).unwrap();
+    let turn = room.passes.export().unwrap();
+    room.begin("more", Look::These { places, all: false });
+    room.passes.cancel_all();
+    assert_eq!(room.until_reply("more").1["stopped"], true);
+    drop(turn);
+    assert_eq!(room.home().folders().unwrap(), [room.f.music.clone()]);
+    room.begin("go on", Look::Nowhere);
+    assert_eq!(room.until_reply("go on").1["stopped"], false);
+    assert_eq!((room.ready().0, room.home().folders().unwrap().len()), (13, 2));
+    assert!(!room.f.dir.join("pending-folders.json").exists());
+}
+
+/// A stop in the middle of a look, and the rest of the folder comes with the next pass.
+#[test]
+fn a_look_that_was_stopped_goes_on() {
+    let room = Room::new(400, Ears::Missing);
+    room.choose("choose");
+    let begun = |told: &Told| matches!(told, Told::Event(Event::Progress(news)) if news["total"] == 400);
+    room.until(begun);
+    room.passes.cancel();
+    assert_eq!(room.until_reply("choose").1["stopped"], true);
+    let known = room.home().entries().unwrap().len();
+    room.begin("rest", Look::Nowhere);
+    let (_, result) = room.until_reply("rest");
+    assert_eq!((&result["stopped"], room.ready().0), (&json!(false), 400), "{known} at the stop");
+}
+
+/// The window looks for new music by itself when it opens. It gives way to everything, and a disk that isn't connected is
+/// no news.
+#[test]
+fn a_quiet_look_finds_new_songs_and_disturbs_nobody() {
+    let room = Room::new(3, Ears::Missing);
+    let more = room.f.root.join("more");
+    put(&more, 20);
+    room.choose("choose");
+    room.begin("more", Look::Folder(more.clone()));
+    room.until_reply("choose");
+    room.until_reply("more");
+    room.look("more");
+    room.begin("nothing new", Look::Quietly);
+    let (told, _) = room.until_reply("nothing new");
+    assert!(
+        songs(&told).is_empty()
+            && !told
+                .iter()
+                .any(|told| { matches!(told, Told::Event(Event::Progress(news)) if news["stage"] == "Analysing") })
+    );
+    assert_eq!(room.look("nothing new")["changed"], 0);
+
+    fs::rename(&more, room.f.root.join("away")).unwrap();
+    put(&room.f.music, 30);
+    fs::write(room.f.music.join("broken.mp3"), "no music").unwrap();
+    room.begin("quiet", Look::Quietly);
+    let (told, result) = room.until_reply("quiet");
+    assert_eq!((songs(&told), &result["warnings"]), (vec![room.id(30)], &json!([])));
+    let look = room.look("quiet");
+    assert_eq!((&look["new"], &look["changed"], &look["places"]), (&json!(1), &json!(1), &json!([room.f.music])));
+    let kinds: Vec<_> = look["troubles"].as_array().unwrap().iter().map(|one| one["kind"].as_str().unwrap()).collect();
+    assert_eq!(kinds, ["file", "away"]);
+
+    // The owner asks for the same meanwhile, and hears of the disk.
+    room.begin("quiet", Look::Quietly);
+    room.begin("asked", Look::All);
+    let (_, result) = room.until_reply("asked");
+    assert!(result["warnings"].to_string().contains("Check its disk"), "{result}");
 }

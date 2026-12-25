@@ -43,6 +43,7 @@ void decks_interrupt(void) {}
 void decks_request(const char *json, const char *folder) {
     [[NSString stringWithUTF8String:json] writeToFile:@"$said" atomically:YES encoding:NSUTF8StringEncoding error:nil];
 }
+void decks_chosen(const char *json, const char *const *places, unsigned long count) {}
 int main(void) {
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 2 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
         NSWindow *window = NSApp.mainWindow ?: NSApp.windows.firstObject;
@@ -58,7 +59,7 @@ int main(void) {
 }
 OBJC
 xcrun clang -fobjc-arc -fblocks -Wall -Wno-undeclared-selector -Werror ${EDGE_FLAGS:-} -o "$inside/MacOS/Decks" \
-    "$here/native/window.m" "$work/program.m" -framework AppKit -framework WebKit || exit 1
+    "$here/native/window.m" "$here/native/drop.m" "$work/program.m" -framework AppKit -framework WebKit || exit 1
 sed 's/dj-decks.prep/dj-decks.edge/' "$here/native/Info.plist" > "$inside/Info.plist"
 cp "$here/native/Decks.icns" "$inside/Resources/"
 codesign --force --sign - "$app"

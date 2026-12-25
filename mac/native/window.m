@@ -5,6 +5,7 @@
 #import <AppKit/AppKit.h>
 #import <WebKit/WebKit.h>
 #endif
+#import "drop.h"
 
 extern void decks_interrupt(void);
 extern void decks_request(const char *json, const char *selectedFolder);
@@ -37,6 +38,7 @@ static double least(double a, double b) { return a < b ? a : b; }
         [self hand:message.body];
         return;
     }
+    if ([message.name isEqualToString:@"choose"]) return decks_choose(self.window, message.body);
     NSString *json = message.body;
     BOOL export = [message.name isEqualToString:@"exportTo"];
     if (export || [message.name isEqualToString:@"choose"]) {
@@ -203,7 +205,7 @@ static double least(double a, double b) { return a < b ? a : b; }
         [self.window setFrameAutosaveName:@"Library"];
         [self.window center];
     }
-    self.web = [[WKWebView alloc] initWithFrame:frame configuration:config];
+    self.web = [[MusicView alloc] initWithFrame:frame configuration:config];
     self.web.navigationDelegate = self;
     self.window.contentView = self.web;
     [self.window makeFirstResponder:self.web];
