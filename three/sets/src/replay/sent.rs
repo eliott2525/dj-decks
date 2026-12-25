@@ -8,7 +8,9 @@
 //! - **Which blocks it left out**, because it was frozen or got no processor. The sound goes on where it was, and everything
 //!   later is late by whole blocks. The moments at which the pieces came show it: from then on, all of them come later.
 //!
-//! With these two, the calculated deck has to make every number that the player has sent.
+//! With these two, the calculated deck has to make every number that the player has sent. Only when all processors are taken, a
+//! third thing happens: the thread that reads the hands sleeps for longer than the 6.3 ms that the player waits, and what the
+//! hand did on the wheel in that time counts with the next block. Nothing shows that, so it is found by trying too.
 //!
 //! What moves a press after a hole? **When blocks were left out, the player holds every press back until four blocks in a row
 //! agree about the new time, so a press right before or after a hole counts up to 15 ms after the end of the hole, and from
@@ -22,7 +24,7 @@
 //! and isn't called a fault.
 
 use crate::deck::{Deck, Shelf, Sound, moment};
-use crate::plan::{Life, Plan, Song, Step};
+use crate::plan::{Do, Life, Plan, Song, Step};
 use crate::same::Hash;
 use crate::{PIECE, RATE};
 use mixer_core::{Channel, Frame, SILENCE};
@@ -75,6 +77,8 @@ pub struct Sent {
     pub placed: usize,
     /// Presses that counted at another moment: which one, and how many frames later. Below 0 it was earlier.
     pub moved: Vec<(Step, i64)>,
+    /// So many times a hand on the wheel was read too late, because the thread that reads it got no processor.
+    pub late_hands: usize,
     pub first: Option<Other>,
     /// The beginning didn't reach the mixer, so nobody can say what the calculated deck has to do.
     pub unknown: bool,
@@ -96,6 +100,7 @@ impl Sent {
             holes: Vec::new(),
             placed: 0,
             moved: Vec::new(),
+            late_hands: 0,
             first: None,
             unknown: false,
             gave_up: None,
@@ -201,6 +206,8 @@ struct Comparing {
     /// Pieces for which the thread woke up late, and by how many nanoseconds. A press that was made between the beginning of a
     /// hole and that moment still counts by the time from before the hole.
     late: BTreeMap<u64, Nanos>,
+    /// Pieces for which the thread of the hands slept, and since when.
+    slept: BTreeMap<u64, Nanos>,
     /// Blocks were left out just before the first sound. So its press may have counted at another moment, and only the next
     /// press shows how much earlier all of them count.
     doubt: bool,
@@ -253,6 +260,7 @@ fn compare(channel: Channel, lives: &[Life], songs: &[Song], from: &Receiver<Tel
                         next: 0,
                         least: f64::INFINITY,
                         late: BTreeMap::new(),
+                        slept: BTreeMap::new(),
                         doubt: false,
                         seen: 0,
                         lost: Vec::new(),
@@ -311,6 +319,9 @@ impl Comparing {
         let time = moment(number + self.gone(number));
         let at = self.least + time as f64 / 1e9;
         deck.stick_is_out(sticks.iter().rev().find(|(_, since)| *since <= at).is_some_and(|(out, _)| *out));
+        if let Some(since) = self.slept.get(&number) {
+            deck.hands_until(*since);
+        }
         deck.piece(time + self.late.get(&number).copied().unwrap_or(moment(self.sent.earlier)), out);
     }
 
@@ -490,6 +501,41 @@ impl Comparing {
         };
         // The deck that has just made this piece.
         let after = |now_known: &Self| Some(now_known.play(&now_known.life, now, now, now + PIECE as u64, sticks)?.1);
+        // The thread that reads the hands got no processor for longer than the player waits. What the hand did since then comes
+        // with the next block. A hand on the wheel says every 48 frames where it is, so one guess between two of these moments
+        // is enough. The block before is tried too, because its sound can be the same by chance. A thread that slept for many
+        // blocks is found block by block: the best guess is the one after which the most is right, and what is different later
+        // has to be explained then.
+        let seconds = begins + (frame + less) as f64 / f64::from(RATE);
+        let moves = self.life.steps.iter().any(|step| match step.what {
+            Do::Scratch(lasts, ..) | Do::Edge(lasts, ..) => (step.at..step.at + lasts + 0.05).contains(&seconds),
+            _ => false,
+        });
+        let mut best = (now - from + PIECE as u64 - 1, None);
+        let last = now.saturating_sub(PIECE as u64);
+        for (number, blocks) in [(now, 1), (last, 1), (last, 2)] {
+            let still = self.slept.get(&number.saturating_sub(PIECE as u64)).copied();
+            let begins = number + self.gone(number);
+            for since in still.into_iter().chain((0..8).map(|n| moment((begins + 24).saturating_sub(48 * n)))) {
+                if !moves || !self.may_guess() {
+                    break;
+                }
+                let before = self.slept.clone();
+                self.slept.extend((0..blocks).map(|n| (number + n * PIECE as u64, since)));
+                if let Some((sound, _)) = self.play(&self.life, from, now, to, sticks) {
+                    let right = differ(&sound, &came).map_or(u64::MAX, |at| at as u64);
+                    if right > best.0 {
+                        best = (right, Some(self.slept.clone()));
+                    }
+                }
+                self.slept = before;
+            }
+        }
+        if let (_, Some(slept)) = best {
+            self.slept = slept;
+            self.sent.late_hands += 1;
+            return after(self);
+        }
         // A hand on the wheel says every millisecond where it is. When blocks were left out, it matters between which two of
         // these moments the thread woke up then, and for the block before. Nobody sees that to the tenth of a millisecond.
         // It may be heard much later, when the hand did something while the deck was silent.

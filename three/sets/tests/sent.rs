@@ -203,3 +203,50 @@ fn blocks_that_were_left_out_move_only_the_presses_around_them() {
         assert!(moved.iter().all(|(_, more)| *more <= ((hole + 4) * PIECE as u64) as i64), "{moved:?}");
     }
 }
+
+#[test]
+fn a_hand_that_was_read_too_late_is_found_out() {
+    let mut late = 0;
+    for seed in 0..6 {
+        let mut plan = plan(seed, 20.0);
+        let life = &mut plan.lives[0][0];
+        let step = |at, what| Step { at: life.at + at, what };
+        life.steps =
+            vec![step(0.5, Do::Play), step(5.0, Do::Scratch(6.0, 200.0, 2.0)), step(13.0, Do::Edge(4.0, 90.0, 1.5))];
+        let mut dice = Dice::of(seed, "hands");
+        let mut deck = Deck::new(life, Shelf::new(&plan.songs));
+        let mut slept = (0, 0);
+        let mut pieces = Vec::new();
+        for number in 0..20 * u64::from(RATE) / PIECE as u64 {
+            let frame = number * PIECE as u64;
+            let now = moment(frame) + 20_000;
+            if slept.1 == 0 && dice.chance(0.003) {
+                slept = (now.saturating_sub((dice.between(0.0, 6.0) * 1e6) as u64), 1 + dice.below(3));
+            }
+            if slept.1 > 0 {
+                deck.hands_until(slept.0);
+                slept.1 -= 1;
+            }
+            let mut sound = vec![SILENCE; PIECE];
+            deck.piece(now, &mut sound);
+            pieces.push((frame, plan.lives[0][0].at + now as f64 / 1e9 + 0.0001, sound));
+        }
+        let sent = compare(&plan, &pieces);
+        println!(
+            "seed {seed}: {} times, {:.0} s guessed, {:?} {:?}",
+            sent.late_hands,
+            sent.guessed.get(),
+            sent.moved,
+            sent.first
+        );
+        assert!(sent.is_right() && sent.same == sent.frames, "seed {seed}: {sent:?}");
+        late += sent.late_hands;
+        // A number that no hand can have made is still found, in the middle of the same scratch.
+        let wrong = 8 * u64::from(RATE) / PIECE as u64;
+        let number = &mut pieces[wrong as usize].2[100][0];
+        *number = f32::from_bits(number.to_bits() ^ 1);
+        let first = compare(&plan, &pieces).first.map(|other| other.frame);
+        assert_eq!(first, Some(wrong * PIECE as u64 + 100), "seed {seed}");
+    }
+    assert!(late > 5, "{late}");
+}

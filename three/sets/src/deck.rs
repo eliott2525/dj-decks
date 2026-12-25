@@ -225,6 +225,8 @@ pub struct Deck {
     frame: u64,
     left_out: u64,
     now: Nanos,
+    /// Only for the next piece: see [`Deck::hands_until`].
+    hands_until: Nanos,
 }
 
 impl Deck {
@@ -249,12 +251,18 @@ impl Deck {
             edge_now: 0.0,
         };
         hands.begin(&mut remote, life.first);
-        Deck { remote, player, hands, frame: 0, left_out: 0, now: START }
+        Deck { remote, player, hands, frame: 0, left_out: 0, now: START, hands_until: Nanos::MAX }
     }
 
     /// While the stick is out, nothing new can be loaded, and what was on the deck stays there.
     pub fn stick_is_out(&mut self, out: bool) {
         self.hands.stick_is_out = out;
+    }
+
+    /// On a computer without time, the thread of the hands sleeps too. The next piece only gets what they did until then. The
+    /// rest comes with a later piece, and counts there as late as that is.
+    pub fn hands_until(&mut self, since_start: Nanos) {
+        self.hands_until = START + since_start;
     }
 
     /// What it does after the last piece.
@@ -284,7 +292,8 @@ impl Sound for Deck {
             self.left_out += left_out;
         }
         self.now = START + now;
-        self.hands.feed(&mut self.remote, self.now);
+        let until = std::mem::replace(&mut self.hands_until, Nanos::MAX).min(self.now);
+        self.hands.feed(&mut self.remote, until);
         self.remote.report(self.now);
         // One piece of sound is still in the card, so this one leaves after it.
         let leaves = START + moment(self.frame + count);
