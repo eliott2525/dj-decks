@@ -8,6 +8,7 @@ on:
     #   export-check/stick/...   the new window with the real program, a pretend USB stick and the player
     #   export-check/app/...     builds the Mac app
     #   export-check/mac/...     builds it and starts it on a real Mac
+    #   export-check/intel/...   copies to a stick on a real Mac with Intel, for when no other Mac is free
     # The app has the new window there, and the old one for app/old... and mac/old...
     # After `window` and `mac`, the player on Linux ARM plays what the window exported. No `paths` here: a new branch
     # with a commit that GitHub has already would start nothing.
@@ -376,6 +377,47 @@ jobs:
         if: ${{ !cancelled() }}
         with:
           name: Mac-hands-pictures
+          path: ${{ runner.temp }}/pictures
+          retention-days: 7
+          if-no-files-found: ignore
+  # The Macs with Apple Silicon can be used up for a long time. This builds the app and the player for Intel on such a Mac,
+  # and does what the step with the same name does in the next job.
+  intel:
+    name: To a stick on a Mac with Intel
+    if: ${{ startsWith(github.ref, 'refs/heads/export-check/intel/') }}
+    runs-on: macos-15-intel
+    timeout-minutes: 40
+    env:
+      MACOSX_DEPLOYMENT_TARGET: '13.0'
+      DECKS_PAGE: window
+    steps:
+      - uses: actions/checkout@v5
+      - run: rustup toolchain install 1.100.1 --profile minimal && rustup default 1.100.1
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+        with:
+          cache-on-failure: true
+          workspaces: |
+            mac
+            engine
+            screen
+      - name: Build the app and the player
+        timeout-minutes: 25
+        run: |
+          cargo build --locked --release & app=$!
+          cargo build --locked --release -p deck-play --manifest-path ../engine/Cargo.toml & play=$!
+          cargo build --locked --release -p deck-screen --manifest-path ../screen/Cargo.toml & screen=$!
+          wait $app && wait $play && wait $screen
+          ./package.sh target/release/decks-prep
+          unzip -q target/Decks.zip -d "$RUNNER_TEMP/app"
+      - name: Copy to a stick, pull it out in the middle, find and play
+        timeout-minutes: 12
+        run: >-
+          tests/stick_on_a_mac.sh "$RUNNER_TEMP/app/Decks.app" "$PWD/../engine/target/release/deck-play"
+          "$PWD/../screen/target/release/deck-screen" "$RUNNER_TEMP/pictures"
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: Mac-stick-pictures
           path: ${{ runner.temp }}/pictures
           retention-days: 7
           if-no-files-found: ignore
