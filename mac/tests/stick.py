@@ -3,7 +3,8 @@ and the real `deck-screen` and `deck-play`. `tests/page/music_out.py` has the wi
 
     python tests/stick.py folder       a folder plays the stick. It needs nothing special
     python tests/stick.py FAT32        a pretend USB stick of the kernel with this format, or with exFAT. As root, and only
-                                       on GitHub's own machines, because it makes and mounts disks
+                                       on GitHub's own machines, because it makes and mounts disks. DECKS_RENTED=yes says
+                                       that this is another machine that nobody keeps
 
 What the owner does:
   1. The stick appears by itself. Two playlists go to it, while a deck plays and a playlist gets another name.
@@ -18,6 +19,7 @@ DECK_SCREEN and DECK_PLAY say where the built programs are. SHOTS=FOLDER keeps p
 browser in place of WebKit. The sound is silence and noise."""
 import asyncio
 from contextlib import asynccontextmanager
+import faulthandler
 import json
 import os
 from pathlib import Path
@@ -27,6 +29,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import traceback
 import to_player
 from export import APP, TRANSPORT, Window
 from sounds import everything, play
@@ -40,7 +43,7 @@ to_player.LARGE += LISTS['Big']
 
 
 def run(*words):
-    done = subprocess.run(list(map(str, words)), capture_output=True, text=True)
+    done = subprocess.run(list(map(str, words)), capture_output=True, text=True, timeout=60)
     assert done.returncode == 0, (words, done.stdout, done.stderr)
     return done.stdout.strip()
 
@@ -81,13 +84,13 @@ class Folder:
 class Usb:
     """The pretend USB stick of the kernel: a disk in the memory of the computer, on which nobody else has anything."""
     def __init__(self, root, kind):
-        assert os.getenv('GITHUB_ACTIONS') == 'true' and os.getenv('RUNNER_ENVIRONMENT') == 'github-hosted' and os.getuid() == 0
+        github = os.getenv('GITHUB_ACTIONS') == 'true' and os.getenv('RUNNER_ENVIRONMENT') == 'github-hosted'
+        assert (github or os.getenv('DECKS_RENTED') == 'yes') and os.getuid() == 0
         self.kind, self.top, self.sticks = kind, root / 'media/MY STICK', root / 'sticks'
         self.top.mkdir(parents=True)
-        run('modprobe', '-a', 'vfat', 'exfat')
+        self.gone()
+        run('modprobe', '-a', 'vfat', 'exfat', 'sd_mod')
         run('modprobe', 'scsi_debug', 'removable=1', 'dev_size_mb=900', 'num_parts=1')
-        # One that a test before this one has pulled out.
-        self.put_in()
         device = self.device()
         if kind == 'FAT32':
             run('mkfs.vfat', '-F', '32', '-n', 'MY STICK', device)
@@ -109,6 +112,20 @@ class Usb:
                     return disk
             time.sleep(.1)
         raise AssertionError('the pretend stick doesn\'t come')
+
+    @staticmethod
+    def gone():
+        """Takes the pretend stick out of the kernel, also one that a test left behind when it was broken off."""
+        for _ in range(100):
+            if not Path('/sys/module/scsi_debug').exists():
+                return
+            for line in Path('/proc/mounts').read_text().splitlines():
+                model = Path('/sys/block') / Path(line.split()[0]).name[:3] / 'device/model'
+                if line.startswith('/dev/sd') and model.exists() and model.read_text().strip() == 'scsi_debug':
+                    run('umount', '-l', line.split()[0])
+            left = subprocess.run(['modprobe', '-r', 'scsi_debug'], capture_output=True, text=True, timeout=60)
+            time.sleep(.1)
+        raise AssertionError(f'a pretend stick is still in use: {left.stderr}')
 
     def device(self):
         return f'/dev/{self.disk().name}1'
@@ -144,13 +161,17 @@ class Usb:
     def leave_free(self, size):
         room = os.statvfs(self.top)
         more = room.f_bavail * room.f_frsize - size
+        # In pieces, as the program copies. Linux takes many minutes for one write of 600 MB on FAT32.
         with open(self.top / 'film.mov', 'wb') as film:
-            film.write(bytes(more))
+            for _ in range(more >> 20):
+                film.write(bytes(1 << 20))
             os.fsync(film.fileno())
 
     def end(self):
+        # Also after a failure, when something may still have a file open there.
         if os.path.ismount(self.top):
-            run('umount', self.top)
+            run('umount', '-l', self.top)
+        self.gone()
 
 
 class Decks(Window):
@@ -176,6 +197,19 @@ class Decks(Window):
         self.said = self.at('#say')
         await self.until('app.ready')
         return self
+
+    async def __aexit__(self, kind, error, trace):
+        if error:
+            # At once. A program that hangs would keep the reason for itself.
+            traceback.print_exception(error)
+            await self.shot('stick-went-wrong')
+        try:
+            await asyncio.wait_for(super().__aexit__(kind, error, trace), 30)
+        except TimeoutError:
+            at = Path(f'/proc/{self.child.pid}')
+            print('The program doesn\'t end:', *[f'{task.name} {(task / "wchan").read_text()}' for task in (at / 'task').iterdir()], sep='\n  ')
+            self.child.kill()
+            raise
 
     def hear(self, reply):
         for answer in reply.values():
@@ -389,5 +423,6 @@ async def main(kind):
 
 
 if __name__ == '__main__':
-    signal.alarm(480)
+    # Where it stands, when it stands still.
+    faulthandler.dump_traceback_later(420, exit=True)
     asyncio.run(main(sys.argv[1]))

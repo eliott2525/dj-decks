@@ -332,15 +332,19 @@ app.part('export', () => {
     // Which of the three it shows.
     let shows = null, stopButton = null
 
-    // `to` is what is chosen: {id} of a stick, or {folder: answer}. `place` is what the program said about it.
+    // `to` is what is chosen: {id, name} of a stick, or {folder: answer}. `place` is what the program said about it.
     let to = null, place = null, tracks = null, changes = null, folder = null
     let all = false, keys = new Set(), touched = false
+    // The owner opened this without a stick, so the first one that comes is meant. `lost` is the name of the chosen one when
+    // it was pulled out. Then only the owner can choose another one, because a copy takes the old songs off a stick.
+    let waits = false, lost = null
     // The copy that was broken off, when it goes on by itself: {going}, the names that the owner has agreed to.
     let goesOn = null
     // Each look has a number, and an older one never shows its answer.
     let turn = 0, queue = Promise.resolve(), soon = 0
 
     const isOpen = () => root.open
+    const theStick = id => ({ id, name: stick(id).name })
 
     // The last action is the next thing to do. Each is [name, what it does, why it can't be done now].
     function draw(what, name, words, ...actions) {
@@ -363,9 +367,18 @@ app.part('export', () => {
       })
       buttons.at(-1).classList.add('main')
       foot.replaceChildren(note, ...buttons)
-      if (!isOpen()) root.showModal()
+      if (isOpen()) calm()
+      else root.showModal()
       if (had && what !== 'choice') buttons.filter(one => !one.disabled).at(-1)?.focus()
       return buttons
+    }
+
+    // Another button can come to where the hand is. The second click of a double-click must not press it.
+    let calms = 0
+    function calm() {
+      foot.classList.add('calm')
+      clearTimeout(calms)
+      calms = setTimeout(() => foot.classList.remove('calm'), 500)
     }
 
     function close() { root.close() }
@@ -388,7 +401,7 @@ app.part('export', () => {
     /* the choice */
 
     let go = null
-    // `wish` is what a copy before this one wanted: {all, keys, going, inParts}. With `on` it goes on by itself, when nothing
+    // `wish` is what a copy before this one wanted: {id, all, keys, going, inParts}. With `on` it goes on by itself, when nothing
     // else would happen than the owner has seen.
     function choose(id, wish, on) {
       if (copy) return show()
@@ -398,7 +411,9 @@ app.part('export', () => {
       touched = !!wish
       goesOn = on && !wish.inParts && id && stick(id) ? wish : null
       folder = place = null
-      to = id && stick(id) ? { id } : usable().length === 1 ? { id: usable()[0].id } : null
+      to = id && stick(id) ? theStick(id) : !wish && usable().length === 1 ? theStick(usable()[0].id) : null
+      waits = !wish && !usable().length
+      lost = null
       go = draw('choice', 'Copy to a stick', 'The player reads this stick. Your own files stay as they are.', ['Cancel', close], ['Copy', () => copyNow(false), true])[1]
       drawWhere()
       drawLists()
@@ -424,7 +439,7 @@ app.part('export', () => {
       const had = where.contains(document.activeElement)
       const all = sticks.map(({ id, name, format, free, why }) => {
         const holds = { FAT32: 'FAT32, files up to 4 GB', exFAT: 'exFAT, holds large files' }[format] ?? format
-        return option(name, why ?? `${size(free)} free · ${holds}`, to?.id === id, why ? null : () => pick({ id }))
+        return option(name, why ?? `${size(free)} free · ${holds}`, to?.id === id, why ? null : () => pick(theStick(id)))
       })
       if (folder) {
         const words = folder.update ? `Updates it. It is in ${folder.folder}` : `A new folder in ${folder.folder}`
@@ -447,7 +462,8 @@ app.part('export', () => {
 
     function pick(next) {
       to = next
-      place = null
+      place = lost = null
+      waits = false
       drawWhere()
       look(true)
     }
@@ -460,10 +476,12 @@ app.part('export', () => {
         if (picked?.stick) {
           if (!stick(picked.stick)) sticks = await app.call('sticks')
           drawSide()
-          pick({ id: picked.stick })
+          if (!stick(picked.stick)) throw Error('This stick isn’t there any more. Put it in again.')
+          pick(theStick(picked.stick))
         } else if (picked) pick({ folder: folder = picked })
       } catch (error) {
         to = place = null
+        waits = false
         drawWhere()
         turn++
         nothing('', error.message)
@@ -532,7 +550,7 @@ app.part('export', () => {
 
     async function work(n) {
       const some = all || keys.size
-      if (!to) return nothing(some ? 'Choose a stick.' : 'Choose playlists and a stick.')
+      if (!to) return nothing((lost ? `${lost} was pulled out. ` : '') + (some ? 'Choose a stick.' : 'Choose playlists and a stick.'))
       if (!place) {
         const found = to.folder ?? await app.call('exportStick', { id: to.id })
         if (n !== turn) {
@@ -573,7 +591,7 @@ app.part('export', () => {
 
     function drawPlan() {
       const { copy: more, bytes, waiting, stay, going, listsGoing, lost, same, free, short, shortAfter } = changes
-      const { name, damaged, update, other, repair, corrections } = place
+      const { name, damaged, update, other, repair, corrections, chosen } = place
       const home = !to.id, thing = home ? 'the folder' : 'the stick'
       const sums = [
         [more, of(more, 'song is new', 'songs are new'), size(bytes) + ' to copy'],
@@ -610,7 +628,9 @@ app.part('export', () => {
       text(go, repair ? 'Repair' : more + waiting ? `Copy ${songs(more + waiting)}` : 'Update')
       go.disabled = same && !repair || short > 0
 
-      const agreed = goesOn && !warning && !go.disabled && [...going, ...listsGoing].every(name => goesOn.going.includes(name))
+      // Two sticks can have the same name. The program knows what this one got the last time.
+      const known = goesOn && to.id && (to.id === goesOn.id || JSON.stringify([chosen?.all, chosen?.keys]) === JSON.stringify([all, [...keys]]))
+      const agreed = known && !warning && !go.disabled && [...going, ...listsGoing].every(name => goesOn.going.includes(name))
       goesOn = null
       if (agreed) copyNow(false)
     }
@@ -619,7 +639,7 @@ app.part('export', () => {
       if (copy || !changes) return
       const wanted = { tracks: tracks.number, place: place.number, changes: changes.number, chosen: { all, keys: [...keys] } }
       turn++
-      start({ ...place, id: to.id }, wanted, { all, keys: [...keys], going: [...changes.going, ...changes.listsGoing], inParts })
+      start({ ...place, id: to.id }, wanted, { id: to.id, all, keys: [...keys], going: [...changes.going, ...changes.listsGoing], inParts })
     }
 
     // Songs and sticks can come and go while it is open.
@@ -673,10 +693,15 @@ app.part('export', () => {
         // The next step can wait for the stick.
         if (shows === 'end' && last && !ejecting) return last.draw()
         if (shows !== 'choice') return
-        const lost = to?.id && !stick(to.id)
-        // The first one that comes is the one that the owner waits for.
-        if (lost || !to && usable().length === 1) return pick(usable().length === 1 ? { id: usable()[0].id } : null)
-        drawWhere()
+        if (to?.id && !stick(to.id)) {
+          const { name } = to
+          pick(null)
+          lost = name
+        } else if (waits && usable().length === 1) pick(theStick(usable()[0].id))
+        else {
+          waits &&= !usable().length
+          drawWhere()
+        }
       },
     }
   })()
