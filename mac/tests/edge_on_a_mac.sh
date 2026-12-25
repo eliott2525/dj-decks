@@ -56,6 +56,8 @@ setInterval(() => {
   if (seen.length) at.song = middle(seen[0][0])
   const effects = document.querySelector('[aria-controls=effects]')
   if (effects) at.Effects = middle(effects)
+  at.Main = middle(document.querySelector('#sound [role=slider]'))
+  at.fader = middle(document.querySelector('.chan.a .fader'))
   // A place in the top edge with nothing to press near it.
   const free = x => !document.elementFromPoint(x, 12)?.closest('button, input, select, label, canvas, a, [role], [tabindex], #say, #side')
   for (let x = innerWidth - 40; x > 40 && !at.empty; x -= 20) if ([-40, -20, 0, 20, 40].every(n => free(x + n))) at.empty = [x, 12]
@@ -69,6 +71,7 @@ JS
 sed -i '' 's|<script src="pretend.js">|<script src="report.js"></script>&|' "$inside/Resources/ui/index.html"
 cat > "$work/program.m" <<OBJC
 #import <AppKit/AppKit.h>
+#import <objc/runtime.h>
 void decks_run(void);
 void decks_interrupt(void) {}
 void decks_request(const char *json, const char *folder) {
@@ -86,6 +89,13 @@ int main(void) {
         }
         [text writeToFile:@"$work/buttons" atomically:YES encoding:NSUTF8StringEncoding error:nil];
     });
+    [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskLeftMouseDown | NSEventMaskLeftMouseUp handler:^NSEvent *(NSEvent *event) {
+        NSView *hit = [event.window.contentView.superview hitTest:event.locationInWindow];
+        FILE *file = fopen("$work/native", "a");
+        fprintf(file, "%s@%.0f,%.0f(%s) ", event.type == NSEventTypeLeftMouseDown ? "down" : "up", event.locationInWindow.x, event.locationInWindow.y, hit ? class_getName(hit.class) : "nothing");
+        fclose(file);
+        return event;
+    }];
     decks_run();
 }
 OBJC
@@ -168,10 +178,10 @@ true_soon() {
     done
     return 1
 }
-check() { if true_soon "$2"; then result "$1" yes; else result "$1" "NO: $(ask "{k: s[k] for k in s if k not in ('at', 'events')}")"; fi; }
+check() { if true_soon "$2"; then result "$1" yes; else result "$1" "NO: $(ask "{k: s[k] for k in s if k != 'at' and k != 'events'}")"; fi; }
 at() { ask "'%d %d' % tuple(s['at']['$1'])"; }
 seen=0
-log() { sleep 0.3; echo "EVENTS after $1: $(ask "'  '.join(s['events'][$seen:])")"; seen=$(ask "len(s['events'])"); }
+log() { sleep 0.3; echo "EVENTS after $1: [$(cat "$work/native" 2>/dev/null)] $(rm -f "$work/native"; ask "'  '.join(s['events'][$seen:])")"; seen=$(ask "len(s['events'])"); }
 shot() { screencapture -x -o -l "$(hand window | cut -d' ' -f1)" "$to/$1.png"; }
 bounds() { hand window | cut -d' ' -f2-; }
 start() {
@@ -208,6 +218,30 @@ fi
 echo "Window: $(bounds). Page: $(ask "s['size']"). Middles of the three buttons, from the top left: $(cat "$work/buttons" 2>&1)"
 check "the page has the whole window, also under the title bar" "s['size'][1] == $(bounds | cut -d' ' -f4)"
 check "both decks play" "s['playing'] == 2"
+# Name, from, to. Then a press on a quiet place, which the page must hear as a new one.
+after() {
+    hand drag $2 $3 $4 $5; log "$1"
+    hand click 50 105; sleep 0.3
+    result "a press after: $1" "$(ask "'yes' if any(one.startswith('pointerdown') for one in s['events'][$seen:]) else 'NO'")"
+    log "the press after $1"
+}
+read x y <<< "$(at Main)"; read ex ey <<< "$(at Effects)"; read lx ly <<< "$(at Library)"; read fx fy <<< "$(at fader)"
+after "the volume, sideways" $x $y $((x - 30)) $y
+after "the volume, let go in the page" $x $y $((x + 20)) 200
+after "the volume, let go above the window" $x $y $x -20
+after "Effects, let go in the page" $ex $ey $ex 300
+after "Library, let go in the page" $lx $ly $((lx - 40)) $((ly + 60))
+after "Library, let go near the edge" $lx $ly $((lx + 40)) $((ly + 60))
+after "the fader, let go in the page" $fx $fy $fx $((fy + 40))
+after "the fader, let go in the top bar" $fx $fy $fx 23
+after "the fader, let go outside of the window" $fx $fy 1480 $fy
+hand double $(at empty); log "a zoom"; sleep 1
+hand click 50 105; sleep 0.3
+result "a press after: a zoom" "$(ask "'yes' if any(one.startswith('pointerdown') for one in s['events'][$seen:]) else 'NO'")"
+log "the press after a zoom"
+[[ -n ${EDGE_SHORT:-} ]] && exit $missed
+hand double $(at empty); log "a zoom back"; sleep 1
+hand click 50 105; log "a press"
 rate() { sleep 2.2; echo "Pictures a second, $1: $(ask "s['rate']")"; }
 rate "two decks"
 shot two

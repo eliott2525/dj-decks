@@ -10,6 +10,14 @@
 extern void decks_interrupt(void);
 extern void decks_request(const char *json, const char *selectedFolder);
 
+static BOOL held;
+@interface PageView : MusicView
+@end
+@implementation PageView
+- (void)mouseDown:(NSEvent *)event { held = YES; [super mouseDown:event]; }
+- (void)mouseUp:(NSEvent *)event { held = NO; [super mouseUp:event]; }
+@end
+
 @interface Decks : NSObject <NSApplicationDelegate, NSWindowDelegate, WKScriptMessageHandler, WKNavigationDelegate>
 @property(strong) NSWindow *window;
 @property(strong) WKWebView *web;
@@ -58,15 +66,22 @@ static double least(double a, double b) { return a < b ? a : b; }
     }
 }
 
-// When the window takes over a press, WebKit never sees the hand let go. Then the next press is no new one for the page.
+// WebKit doesn't always hear that the hand has let go, such as after a double click that zooms the window. Then the next
+// press is no new one for the page, and does nothing.
 - (void)letGo {
     if (NSEvent.pressedMouseButtons & 1) {
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 16 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{ [self letGo]; });
         return;
     }
-    [self.web mouseUp:[NSEvent mouseEventWithType:NSEventTypeLeftMouseUp location:self.press.locationInWindow modifierFlags:0
-        timestamp:NSProcessInfo.processInfo.systemUptime windowNumber:self.window.windowNumber context:nil
-        eventNumber:self.press.eventNumber clickCount:1 pressure:0]];
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 30 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
+        if (NSEvent.pressedMouseButtons & 1) return;
+#if LET_GO == 1
+        if (!held) return;
+#endif
+        [self.web mouseUp:[NSEvent mouseEventWithType:NSEventTypeLeftMouseUp location:self.press.locationInWindow modifierFlags:0
+            timestamp:NSProcessInfo.processInfo.systemUptime windowNumber:self.window.windowNumber context:nil
+            eventNumber:self.press.eventNumber clickCount:1 pressure:0]];
+    });
 }
 
 // What the page asks of its window: a hand at its top edge moves or zooms it, or the page shows another screen.
@@ -74,17 +89,11 @@ static double least(double a, double b) { return a < b ? a : b; }
     if ([words isEqualToString:@"move"]) {
         // The hand can have let go before the message came.
         if (self.press && NSEvent.pressedMouseButtons & 1) [self.window performWindowDragWithEvent:self.press];
-#ifdef LET_GO
-        if (self.press) [self letGo];
-#endif
     } else if ([words isEqualToString:@"zoom"]) {
         // What a double click on a title bar does is a choice in the settings of the Mac.
         NSString *wish = [NSUserDefaults.standardUserDefaults stringForKey:@"AppleActionOnDoubleClick"];
         if ([wish isEqualToString:@"Minimize"]) [self.window performMiniaturize:nil];
         else if (![wish isEqualToString:@"None"]) [self.window performZoom:nil];
-#ifdef LET_GO
-        if (self.press) [self letGo];
-#endif
     } else if ([words isEqualToString:@"effects"] || [words isEqualToString:@"no effects"]) {
         // The line of the effects is open ("effects") or closed ("no effects") until a hand changes it.
         [NSUserDefaults.standardUserDefaults setObject:words forKey:@"effects"];
@@ -231,6 +240,9 @@ static double least(double a, double b) { return a < b ? a : b; }
         // WebKit tells the page of a press, and the page asks to move the window with it.
         [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskLeftMouseDown handler:^NSEvent *(NSEvent *event) {
             self.press = event;
+#ifdef LET_GO
+            [self letGo];
+#endif
             return event;
         }];
     } else {
@@ -238,7 +250,7 @@ static double least(double a, double b) { return a < b ? a : b; }
         [self.window setFrameAutosaveName:@"Library"];
         [self.window center];
     }
-    self.web = [[MusicView alloc] initWithFrame:frame configuration:config];
+    self.web = [[PageView alloc] initWithFrame:frame configuration:config];
     self.web.navigationDelegate = self;
     self.window.contentView = self.web;
     [self.window makeFirstResponder:self.web];

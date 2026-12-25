@@ -8,18 +8,21 @@ concurrency:
 jobs:
   mac:
     runs-on: macos-15
-    timeout-minutes: 10
+    timeout-minutes: 14
     defaults:
       run:
         working-directory: mac
     steps:
       - uses: actions/checkout@v5
-      - run: bash tests/edge_on_a_mac.sh "$RUNNER_TEMP/pictures"
+      - run: EDGE_SHORT=1 bash tests/edge_on_a_mac.sh "$RUNNER_TEMP/pictures/as-it-is"
         continue-on-error: true
-      # The second time without what the first one kept.
       - run: |
           pkill -x Decks || true; defaults delete io.github.dj-decks.edge || true; sleep 1
-          EDGE_FLAGS=-DLET_GO bash tests/edge_on_a_mac.sh "$RUNNER_TEMP/pictures/letgo"
+          EDGE_FLAGS=-DLET_GO=1 bash tests/edge_on_a_mac.sh "$RUNNER_TEMP/pictures"
+        continue-on-error: true
+      - run: |
+          pkill -x Decks || true; defaults delete io.github.dj-decks.edge || true; sleep 1
+          EDGE_SHORT=1 EDGE_FLAGS=-DLET_GO=2 bash tests/edge_on_a_mac.sh "$RUNNER_TEMP/pictures/always"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
