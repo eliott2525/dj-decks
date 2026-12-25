@@ -218,5 +218,8 @@ pub fn scenes() -> Vec<Scene> {
             tap(s, Play, 400 * MS, 80 * MS);
         },
     );
+
+    // The scenes of the mixer's board go here, with a `Stage` of its own on top of its real rules. Everything behind this
+    // line already takes a tape of either board. Until then `tests/mixer.rs` has a small board made by hand.
     all
 }

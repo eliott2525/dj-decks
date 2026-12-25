@@ -1,8 +1,10 @@
 name: Button board
+# The tests of board/, for both boards.
 on:
   push:
-    branches: [main]
-    paths: [board/**, engine/core/**, .github/workflows/board.yml]
+    # board/github-test.sh makes the branches board-check/... and deletes them. No `paths` here: a new branch with a commit
+    # that GitHub has already would start nothing.
+    branches: [main, "board-check/**"]
   pull_request:
     paths: [board/**, engine/core/**, .github/workflows/board.yml]
 permissions:
@@ -24,6 +26,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: board
+          save-if: ${{ !startsWith(github.ref, 'refs/heads/board-check/') }}
       - run: cargo fmt -- --check
       - run: cargo clippy --locked --all-targets -- -D warnings
         if: ${{ !cancelled() }}
@@ -42,6 +45,7 @@ jobs:
             board/firmware
             board
           key: firmware
+          save-if: ${{ !startsWith(github.ref, 'refs/heads/board-check/') }}
       - run: cargo fmt -- --check
         working-directory: board/firmware
       - run: cargo clippy --locked --release -- -D warnings
@@ -76,4 +80,54 @@ jobs:
             board/target/board.uf2
             board/target/emulated.tape
             board/firmware/target/thumbv8m.main-none-eabihf/release/board
+          retention-days: 14
+  mixer-firmware:
+    name: The program for the mixer's Pico 2
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+      - run: rustup toolchain install 1.100.1 --profile minimal --component clippy --component rustfmt --target thumbv8m.main-none-eabihf && rustup default 1.100.1
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: |
+            board/mixer-firmware
+            board
+          key: mixer-firmware
+          save-if: ${{ !startsWith(github.ref, 'refs/heads/board-check/') }}
+      - run: cargo fmt -- --check
+        working-directory: board/mixer-firmware
+      - run: cargo clippy --locked --release -- -D warnings
+        working-directory: board/mixer-firmware
+        if: ${{ !cancelled() }}
+      - run: cargo build --locked --release
+        working-directory: board/mixer-firmware
+        if: ${{ !cancelled() }}
+      - run: cargo run --locked -p board-tapes --bin uf2 mixer-firmware/target/thumbv8m.main-none-eabihf/release/knobs target/knobs.uf2
+        if: ${{ !cancelled() }}
+      # The same emulator as above.
+      - uses: oven-sh/setup-bun@v2
+        if: ${{ !cancelled() }}
+      - uses: actions/checkout@v5
+        if: ${{ !cancelled() }}
+        with:
+          repository: c1570/rp2350js
+          ref: 6b47818825fe058a4d3396522c1a985b2356f920
+          path: rp2350js
+          persist-credentials: false
+      - run: npm ci --ignore-scripts --no-audit --no-fund && node_modules/.bin/tsc
+        working-directory: rp2350js
+        if: ${{ !cancelled() }}
+      - run: timeout 600 bun emulator/run-mixer.ts ../rp2350js/dist/cjs target/knobs.uf2 target/emulated-mixer.tape
+        if: ${{ !cancelled() }}
+      - run: EMULATED_MIXER_TAPE=$PWD/target/emulated-mixer.tape cargo test --locked -p board-mixer-watch --test emulated -- --ignored --nocapture
+        if: ${{ !cancelled() }}
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: knob-board
+          path: |
+            board/target/knobs.uf2
+            board/target/emulated-mixer.tape
+            board/mixer-firmware/target/thumbv8m.main-none-eabihf/release/knobs
           retention-days: 14

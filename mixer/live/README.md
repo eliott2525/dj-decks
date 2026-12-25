@@ -89,7 +89,7 @@ It sees numbers. It doesn't see sockets, knobs or switches. These are the ones o
 | White and red changed over | Left and right are changed over | Nothing |
 | A plug that is out, a player that is off, or a pause | Silence | Silence. All three are the same. An open cable can also hum. Above -60 dB the program takes that for sound, and says nothing |
 
-So these checks belong to a person. **There are no steps for them yet, so don't connect headphones or speakers with this page.** The study had an order for listening and withdrew it, because the headphones could become very loud. Checks in which the card measures itself come first.
+Many of these can be found when the card measures itself through two cables: [`card-check`](../card/README.md) leads through that, step by step, and names what only an eye can see. It was never tried on a real card. **It is no listening test, so don't connect headphones or speakers with this page.** The study had an order for listening and withdrew it, because the headphones could become very loud.
 
 ## Not tried yet: real cards and connections
 
@@ -106,7 +106,7 @@ So these checks belong to a person. **There are no steps for them yet, so don't 
 
 ## What a program around it has to do
 
-- **Open the card,** and call `LiveMixer::fill` for each block, with the inputs and the outputs of the same moment. Nothing here does that yet.
+- **Open the card,** and call `LiveMixer::fill` for each block, with the inputs and the outputs of the same moment. [`card-check`](../card/README.md) does that for its measurements. No program does it for playing yet.
 - **Say `card_gone()`** when the driver says so. Keep looking for the same card, and never take another one, not even the HDMI socket. The outputs come from [`Outputs`](../core/src/outputs.rs).
 - **Give each player `Blocks`** that are true. When its pieces are longer than it said, the reserve is too small, and each piece can end in a gap. `Inlet::longest` shows it. A block of the card that is longer, up to 4,096, costs one gap, and then the delay is longer.
 - **Use one clock for `now`,** the same for the card and for every player.

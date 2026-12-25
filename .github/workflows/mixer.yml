@@ -5,7 +5,7 @@ on:
   push:
     branches: [main, "mixer-check/**"]
   pull_request:
-    paths: [mixer/**, .github/workflows/mixer.yml]
+    paths: [mixer/**, board/message/**, board/cable/**, board/watch/**, board/mixer-watch/**, .github/workflows/mixer.yml]
 permissions:
   contents: read
 concurrency:
@@ -70,6 +70,33 @@ jobs:
         if: ${{ !cancelled() }}
         run: listen/build.sh && bun listen/check.js
 
+  knobs:
+    name: Real knobs, on a pretend USB
+    if: ${{ !startsWith(github.ref_name, 'mixer-check/random/') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+      - *rust
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: mixer
+          key: knobs
+          save-if: ${{ !startsWith(github.ref, 'refs/heads/mixer-check/') }}
+      - name: Random evenings
+        run: KNOBS_EVENINGS=2000 cargo test --locked -p mixer-program --test evenings random -- --nocapture
+      # A board that exists only in the kernel, with a real hidraw that the programs find and read.
+      - name: The programs with a board in the kernel
+        if: ${{ !cancelled() }}
+        run: |
+          sudo modprobe uhid || { sudo apt-get install -qy "linux-modules-extra-$(uname -r)" && sudo modprobe uhid; } || true
+          if [ ! -e /sys/devices/virtual/misc/uhid ]; then
+            echo "::warning::The knobs weren't tested: this machine has no uhid"
+            exit 0
+          fi
+          test=$(cargo test --locked -p mixer-program --test kernel --no-run --message-format=json | jq -r 'select(.executable != null and .target.name == "kernel") | .executable')
+          sudo "$test" --ignored --nocapture
+
   random:
     name: Random hands ${{ matrix.part }}
     if: startsWith(github.ref_name, 'mixer-check/random/') || startsWith(github.ref_name, 'mixer-check/all/')
@@ -100,3 +127,74 @@ jobs:
       - name: All places
         if: ${{ !cancelled() && matrix.part < 2 }}
         run: MIXER_FULL=1 cargo test --locked --no-fail-fast -p mixer-bench ${{ matrix.part == 0 && '--test leaks --test silence' || '--test eq --test filter --test effects' }} -- --nocapture
+
+  # The program that checks the real sound card, `card-check`. Its tests without ALSA also run in the job above.
+  card:
+    name: The check of the sound card
+    if: ${{ !startsWith(github.ref_name, 'mixer-check/random/') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+      - *rust
+      - run: sudo apt-get update -q && sudo apt-get install -qy libasound2-dev
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: mixer
+          key: card
+          save-if: ${{ !startsWith(github.ref, 'refs/heads/mixer-check/') }}
+      - run: cargo clippy --locked -p mixer-card --features alsa --all-targets -- -D warnings
+      # A pretended card and a pretended person, from the first question to the map. And the list of what it can find.
+      - name: Pretended
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: |
+          cargo run --locked --release -p mixer-card -- --pretend --log card.log | tee card.txt
+          { echo '```'; cat card.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          cargo run --locked --release -p mixer-card -- --mistakes
+      # The kernel's own pretended card is a perfect cable: what is played comes back. So this proves that the program opens,
+      # links, plays, reads and counts gaps, and nothing about a real card.
+      - name: With ALSA and the pretended card of Linux
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: |
+          sudo modprobe snd-aloop || { sudo apt-get install -qy "linux-modules-extra-$(uname -r)" && sudo modprobe snd-aloop; } || true
+          if [ ! -e /proc/asound/Loopback ]; then
+            echo "::warning::The part for a real sound card was built and not tested: this machine has no snd-aloop"
+            exit 0
+          fi
+          test=$(cargo test --locked --release -p mixer-card --features alsa --test aloop --no-run --message-format=json | jq -r 'select(.executable != null and .target.name == "aloop") | .executable')
+          sudo "$test" --ignored --nocapture --test-threads 1
+
+  # Hours of hands, buttons, cables that come out and programs that stand still, from the voltages of the knobs to the four
+  # outputs. A failure names its number, and LONG_SEED=... plays that evening again.
+  long:
+    name: Long evenings, ${{ matrix.name }}
+    if: ${{ !startsWith(github.ref_name, 'mixer-check/random/') }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: Linux, on: ubuntu-24.04, from: 0 }
+          - { name: Linux ARM, on: ubuntu-24.04-arm, from: 500000 }
+    runs-on: ${{ matrix.on }}
+    timeout-minutes: 40
+    env:
+      LONG_THREADS: 4
+      # A change gets 12 minutes, which are about 15 hours, and a check that somebody asks for gets 30. Each run has evenings
+      # that no other run had.
+      LONG_MINUTES: ${{ startsWith(github.ref_name, 'mixer-check/') && 30 || 12 }}
+    steps:
+      - uses: actions/checkout@v5
+      - *rust
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: mixer
+          key: long-${{ runner.arch }}
+          save-if: ${{ !startsWith(github.ref, 'refs/heads/mixer-check/') }}
+      - run: cargo test --locked -p mixer-program --test long --no-run
+      - name: Random hands and failures
+        shell: bash
+        run: |
+          LONG_FROM=$((GITHUB_RUN_NUMBER * 1000000 + ${{ matrix.from }})) cargo test --locked -p mixer-program --test long random -- --nocapture | tee long.txt
+          { echo '```'; grep -E 'evenings|standstills|Worst|LONG_SEED' long.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"

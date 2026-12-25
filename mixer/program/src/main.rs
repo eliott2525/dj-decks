@@ -26,6 +26,8 @@ after it stood still. It ends when its input ends.
   --piece N      the longest piece that a player sends (256)
   --late N       how many frames later than usual a piece may come (480)
   --drift N      how much too fast the clock of the pretend card is, in millionths (0)
+  --knobs        the board behind the real knobs turns the controls too, on Linux. For each control the last word counts
+  --marks FILE   where the ends of the real knobs are: deck-knobs --measure FILE writes it. Without it, each is perfect
   --save FOLDER  keeps everything that comes in and goes out in files: src/tape.rs says how
 ";
 
@@ -66,8 +68,12 @@ mod program {
     use crate::input::{Input, Line};
     use crate::say;
     use mixer_live::{Blocks, LiveMixer, Source, Watch, input};
+    use mixer_panel::{Marks, Panel};
     use mixer_program::OUTS;
     use mixer_program::desk::Desk;
+    use mixer_program::knobs::Link;
+    #[cfg(target_os = "linux")]
+    use mixer_program::knobs::follow;
     use mixer_program::receive::Receiver;
     use mixer_program::tape::Tape;
     use std::ffi::OsString;
@@ -89,15 +95,21 @@ mod program {
         late: usize,
         drift: i32,
         save: Option<PathBuf>,
+        knobs: bool,
+        marks: Option<PathBuf>,
     }
 
     fn read(args: Vec<OsString>) -> Result<Options, String> {
-        let (mut at, mut save) = (None, None);
+        let (mut at, mut save, mut knobs, mut marks) = (None, None, false, None);
         let (mut rate, mut block, mut piece, mut late) = (48_000, 128, 256, 480);
         let mut drift = 0;
         let mut args = args.into_iter();
         while let Some(name) = args.next() {
             let name = name.to_string_lossy().into_owned();
+            if name == "--knobs" {
+                knobs = true;
+                continue;
+            }
             let value = args.next().ok_or_else(|| format!("'{name}' needs a value after it"))?;
             let number = |least: usize, most: usize| {
                 let read = value.to_str().and_then(|text| text.parse().ok()).filter(|n| (least..=most).contains(n));
@@ -106,6 +118,7 @@ mod program {
             match name.as_str() {
                 "--at" => at = Some(PathBuf::from(&value)),
                 "--save" => save = Some(PathBuf::from(&value)),
+                "--marks" => marks = Some(PathBuf::from(&value)),
                 "--rate" => rate = number(44_100, 192_000)?,
                 "--block" => block = number(16, 4096)?,
                 "--piece" => piece = number(1, 8192)?,
@@ -119,7 +132,38 @@ mod program {
             }
         }
         let at = at.ok_or("it needs '--at' and a folder")?;
-        Ok(Options { at, rate: rate as u32, block, piece, late, drift, save })
+        if knobs && !cfg!(target_os = "linux") {
+            return Err("'--knobs' only works on Linux".into());
+        }
+        if marks.is_some() && !knobs {
+            return Err("'--marks' is about the real knobs, so it needs '--knobs' too".into());
+        }
+        Ok(Options { at, rate: rate as u32, block, piece, late, drift, save, knobs, marks })
+    }
+
+    /// Where the ends of the real knobs are.
+    fn marks(path: Option<&Path>) -> Result<Marks, String> {
+        let Some(path) = path else { return Ok(Marks::default()) };
+        let shown = path.display();
+        let text = std::fs::read_to_string(path).map_err(|err| format!("can't read '{shown}': {err}"))?;
+        Marks::read(&text).map_err(|why| format!("'{shown}', {why}"))
+    }
+
+    /// Reads the board behind the knobs on a thread of its own.
+    #[cfg(target_os = "linux")]
+    fn follow_knobs(link: Link, clock: Clock) -> Result<(), String> {
+        use board_cable::{Kind, Port};
+        // Nobody may be reading the log. No hand waits for that, so its sentences have a thread of their own.
+        let (to, from) = std::sync::mpsc::sync_channel::<String>(64);
+        std::thread::spawn(move || from.iter().for_each(|line| say(&line)));
+        let told = move |line: &str| drop(to.try_send(format!("Knobs: {line}.")));
+        let run = move || follow(link, move || clock.now(), || Port::find(Kind::Knobs), told);
+        std::thread::Builder::new().name("knobs".into()).spawn(run).map(drop).map_err(|err| format!("no thread: {err}"))
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    fn follow_knobs(_: Link, _: Clock) -> Result<(), String> {
+        Err("'--knobs' only works on Linux".into())
     }
 
     /// Listens at a place that nobody else uses. What a mixer that crashed left there is taken away.
@@ -152,6 +196,7 @@ mod program {
 
     pub fn run(args: Vec<OsString>) -> Result<(), String> {
         let o = read(args)?;
+        let marks = marks(o.marks.as_deref())?;
         // A mixer without one of its threads would go on and be silent. It is better to end, and to be started again.
         let usual = std::panic::take_hook();
         std::panic::set_hook(Box::new(move |info| {
@@ -194,6 +239,7 @@ mod program {
             not_saved: Arc::clone(&not_saved),
             clock,
         };
+        let knobs = o.knobs.then(|| Link::new(Panel::new(marks), Arc::clone(&shared), Arc::clone(&known)));
         let tapes = match (tape("out")?, tape("desk")?, tape("turns")?) {
             (Some(out), Some(desk), Some(turns)) => Some(Tapes::new(out, desk, turns)),
             _ => None,
@@ -223,6 +269,9 @@ mod program {
         }
         std::thread::spawn(move || hands.listen(&at_hands));
         std::thread::spawn(move || card.play());
+        if let Some(link) = knobs {
+            follow_knobs(link, clock)?;
+        }
         // Says what changes, in the words of the mixer.
         std::thread::spawn(move || {
             let (mut watch, mut said) = (Watch::default(), Vec::new());
@@ -259,9 +308,18 @@ mod program {
                 ("--at", "'--at' needs a value"),
                 ("--at x --rate 8000", "'--rate' needs a whole number"),
                 ("--at x --loud 1", "no option '--loud'"),
+                ("--at x --marks y", "needs '--knobs'"),
             ] {
                 assert!(options(line).unwrap_err().contains(says), "{line}");
             }
+        }
+
+        #[test]
+        #[cfg(target_os = "linux")]
+        fn the_real_knobs_are_only_used_when_somebody_says_so() {
+            assert!(!options("--at x").unwrap().knobs);
+            let o = options("--knobs --at x --marks y").unwrap();
+            assert_eq!((o.knobs, o.marks, o.at), (true, Some("y".into()), "x".into()));
         }
 
         #[test]

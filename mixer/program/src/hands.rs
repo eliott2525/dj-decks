@@ -9,12 +9,17 @@
 //! - `card out` takes the pretend card away, and its driver says so. `card stalls` does it without a word. `card in` brings
 //!   it back;
 //! - `look N` is answered with one line of JSON, in which `answer` is N.
+//!
+//! With `--knobs`, the board behind the real knobs turns the same controls, and for each of them the last word counts. As soon
+//! as it is there, it answers the mixer's question, and `ready` opens nothing. After a standstill every control is where its
+//! real knob is, whatever a script said before. When no board sees the knobs then, it stays where it was.
 
 use crate::card::{OUT, STALLED, THERE, Told};
 use crate::clock::Clock;
 use crate::input::Line;
 use mixer_core::Control;
 use mixer_live::{Nanos, Shared, View, Watch};
+pub use mixer_program::known::Known;
 use std::fmt::Write as _;
 use std::io::{ErrorKind, Read, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
@@ -26,33 +31,6 @@ use std::time::Duration;
 const LONGEST: usize = 200;
 /// How long it waits for a line before it looks whether somebody else is there.
 const TURN: Duration = Duration::from_millis(2);
-
-/// What the card and the controls tell each other.
-#[derive(Debug, Default)]
-pub struct Known {
-    woke: AtomicU64,
-    at: AtomicU64,
-}
-
-impl Known {
-    /// The card needs to know where the controls are after this moment.
-    pub fn ask(&self, woke: Nanos) {
-        self.woke.store(woke, Ordering::Release);
-    }
-
-    fn asked(&self) -> Nanos {
-        self.woke.load(Ordering::Acquire)
-    }
-
-    /// The controls are where the hands had them at this moment, or later. 0 as long as nobody has said it.
-    pub fn at(&self) -> Nanos {
-        self.at.load(Ordering::Acquire)
-    }
-
-    fn set(&self, moment: Nanos) {
-        self.at.store(moment, Ordering::Release);
-    }
-}
 
 /// What everybody may read about the mixer, in its own words. `open` is [`Told::open`]. The card can change it at any moment,
 /// so whoever needs it for something else too looks once.

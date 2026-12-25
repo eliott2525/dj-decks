@@ -10,7 +10,7 @@ on:
     branches: ["sets-check/**"]
   pull_request:
     # Everything that is built into the three programs.
-    paths: [three/**, "mixer/Cargo.*", mixer/core/**, mixer/live/**, mixer/program/**, "engine/Cargo.*", engine/core/**, engine/decode/**, engine/live/**, engine/load/**, engine/play/**, engine/stretch/**, library/stick/**, library/store/**, library/types/**, .github/workflows/sets.yml]
+    paths: [three/**, "mixer/Cargo.*", mixer/core/**, mixer/live/**, mixer/program/**, mixer/panel/**, board/message/**, board/cable/**, "engine/Cargo.*", engine/core/**, engine/decode/**, engine/live/**, engine/load/**, engine/play/**, engine/stretch/**, library/stick/**, library/store/**, library/types/**, .github/workflows/sets.yml]
 permissions:
   contents: read
 concurrency:
