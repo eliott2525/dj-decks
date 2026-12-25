@@ -62,7 +62,7 @@ const ENOUGH: f64 = 8.0 * 3600.0;
 /// When a computer left something out so often in the last five seconds, a difference says more about it than about the player.
 const RESTLESS: usize = 3;
 /// How exactly it is known when a processor stood still, and when a block was made, in seconds.
-const AROUND: f64 = 0.005;
+const AROUND: f64 = 0.003;
 /// While other programs take all processors, a thread of the player can wait for so long that somebody else is served.
 const TURNS: f64 = 0.02;
 /// After a hole, a press can count so late: the player waits for four blocks, and then the next one gets it.
@@ -226,7 +226,7 @@ impl Around {
         let (mut until, mut why) = (from, None);
         // Often it stands still again right after it went on.
         while let Some(stood) =
-            self.stood.iter().find(|stood| !stood.busy && stood.from - AROUND <= until && until < stood.to)
+            self.stood.iter().find(|stood| !stood.busy && stood.from <= to.min(until + AROUND) && until < stood.to)
         {
             (until, why) = (stood.to, Some(Why::Stood));
         }
