@@ -79,7 +79,7 @@ sums() { (cd "$desk/music" && find . -type f -exec shasum -a 256 {} + | sort); }
 plays() {
     local image=$1 kind=$2 top=$3 songs=$4 disk
     disk=$(hdiutil attach -nomount "$image" | awk '/s1/ {print $1}')
-    "/sbin/fsck_$kind" -n "${disk/disk/rdisk}" > "$work/fsck.txt" 2>&1 || { tail -5 "$work/fsck.txt"; return 1; }
+    "/sbin/fsck_${kind%[0-9]}" -n "${disk/disk/rdisk}" > "$work/fsck.txt" 2>&1 || { tail -5 "$work/fsck.txt"; return 1; }
     hdiutil detach -quiet "${disk%s1}" && hdiutil attach -quiet "$image" || return 1
     "$player" find "$top" numbered && DECK_PLAY=$player python3 -B "$here/tests/sounds.py" play "$top" "$work" || return 1
     (cd "$here/tests" && DECK_SCREEN=$screen python3 -B - "$top" "$songs" <<'PYTHON')
