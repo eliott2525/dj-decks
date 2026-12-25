@@ -410,16 +410,17 @@ app.part('mixer', () => {
 
   const ways = (() => {
     const box = bar('way')
-    const opener = app.element('<button class="goes" aria-haspopup="dialog"><b class="cut">Sound</b><span id="late" hidden></span><small class="cut"></small></button>', box)
+    const opener = app.element('<button class="goes" aria-haspopup="dialog"><b class="cut">Sound</b><span class="line"><small class="cut"></small><span id="late" hidden></span></span></button>', box)
+    const [title, line] = opener.children, [below, late] = line.children
     const page = app.element(`<div class="sheet out" role="dialog" aria-label="Where the sound goes">
       <div class="news" role="alert"><p></p></div>
       <h2>Plays on</h2><div class="places" role="group" aria-label="Output"></div>
       <div class="plays"><h2>What it plays</h2><div role="group" aria-label="What it plays"></div></div>
-      <div class="sure" role="alertdialog" aria-label="Only your headphones?"><b></b><p>If a speaker plays it too, everyone hears your next song.</p>
+      <div class="sure" role="alertdialog" aria-label="Only your headphones?"><b>Do only your headphones play this output?</b><p></p>
         <div><button>No, keep the room</button><button>Yes, only my headphones</button></div></div>
-      <p class="rule" role="status"></p></div>`, box)
-    const [newsBox, , places, plays, sure, rule] = page.children
-    const [question, , answers] = sure.children, [no, yes] = answers.children
+      <p class="rule" role="status"></p><p class="rule" hidden></p></div>`, box)
+    const [newsBox, , places, plays, sure, rule, delays] = page.children
+    const [, risk, answers] = sure.children, [no, yes] = answers.children
 
     const PLAYS = [
       ['room', 'Room', 'What everyone hears.'],
@@ -483,9 +484,11 @@ app.part('mixer', () => {
         tell(wrong + (state?.output ? ` The sound still goes to ${state.output.name}.` : ''))
         if (!it.open) app.say(news)
       } else if (back && state?.output) {
-        app.say(`The room plays on ${state.output.name}. Press Play to go on.`)
-        // Whoever had the next song in the headphones wants it there again.
+        const next = `The room plays on ${state.output.name}. Press Play to go on.`
+        // Whoever had the next song in the headphones wants it there again, so the sheet stays.
         if (heard === 'room') it.show(false)
+        if (it.open) tell(next)
+        else app.say(next)
       }
       list()
     }
@@ -534,11 +537,11 @@ app.part('mixer', () => {
       // The program isn't always told that a socket has switched to the speakers.
       const plug = ' Choose Room before you unplug or plug in anything.'
       const silent = !blend.at && !state.decks.some((deck, n) => deck?.busy && cued().includes(n))
-      if (listen === 'phones') return { title, small: silent ? 'Headphones, silent now' : 'Headphones, no room', loud: true,
+      if (listen === 'phones') return { title, small: silent ? 'Phones, silent' : 'Phones, no room', loud: true,
         rule: (silent ? 'It is silent: no deck that you cue is playing.' : 'Everyone on this output hears the headphones mix.') + plug }
-      if (listen === 'split') return { title, small: 'Left cue, right room', loud: true,
+      if (listen === 'split') return { title, small: 'Split: cue, room', loud: true,
         rule: 'Speakers on this output play both.' + plug }
-      if (listen === 'separate') return { title, small: 'Room 1–2, phones 3–4', rule: '' }
+      if (listen === 'separate') return { title, small: 'Room and phones', rule: 'The room is on 1 and 2, the headphones are on 3 and 4.' }
       return { title, small: 'Room', rule: cued().length
         ? `${names(cued())} on for the headphones, but this output plays only the room.` : '' }
     }
@@ -550,16 +553,16 @@ app.part('mixer', () => {
         if (state?.output && !state.output.alone) news ||= 'The output has changed. Choose again what it plays.'
         wanted = null
       }
-      const { title, small, loud = false, rule: sentence } = words(), output = state?.output ?? null
-      const look = JSON.stringify([title, small, loud, sentence, output, state?.listen, state?.trouble, all, news, unread, wanted, choosing, it.open])
+      const { title: name, small, loud = false, rule: sentence } = words(), output = state?.output ?? null
+      const look = JSON.stringify([name, small, loud, sentence, output, state?.listen, state?.trouble, all, news, unread, wanted, choosing, it.open])
       if (look === drawn) return
       drawn = look
-      text(opener.firstElementChild, title)
-      text(opener.lastElementChild, small)
+      text(title, name)
+      text(below, small)
       opener.classList.toggle('loud', loud)
       opener.classList.toggle('unread', unread)
-      opener.title = [news, sentence].filter(Boolean).join(' ') || `The room plays on ${title}.`
-      mark(opener, 'aria-label', `Sound output: ${title}, ${small}`)
+      opener.title = [news, sentence].filter(Boolean).join(' ') || `The room plays on ${name}.`
+      mark(opener, 'aria-label', `Sound output: ${name}, ${small}`)
 
       const paused = state?.decks.some(Boolean) ? ' Both decks are paused.' : ''
       const top = news || (!output && state?.trouble ? `${state.trouble}${paused} Choose where the sound goes.` : '')
@@ -590,7 +593,7 @@ app.part('mixer', () => {
         text(row.lastElementChild, never || words)
       }
       show(sure, !!wanted)
-      if (wanted) text(question, `Do only your headphones play ${output.name}?`)
+      if (wanted) text(risk, `If a speaker plays ${output.name} too, everyone hears your next song.`)
       show(rule, !!sentence && !wanted)
       text(rule, sentence)
       const unheard = !output || state.listen === 'room'
@@ -626,7 +629,16 @@ app.part('mixer', () => {
     })
 
     return {
-      late: opener.children[1],
+      // It stands there quietly. Only a new one is dark for a moment.
+      late(count, fresh) {
+        show(late, count > 0)
+        show(delays, count > 0)
+        if (!count) return
+        late.classList.toggle('fresh', fresh)
+        text(late, (count > 999 ? '999+' : count) + ' late')
+        text(delays, count === 1 ? 'One block of sound came too late since Decks was opened. It can be a click.'
+          : `${count.toLocaleString()} blocks of sound came too late since Decks was opened. Each one can be a click.`)
+      },
       // A deck was sent to the headphones, and they have no way out. Say so once for each output.
       need() {
         const output = state?.output
@@ -650,14 +662,9 @@ app.part('mixer', () => {
     more.classList.toggle('busy', busy.some(on => on()))
     show(effects, 'echo' in state.controls || 'reverb' in state.controls)
 
-    // It stands there quietly. Only a new one is dark for a moment.
-    const { late } = ways
     if (lateSeen !== null && state.late > lateSeen) lateAt = now()
     lateSeen = state.late
-    show(late, state.late > 0)
-    late.classList.toggle('fresh', now() - lateAt < 3000)
-    text(late, (state.late > 999 ? '999+' : state.late) + ' late')
-    late.title = `${state.late.toLocaleString()} blocks of sound came too late since Decks was opened. Each one can be a click.`
+    ways.late(state.late, now() - lateAt < 3000)
   })
   app.on('frame', () => {
     if (!app.stale) return

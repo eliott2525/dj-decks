@@ -94,7 +94,7 @@ async def outputs(browser, root):
     assert max(abs(a - b) for a, b in zip(room, cued)) < 1e-4, (room, cued)
     # A double-click asks the question and doesn't answer it.
     await plays('phones').dblclick()
-    await expect(sure).to_contain_text('Do only your headphones play Test headphones?')
+    await expect(sure).to_contain_text('If a speaker plays Test headphones too, everyone hears your next song.')
     near(await s.heard(), .39, .39, 0, 0)
     await picture('question')
     await sure.get_by_text('No, keep the room').click()
@@ -110,7 +110,7 @@ async def outputs(browser, root):
 
     await plays('phones').click()
     await yes.click()
-    await expect(goes).to_contain_text('Headphones, no room')
+    await expect(goes).to_contain_text('Phones, no room')
     near(await s.heard(), .127, .127, 0, 0)
     await picture('headphones')
     await plays('split').click()
@@ -146,7 +146,7 @@ async def outputs(browser, root):
     for to in ['phones', 'split']:
         await expect(plays(to)).to_be_disabled()
     await plays('separate').click()
-    await expect(goes).to_contain_text('Room 1–2, phones 3–4')
+    await expect(goes).to_contain_text('Room and phones')
     near(await s.heard(), .2, .2, .127, .127)
     await page.keyboard.press('Escape')
     await named(page, 'Volume, deck B').press('Home')

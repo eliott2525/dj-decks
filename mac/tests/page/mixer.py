@@ -221,12 +221,12 @@ def test_the_question_before_the_headphones_mix(page):
     phones.click()
     opened = page.evaluate('pretend.desk.output.opened')
     sure.get_by_text('Yes, only my headphones').click()
-    expect(goes).to_contain_text('Headphones')
+    expect(goes).to_contain_text('Phones, silent')
     assert sent(page, 'mixListen') == [{'to': 'phones', 'alone': opened}]
     # It is asked once for each output.
     page.locator('.plays [data-to=split]').click()
     expect(sure).to_be_hidden()
-    expect(goes).to_contain_text('Left cue, right room')
+    expect(goes).to_contain_text('Split: cue, room')
 
 
 @opens(begins=SHOWN)
@@ -303,6 +303,27 @@ def test_the_top_bar_has_room_for_everything(page):
                 assert named(page, 'Volume, deck A').bounding_box()['height'] >= 80, (view, width)
 
 
+@opens(size=(960, 560), before=BOTH, begins=SHOWN)
+def test_what_the_output_plays_is_never_cut(page):
+    page.evaluate('() => { pretend.desk.late = 1234 }')
+    below = page.locator('.goes small')
+    for view in ['one', 'music', 'two']:
+        page.evaluate('view => app.show(view)', view)
+        for listen, words in [('room', 'Room'), ('separate', 'Room and phones'), ('split', 'Split: cue, room'), ('phones', 'Phones, silent')]:
+            page.evaluate('listen => { pretend.desk.listen = listen }', listen)
+            expect(below).to_have_text(words)
+            assert below.evaluate('one => one.scrollWidth <= one.clientWidth'), (view, words)
+    page.evaluate('() => { pretend.desk.controls.cue[0] = 1 }')
+    expect(below).to_have_text('Phones, no room')
+    assert below.evaluate('one => one.scrollWidth <= one.clientWidth')
+    page.evaluate('() => { pretend.desk.output = null }')
+    expect(below).to_have_text('Choose an output')
+    assert below.evaluate('one => one.scrollWidth <= one.clientWidth')
+    # Everything of the sheet can be reached in the lowest window.
+    box = page.locator('.sheet.out').bounding_box()
+    assert box['x'] >= 0 and box['y'] + box['height'] <= 560
+
+
 @opens(before=BOTH, begins=SHOWN)
 def test_another_screen_sends_nothing(page):
     named(page, 'Headphones, deck B').click()
@@ -338,6 +359,8 @@ def test_late_blocks_the_limiter_and_silence(page):
     expect(page.locator('#late')).to_be_hidden()
     page.evaluate('() => { pretend.desk.late = 3 }')
     expect(page.locator('#late')).to_have_text('3 late')
+    page.locator('.goes').click()
+    expect(page.locator('.sheet.out')).to_contain_text('3 blocks of sound came too late')
     page.evaluate('() => { pretend.desk.meters.roomHeld = .6 }')
     expect(page.locator('.room small')).to_have_text('Limiter')
     page.evaluate('() => { pretend.desk.meters.roomHeld = 1 }')

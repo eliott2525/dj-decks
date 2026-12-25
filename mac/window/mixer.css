@@ -49,8 +49,10 @@
 .sound .ears .pair { margin-right: 4px } .sound .ears .pair .phones { color: var(--soft); margin-right: 5px } .two .sound .ears .pair { display: none }
 
 .sound .way { position: relative; flex: 0 1 158px; min-width: 104px }
-.sound .goes { position: relative; width: 100%; height: 36px; border-radius: 10px; padding: 0 12px; display: grid; grid-template-columns: minmax(0, 1fr) auto; align-content: center; gap: 2px 6px; text-align: left }
-.sound .goes b { font-weight: 600; line-height: 1.2 } .sound .goes small { grid-column: 1 / 3 } #late { color: var(--soft); font-size: 11px; line-height: 1.4 } #late.fresh { color: inherit; font-weight: 600 } .goes.loud #late { color: inherit } .sound .goes.loud { background: var(--on); color: #fff } .sound .goes.loud small { color: #fffc }
+.sound .goes { position: relative; width: 100%; height: 36px; border-radius: 10px; padding: 0 12px; display: grid; grid-template-columns: minmax(0, 1fr); align-content: center; gap: 2px; text-align: left }
+/* Where both don't fit, the count of late blocks wraps out of sight. What the output plays is never cut for it. */
+.goes .line { display: flex; flex-wrap: wrap; justify-content: space-between; column-gap: 6px; height: 14px; overflow: hidden }
+.sound .goes b { font-weight: 600; line-height: 1.2 } .sound .goes.unread b { padding-right: 6px } .goes .line > * { font-size: 11px; line-height: 14px; max-width: 100% } #late { color: var(--soft) } #late.fresh { color: inherit; font-weight: 600 } .goes.loud #late { color: inherit } .sound .goes.loud { background: var(--on); color: #fff } .sound .goes.loud small { color: #fffc }
 .sound .goes.unread::after { content: ""; position: absolute; right: 7px; top: 7px; width: 6px; height: 6px; border-radius: 50%; background: currentColor }
 
 .sheet { position: absolute; top: 44px; right: 0; width: 344px; max-height: calc(100vh - 60px); overflow: auto; padding: 14px; background: var(--float); border: 1px solid var(--line); border-radius: 14px; box-shadow: 0 16px 40px #0003; color: var(--ink) }
@@ -59,7 +61,7 @@
 .sheet :is(.places, .plays) button { height: auto; min-height: 44px; padding: 7px 12px; display: grid; gap: 3px; text-align: left; white-space: normal; border-radius: 10px }
 .sheet :is(.places, .plays) button b { font-weight: 600 } .sheet :is(.places, .plays) button small { line-height: 1.25 } .sheet button[aria-pressed=true] small { color: #ffffffb8 }
 .sheet .news { margin-bottom: 14px; padding: 10px 12px; border-radius: 10px; background: var(--on); color: #fff; font-weight: 600 }
-.sheet .rule { margin-top: 12px; color: var(--soft) }
+.sheet .rule { margin-top: 12px; color: var(--soft) } .sheet .rule + .rule { font-size: 11px }
 .sheet .sure { margin-top: 14px; padding: 12px; border-radius: 10px; box-shadow: inset 0 0 0 2px var(--on) } .sheet .sure p { margin: 4px 0 12px; color: var(--soft) }
 .sheet .sure b { overflow-wrap: anywhere } .sheet .sure > div { display: flex; gap: 6px } .sheet .sure button { flex: 1; padding: 0 8px; height: 32px }
 .sheet.times { left: 0; right: auto; width: 316px } .sheet.times .effect { display: grid; grid-template-columns: 1fr auto; gap: 8px } .sheet.times .effect + .effect { margin-top: 16px } .sheet.times h2 { margin: 0; align-self: center; font-size: 13px; font-weight: 600; color: var(--ink) }
@@ -82,4 +84,7 @@
 @container sound (max-width: 835px) { .sound .effects > .effect .dial { display: none } .sheet.times .both { display: flex } }
 @container sound (max-width: 805px) { body:not(.two) .effects > .effect { display: none } body:not(.two) .sound .more { display: block } }
 @container sound (max-width: 705px) { .sound { gap: 14px } .effects > .effect { display: none } .sound .more { display: block } }
-@container sound (max-width: 640px) { body:not(.two) .sound :is(.mix small, .ears .pair .phones) { display: none } .sound .slide { width: 48px } }
+@container sound (max-width: 640px) {
+  body:not(.two) .sound { gap: 12px } body:not(.two) .sound > div { gap: 6px } body:not(.two) .sound .mix small { display: none }
+  .sound .slide { width: 44px } .sound .goes { padding: 0 8px }
+}
