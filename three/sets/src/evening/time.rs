@@ -13,6 +13,11 @@ pub fn nanos(seconds: f64) -> Nanos {
     (seconds * 1e9) as Nanos
 }
 
+/// Between so many of these.
+pub fn some(dice: &mut Dice, low: f64, high: f64, unit: Nanos) -> Nanos {
+    (dice.between(low, high) * unit as f64) as Nanos
+}
+
 /// The threads of one program: how late they come, and when they don't run.
 #[derive(Debug, Clone)]
 pub struct Threads {
@@ -125,7 +130,8 @@ impl Ticks {
         while self.drift.get(self.step + 1).is_some_and(|(since, _)| since * 1e9 <= self.moment) {
             self.step += 1;
         }
-        let ppm = self.drift.get(self.step).filter(|(since, _)| since * 1e9 <= self.moment).map_or(0.0, |(_, ppm)| *ppm);
+        let ppm =
+            self.drift.get(self.step).filter(|(since, _)| since * 1e9 <= self.moment).map_or(0.0, |(_, ppm)| *ppm);
         self.block / (1.0 + ppm * 1e-6)
     }
 

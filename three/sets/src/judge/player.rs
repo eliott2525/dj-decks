@@ -1,6 +1,6 @@
 //! One player as the judge knows it: what it has sent, and an input of the mixer that has never heard of the other player.
 
-use super::Found;
+use super::{Found, Wrong};
 use mixer_core::{Frame, SILENCE};
 use mixer_live::{Blocks, Inlet, Nanos, State, input};
 use mixer_program::receive::Receiver;
@@ -53,6 +53,7 @@ pub(super) struct Player {
     blocks: u64,
     sound: Vec<Frame>,
     pub compared: u64,
+    wrong: Option<Wrong>,
 }
 
 impl std::fmt::Debug for Player {
@@ -92,7 +93,7 @@ fn clean(x: f32) -> f32 {
 }
 
 impl Player {
-    pub fn new(rate: u32, blocks: Blocks) -> Player {
+    pub fn new(rate: u32, blocks: Blocks, wrong: Option<Wrong>) -> Player {
         let (feed, inlet) = input(rate, blocks);
         Player {
             rate,
@@ -107,6 +108,7 @@ impl Player {
             blocks: 0,
             sound: Vec::new(),
             compared: 0,
+            wrong,
         }
     }
 
@@ -132,7 +134,8 @@ impl Player {
     /// `now` is on the clock of the mixer.
     pub fn piece(&mut self, number: u64, sound: &[Frame], now: Nanos) {
         let lost = self.receiver.lost();
-        if self.receiver.piece(number, sound, now) {
+        let told = self.wrong.as_mut().map_or(now, |wrong| wrong.moment(now, sound.len()));
+        if self.receiver.piece(number, sound, told) {
             self.begins();
         }
         if self.receiver.lost() != lost {

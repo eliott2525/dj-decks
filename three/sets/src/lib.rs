@@ -12,6 +12,8 @@
 
 pub mod deck;
 pub mod dice;
+pub mod evening;
+pub mod faults;
 pub mod judge;
 pub mod plan;
 pub mod script;

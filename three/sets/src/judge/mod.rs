@@ -27,7 +27,7 @@ use mixer_live::{Blocks, Card, LiveMixer, Nanos, State, View};
 use mixer_program::OUTS;
 use mixer_program::desk::Made;
 use player::{Player, Pulse};
-use std::fmt;
+use std::fmt::{self, Write as _};
 
 pub use wrong::{Way, Wrong};
 
@@ -92,6 +92,28 @@ impl Verdict {
     /// The names of the checks that found something.
     pub fn wrong(&self) -> Vec<&'static str> {
         self.checks.iter().filter(|check| !check.right).map(|check| check.what).collect()
+    }
+
+    /// One line for each failure.
+    pub fn table(&self) -> String {
+        let mut text = String::from(
+            "when          lasts  what                     said after  back after  room silent  delay moved\n",
+        );
+        let ms = |time: Option<f64>| time.map_or("-".into(), |time| format!("{:.0} ms", time * 1000.0));
+        for one in &self.failures {
+            let when = end::clock((one.failure.at * 1e9) as Nanos);
+            let delay = one.delay.map_or("-".into(), |frames| format!("{frames:+.1} frames"));
+            let _ = writeln!(
+                text,
+                "{when} {:7.3}  {:23}  {:>10}  {:>10}  {:>11}  {delay:>11}",
+                one.failure.lasts,
+                format!("{:?}", one.failure.what),
+                ms(one.said),
+                ms(one.back),
+                ms(Some(one.gap)),
+            );
+        }
+        text
     }
 }
 
@@ -206,6 +228,7 @@ pub struct Judge {
     blocks: Blocks,
     failures: Vec<Failure>,
     copies: Copies,
+    wrong: Option<Wrong>,
     life: Option<Life>,
     hands: [Option<Hand>; Control::ALL.len()],
     numbers: [Numbers; 2],
@@ -261,7 +284,8 @@ impl Judge {
             rate,
             blocks,
             failures: Vec::new(),
-            copies: Copies::start(rate, wrong),
+            copies: Copies::start(rate, wrong.clone()),
+            wrong,
             life: None,
             hands: [None; Control::ALL.len()],
             numbers: Default::default(),
@@ -298,7 +322,7 @@ impl Judge {
         self.copies.mixer();
         self.life = Some(Life {
             zero: now,
-            players: [Player::new(self.rate, self.blocks), Player::new(self.rate, self.blocks)],
+            players: [0, 1].map(|_| Player::new(self.rate, self.blocks, self.wrong.clone())),
             told: [f32::NAN; Control::ALL.len()],
             filled: None,
             last: None,

@@ -3,7 +3,7 @@
 
 pub use crate::deck::Sound;
 
-use super::time::{MS, Threads, Ticks, US, nanos};
+use super::time::{MS, Threads, Ticks, US, nanos, some};
 use crate::plan::{Drift, Life, Plan, Who};
 use crate::{PIECE, RATE};
 use mixer_core::{Channel, Frame, SILENCE};
@@ -83,7 +83,7 @@ fn one_life<S: Sound>(
         let mut out = vec![SILENCE; PIECE].into_boxed_slice();
         let begins = slot * PIECE as u64 * 1_000_000_000 / u64::from(RATE);
         // 0.05 to 1 ms of work, and it can be frozen in the middle.
-        let long = threads.dice().between(50.0, 1000.0) as Nanos * US;
+        let long = some(threads.dice(), 50.0, 1000.0, US);
         let given = threads.works(wakes, long);
         if given >= until {
             return None;

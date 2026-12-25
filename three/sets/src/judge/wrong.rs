@@ -1,7 +1,9 @@
 //! Faults inside a mixer, put there on purpose. The mixer that is tested gets one, and the copies of the judge get the same,
 //! because a judge only sees the mixer that there is.
 
+use crate::RATE;
 use mixer_core::Frame;
+use mixer_live::Nanos;
 use mixer_program::OUTS;
 
 /// Which way a mixer has that it must not have.
@@ -15,6 +17,12 @@ pub enum Way {
     EarsIntoRoom(f32),
     /// Both players go into the headphones before their Cue, this loud.
     PastCue(f32),
+    /// Everything comes out so many times as loud, behind the limiter.
+    Louder(f32),
+    /// Every minute the mixer puts one frame more between a player and itself.
+    DelayGrows,
+    /// The mixer believes that every player has the clock of its card, and looks at no moment.
+    NotCorrected,
 }
 
 #[derive(Debug, Clone)]
@@ -22,12 +30,14 @@ pub struct Wrong {
     way: Way,
     late: Vec<Frame>,
     at: usize,
+    /// The first moment, and the frames since then.
+    since: Option<(Nanos, u64)>,
 }
 
 impl Wrong {
     pub fn new(way: Way) -> Wrong {
         let late = if let Way::Late(_, frames) = way { vec![[0.0; 2]; frames] } else { Vec::new() };
-        Wrong { way, late, at: 0 }
+        Wrong { way, late, at: 0, since: None }
     }
 
     /// Changes what a mixer has made of `sound`.
@@ -46,7 +56,23 @@ impl Wrong {
                 }
                 Way::EarsIntoRoom(loud) => (0..2).for_each(|i| out[i] += out[i + 2] * loud),
                 Way::PastCue(loud) => (0..2).for_each(|i| out[i + 2] += both[i] * loud),
+                Way::Louder(loud) => out.iter_mut().for_each(|x| *x *= loud),
+                Way::DelayGrows | Way::NotCorrected => (),
             }
+        }
+    }
+
+    /// The moment that the mixer believes in, for a piece that came at `now`.
+    pub fn moment(&mut self, now: Nanos, frames: usize) -> Nanos {
+        match self.way {
+            // It counts the pieces as older than they are, and waits less. Or as newer, and waits longer.
+            Way::DelayGrows => now + (now as f64 / 60e9 * 1e9 / f64::from(RATE)) as Nanos,
+            Way::NotCorrected => {
+                let (first, count) = self.since.unwrap_or((now, 0));
+                self.since = Some((first, count + frames as u64));
+                first + count * 1_000_000_000 / u64::from(RATE)
+            }
+            _ => now,
         }
     }
 }
