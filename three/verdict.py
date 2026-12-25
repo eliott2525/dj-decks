@@ -312,9 +312,9 @@ def table(failures):
         if one.begins is None:
             lines.append(f"{clock(one.plan['at']):>8}  {words(one.kind, one.who)}: this never came")
             continue
-        lasted = f"for {one.over - one.begins:.2f} s" if one.over is not None else "until the end"
+        lasted = f", for {one.over - one.begins:.2f} s" if one.over is not None else ", until the end"
         moment = f", {one.plan['moment']}" if one.plan.get("moment") else ""
-        lines.append(f"{clock(one.begins):>8}  {words(one.kind, one.who)} {lasted}{moment}")
+        lines.append(f"{clock(one.begins):>8}  {words(one.kind, one.who)}{lasted}{moment}")
         if one.says:
             lines.append(f"{'':10}{one.said_after:.2f} s later the mixer says: {one.says}")
         if one.is_back:

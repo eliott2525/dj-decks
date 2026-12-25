@@ -7,6 +7,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 
@@ -15,8 +16,11 @@ sys.dont_write_bytecode = True
 import small
 import verdict
 import watch
+from guard import Guard
+from run import STICK
+from set import BEFORE, Set, reports
 
-HERE = os.path.dirname(os.path.abspath(__file__))
+WHOLE = "The set came to its end, and no program ended or stood still by itself"
 
 
 def evening(plan, mixer_says=True):
@@ -81,7 +85,7 @@ class Verdicts(unittest.TestCase):
     def test_an_evening_as_it_should_be(self):
         self.assertEqual(wrong(self.PLAN, evening(self.PLAN)), {})
         text = verdict.table(verdict.judge(self.PLAN, evening(self.PLAN))[0])
-        self.assertIn("Player A crashes for 0.90 s", text)
+        self.assertIn("Player A crashes, for 0.90 s", text)
         self.assertIn("0.10 s later the mixer says: Player A sends nothing", text)
 
     def test_a_failure_that_never_happens(self):
@@ -131,7 +135,7 @@ class Verdicts(unittest.TestCase):
     def test_a_set_that_was_stopped(self):
         events = [event for event in evening(self.PLAN) if event["at"] < 55]
         events += [{"at": 55, "what": "wrong", "why": "Player A ended with 101."}, {"at": 55, "what": "end", "whole": False}]
-        self.assertIn("101", self.assertWrong("The set came to its end, and no program ended or stood still by itself", events))
+        self.assertIn("101", self.assertWrong(WHOLE, events))
 
     def test_what_a_player_says_about_itself(self):
         report = {"late": {"events": []}, "missing_frames": 0, "memory": {"allocations": 0}, "sound": {"broken": 0}}
@@ -172,6 +176,69 @@ class Growth(unittest.TestCase):
                 time.sleep(0.02)
             self.assertEqual([name for name, *_ in watch.grows(samples)], ["private"] if grows else [])
         self.assertIsNone(watch.look(2**22 + 1))
+
+
+@unittest.skipUnless(os.path.exists(STICK), "needs `run.py --build`")
+class Sets(unittest.TestCase):
+    """The real programs."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.guard = Guard()
+        cls.addClassCleanup(cls.guard.end)
+        small.sticks(cls.guard.folder, STICK)
+
+    def play(self, seconds, *failures, meanwhile=None, **change):
+        """Plays a small set. `meanwhile` gets it 4 s after its beginning."""
+        folder = tempfile.mkdtemp(dir=self.guard.folder)
+        plan = small.plan(seconds, *failures)
+        one = Set(plan, folder, self.guard.folder)
+        for name, value in change.items():
+            setattr(one, name, value)
+        if meanwhile:
+            timer = threading.Timer(4 + BEFORE + 0.5, meanwhile, [one])
+            timer.start()
+            self.addCleanup(timer.cancel)
+        one.play()
+        with open(os.path.join(folder, "events.jsonl")) as file:
+            self.assertEqual(list(map(json.loads, file)), one.log.events)
+        failures, checks = verdict.judge(plan, one.log.events, [], reports(one))
+        self.said = verdict.table(failures) + "\n" + "\n".join(map(str, checks))
+        # What a busy computer has done isn't a fault of anybody.
+        return {check.what: check.measured for check in checks if check.right is False}
+
+    def test_a_set_with_every_failure(self):
+        f = small.failure
+        found = self.play(
+            20, f(2, "crash", "A", 0.8), f(4, "cable", "B", 0.6), f(5.5, "freeze", "mixer", 0.7), f(7, "card", None, 0.6),
+            f(8.5, "card_stalls", None, 0.6), f(10, "hands", None, 0.5), f(11, "stick", "A", 0.5), f(12, "disk", None, 0.5),
+            f(13, "crash", "mixer", 0.7), f(15, "freeze", "B", 0.6), f(16.5, "freeze", "mixer", 1), f(17, "crash", "B", 1),
+        )  # fmt: skip
+        self.assertEqual(found, {}, self.said)
+        self.assertEqual(self.said.count("the mixer says"), 6, self.said)
+
+    def test_a_program_that_ends_without_a_plan(self):
+        for who in ("A", "mixer"):
+            found = self.play(30, meanwhile=lambda one: one.programs[who].process.kill())
+            self.assertIn("ended with -9", found[WHOLE])
+
+    def test_a_program_that_is_stuck(self):
+        for who, says in [("B", "Nothing comes from player B"), ("mixer", "The mixer doesn't answer")]:
+            found = self.play(30, meanwhile=lambda one: one.programs[who].freeze())
+            self.assertIn(says, found[WHOLE])
+
+    def test_a_failure_that_does_nothing(self):
+        f, nothing = small.failure, lambda _: None
+        for failure, change in [
+            (f(3, "cable", "A"), {"fail_cable": nothing, "over_cable": nothing}),
+            (f(3, "card"), {"fail_card": nothing}),
+            (f(3, "hands"), {"fail_hands": nothing}),
+        ]:
+            found = self.play(5, failure, **change)
+            self.assertEqual(list(found), ["Every planned failure really happened"], self.said)
+        # Nobody can crash a program that has crashed already.
+        found = self.play(6, f(3, "crash", "A", 2), f(4, "freeze", "A", 0.5))
+        self.assertIn("Player A freezes: it didn't", found["Every planned failure really happened"])
 
 
 if __name__ == "__main__":

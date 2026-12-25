@@ -69,8 +69,11 @@ class Hands(threading.Thread):
         return self._ask(new)
 
     def stop(self):
-        self.over = True
-        self._ask(self._gone)
+        def last():
+            self._gone()
+            self.over = True
+
+        self._ask(last)
         self.join(5)
 
     def _ask(self, what):

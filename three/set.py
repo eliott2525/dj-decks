@@ -111,7 +111,8 @@ class Logs:
     def fill(self):
         """Gives True when nothing fits any more."""
         if not self.mounted:
-            return None
+            # Each program that lives now has been writing to a full disk all its life.
+            return True
         with open(os.path.join(self.folder, "full"), "ab", buffering=0) as file:
             for size in (1 << 16, 1):
                 try:
