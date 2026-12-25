@@ -192,6 +192,16 @@ def test_a_dismissed_panel_changes_nothing(page):
     assert len(asked(page, 'list')) == lists
 
 
+def test_a_click_right_after_a_dismissed_panel_counts(page):
+    page.evaluate('() => { pretend.music.chosen = null }')
+    # Both clicks are a few milliseconds apart, in the same place, and the panel was dismissed between them.
+    add(page).click()
+    until(page, "pretend.asks.filter(([op]) => op === 'choose').length === 1")
+    page.wait_for_timeout(60)
+    add(page).click()
+    until(page, "pretend.asks.filter(([op]) => op === 'choose').length === 2")
+
+
 @opens(before=HELD)
 def test_files_from_finder_are_dropped_on_the_window(page):
     page.evaluate("dispatchEvent(new CustomEvent('decks-over', { detail: true }))")
@@ -317,6 +327,8 @@ def test_a_double_click_takes_one_song_out(page):
     dialog = folders(page)
     no_file(page, 3)
     titles = page.evaluate("Object.fromEntries(['6', '61', '62'].map(id => [id, app.songs.get(id).title]))")
+    # The panel is drawn once more when the last answer is there.
+    pause(page)
     # The program answers at once, so another song is under the finger when it comes down again.
     dialog.get_by_role('button', name=f'Take {titles["6"]} out of the library').hover()
     box = dialog.get_by_role('button', name=f'Take {titles["6"]} out of the library').bounding_box()
