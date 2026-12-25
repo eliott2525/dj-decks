@@ -91,6 +91,7 @@ dependencies = [
  "mixer-core",
  "mixer-live",
  "mixer-program",
+ "rustix",
  "serde_json",
  "stretch-own",
 ]

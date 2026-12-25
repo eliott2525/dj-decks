@@ -3,7 +3,7 @@
 use crate::clock::Clock;
 use crate::say;
 use mixer_program::receive::Receiver;
-use mixer_program::tape::Tape;
+use mixer_program::tape::{BEGINS, ENDS, LOST, Tape};
 use mixer_program::wire;
 use std::io::{ErrorKind, Read};
 use std::net::Shutdown;
@@ -55,12 +55,20 @@ impl Input {
             let number = self.line.connections.fetch_add(1, Ordering::Relaxed) + 1;
             self.line.set(stream.try_clone().ok());
             let why = self.receive(&mut stream, number);
+            self.keep(number, ENDS);
             self.receiver.end();
             self.line.set(None);
             // A player that ends or crashes needs no word here: the mixer says itself that nothing comes any more.
             if why.kind() != ErrorKind::UnexpectedEof && why.kind() != ErrorKind::ConnectionReset {
                 say(&format!("Player {} was refused: {why}.", self.name));
             }
+        }
+    }
+
+    /// Something that a recorded evening needs besides the pieces.
+    fn keep(&self, connection: u64, what: u64) {
+        if let Some(tape) = &self.tape {
+            tape.numbers([connection, what, 0, self.clock.now()], &[]);
         }
     }
 
@@ -77,6 +85,7 @@ impl Input {
                 hello.longest, self.longest
             ));
         }
+        self.keep(connection, BEGINS + u64::from(hello.rate));
         if let Err(why) = self.receiver.begin(hello.rate) {
             // The mixer shows it as refused for as long as this connection lasts.
             say(&format!("Player {} can't be heard: {why}.", self.name));
@@ -91,7 +100,10 @@ impl Input {
             if self.receiver.piece(number, &sound, now) {
                 self.line.jumps.fetch_add(1, Ordering::Relaxed);
             }
-            self.lost.store(self.receiver.lost(), Ordering::Relaxed);
+            let lost = self.receiver.lost();
+            if self.lost.swap(lost, Ordering::Relaxed) != lost {
+                self.keep(connection, LOST);
+            }
             if let Some(tape) = &self.tape {
                 tape.write([connection, number, sound.len() as u64, now], sound.as_flattened());
             }

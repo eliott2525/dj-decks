@@ -12,7 +12,7 @@ Nothing is played. The sticks hold numbers in place of music, and the sound card
 python3 three/run.py
 ```
 
-This builds the three programs, starts them, breaks them one after the other and repairs them again, in 40 seconds. Then it compares every number that went into the mixer and came out. Each line says `yes` or `NO `, and the program ends with 1 when there is a `NO `.
+This builds the three programs, starts them, breaks them one after the other and repairs them again, in 40 seconds. Then it compares every number that went into the mixer and came out. Each line says `yes` or `NO `, and the program ends with 1 when there is a `NO `. A `?` means that the computer was too busy to say it. Then it ends with 3, and you can try again.
 
 To break them yourself:
 
@@ -21,6 +21,8 @@ python3 three/run.py --hands
 ```
 
 Type `a play` and `b play`, then `crash a`, `look`, `start a` and `quit`. `freeze` and `thaw` make a program stand still and go on. `--no-build` starts at once when the programs are built already.
+
+However you leave it, nothing stays behind. [`guard.py`](guard.py) is a small process that notices when the trial has ended, also when its terminal is closed or somebody kills it. It ends the three programs, also a frozen one, and removes the folder. [`test_end.py`](test_end.py) closes and kills it at different moments.
 
 ## What it breaks
 
@@ -68,7 +70,6 @@ Six faults were planted to see whether the demonstration finds them, and it foun
 - **After a crash, a player starts at the beginning of its track,** paused. It doesn't know where it was.
 - **A player that is frozen keeps its input.** A second one that is started in its place has to wait until the frozen one is ended.
 - **The mixer comes back as loud as the sliders say.** It asks nobody first.
-- **Leave `--hands` with `quit` or Ctrl-C.** When its terminal is closed instead, its temporary folder stays, and so does a program that was frozen just then.
 - **When the whole computer sleeps,** the mixer doesn't notice it, and doesn't ask for its controls.
 - **A computer that is very busy can cause a `NO `.** Then a program really was late, but not because of another one of the three. The line says for how long.
 - **An input stays with its player.** Nothing here can swap A and B.

@@ -7,10 +7,12 @@ import sys
 import tempfile
 import unittest
 from array import array
+from unittest import mock
 
 sys.dont_write_bytecode = True
 
 import look
+import run
 from tracks import FRAME, RATE, Track
 
 A, B = Track("Alpha one", 4), Track("Bravo one", 4)
@@ -40,7 +42,8 @@ def went(count, room=(), phones=(), delay=look.DELAY, at=0.0):
                         l, r = struct.unpack_from("<2f", track.sound(), i * FRAME)
                         frame = [frame[0] + l * volume, frame[1] + r * volume]
                 samples += frame
-        out.append(look.Block(k, at + k * BLOCK / RATE, BLOCK, True, struct.pack(f"<{len(samples)}f", *samples)))
+        moment = at + k * BLOCK / RATE
+        out.append(look.Block(k, moment, BLOCK, True, struct.pack(f"<{len(samples)}f", *samples), moment))
     return out
 
 
@@ -120,6 +123,29 @@ class Outputs(unittest.TestCase):
         with self.assertRaises(ValueError):
             look.heard(out[::2], came(B, 0, 300), B, look.ROOM, 0.5)
 
+    def test_a_block_that_the_card_got_late_changes_nothing(self):
+        out, b = went(400, room=[(B, 0.5)]), came(B, 0, 300)
+        # The first one of the stretch that is looked at.
+        first = next(i for i, block in enumerate(out) if block.at >= 0.5)
+        out[first] = out[first]._replace(at=out[first].at + 0.003)
+        for _, delay in look.heard(out, b, B, look.ROOM, 0.5):
+            self.assertAlmostEqual(delay, look.DELAY, delta=2)
+        # When all of them are late, the output is.
+        later = [block._replace(at=block.at + 0.003) for block in out]
+        for _, delay in look.heard(later, b, B, look.ROOM, 0.5):
+            self.assertAlmostEqual(delay, look.DELAY + 144, delta=2)
+
+    def test_what_gets_out_after_a_freeze_is_found(self):
+        silent, sound = bytes(BLOCK * 16), struct.pack("<f", 0.5) + bytes(BLOCK * 16 - 4)
+        # The mixer stood still from 1 s to 1.15 s.
+        ready = look.Block(0, 1.151, BLOCK, True, sound, 0.9999)
+        quiet = [look.Block(i, 1.15 + i * 0.0027, BLOCK, False, silent, 1.15 + i * 0.0027) for i in range(1, 50)]
+        self.assertEqual(look.loud(quiet, 1.15, 1.3), (0, 49, 0))
+        # Ready before the freeze: nobody can say anything about it.
+        self.assertEqual(look.loud([ready, *quiet], 1.15, 1.3), (0, 50, 1))
+        # Made after it: that is what may never happen.
+        self.assertEqual(look.loud([ready._replace(begun=1.1501), *quiet], 1.15, 1.3), (1, 50, 0))
+
     def test_one_dead_side_is_found(self):
         out = []
         for block in went(400, phones=[(B, 0.5)]):
@@ -150,10 +176,40 @@ class Outputs(unittest.TestCase):
         self.assertLess(look.quietest(out, look.PHONES), 0.1)
 
     def test_the_smallest_number_isnt_silence(self):
-        silent = look.Block(0, 0, 2, True, bytes(32))
+        silent = look.Block(0, 0, 2, True, bytes(32), 0)
         self.assertTrue(look.is_silent(silent))
         self.assertTrue(look.is_silent(silent._replace(sound=struct.pack("<8f", *[-0.0] * 8))))
         self.assertFalse(look.is_silent(silent._replace(sound=struct.pack("<8f", 0, 0, 0, 0, 1e-38, 0, 0, 0))))
+
+
+class Freezes(unittest.TestCase):
+    class Mixer:
+        """Freezes that last as long as somebody wants. Nothing else happens, and no time goes by."""
+
+        def __init__(self, lasts):
+            self.now, self.lasts = 0.0, list(lasts)
+
+        def freeze(self):
+            pass
+
+        def turn(self, **_):
+            pass
+
+        def thaw(self):
+            self.now += self.lasts.pop(0) - 0.15
+
+        def sleep(self, seconds):
+            self.now += seconds
+
+    def freezes(self, lasts):
+        mixer = self.Mixer(lasts)
+        with mock.patch("run.now", lambda: mixer.now), mock.patch("run.time.sleep", mixer.sleep):
+            return tuple(map(len, run.short_freezes(mixer)))
+
+    def test_only_a_freeze_that_was_short_enough_counts(self):
+        self.assertEqual(self.freezes([0.151] * 4), (4, 0))
+        self.assertEqual(self.freezes([0.25, 0.151, 0.198, 0.151, 0.151, 0.151]), (4, 2))
+        self.assertEqual(self.freezes([0.25] * 20), (0, 20))
 
 
 class Files(unittest.TestCase):
