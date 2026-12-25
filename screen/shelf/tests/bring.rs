@@ -138,6 +138,8 @@ impl Ear {
             Step::Open(_) => "Open ",
             Step::Wave(_) => "",
             Step::Cover(_) => "Cover ",
+            Step::Names(_) => "Names ",
+            Step::NoRoom(_) => "Waits ",
             Step::Beats { .. } => "Beats ",
             Step::End { whole: true } => "Whole ",
             Step::End { whole: false } => "Cut ",

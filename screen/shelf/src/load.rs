@@ -113,11 +113,16 @@ impl Loading {
         };
         let grid = known.as_ref().and_then(Known::grid);
         let coming = Coming { load, song, cover: kept.flatten(), grid, wave, tags, art, same: Later::never() };
-        let Some(Brought { track, same, wave }) = coming.bring(self) else { return };
+        let Some(Brought { track, same, unsure, wave }) = coming.bring(self) else { return };
 
-        if !(same && wave) {
+        // The stick went before all of it was read. Its length is right, so what the library says of it stays: its waveform
+        // on the screen, and the lists (rules W18 and D7).
+        let unsure = unsure && known.is_some();
+        if !(wave && (same || unsure)) {
             let wave = decks_wave::draw(&track);
-            visit.drew(id, &wave);
+            if !unsure {
+                visit.drew(id, &wave);
+            }
             if !self.tell(Step::Wave(Arc::new(wave))) {
                 return;
             }
@@ -127,7 +132,9 @@ impl Loading {
             && let Some(Found { bpm, beats, first }) = find(&track)
         {
             self.tell(Step::Beats { bpm, beats, first });
-            visit.found(id, bpm);
+            if !unsure {
+                visit.found(id, bpm);
+            }
         }
     }
 }

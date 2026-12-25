@@ -345,6 +345,19 @@ impl Show {
                     landed.done = false;
                 }
             }
+            Step::Names(song) => {
+                if let Some(landed) = self.landed.iter_mut().find(|landed| landed.ticket == ticket) {
+                    let old = std::mem::replace(&mut landed.on.song, song);
+                    // Its beats are known better by now, or its length.
+                    if landed.on.bars.is_some() {
+                        landed.on.song.bpm = old.bpm;
+                    }
+                    if landed.whole == Some(true) || landed.on.song.seconds <= 0.0 {
+                        landed.on.song.seconds = old.seconds;
+                    }
+                    landed.done = false;
+                }
+            }
             Step::Beats { bpm, beats, first } => {
                 if let Some(landed) = self.landed.iter_mut().find(|landed| landed.ticket == ticket) {
                     self.deck.beats(landed.load, beats.clone(), now);

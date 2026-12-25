@@ -1,4 +1,5 @@
-/* A stick that a test can hang or pull out at any moment, for hostile/stick.rs. What is under STICK_DIR waits for as long as
+/* A stick that a test can hang or pull out at any moment, for hostile/stick.rs and for pulled.rs of the shelf. Each reading
+ * takes STICK_SLOW milliseconds longer. What is under STICK_DIR waits for as long as
  * the file STICK_HANGS exists, and gives errors for as long as STICK_GONE exists, as Linux does without the stick:
  *   cc -shared -fPIC -O1 -o stick.so stick.c -ldl */
 #define _GNU_SOURCE
@@ -21,6 +22,13 @@ static atomic_char on_it[FILES];
 static int exists(const char *name) {
     const char *file = getenv(name);
     return file && access(file, F_OK) == 0;
+}
+
+static void slowly(void) {
+    const char *slow = getenv("STICK_SLOW");
+    long ms = slow ? atol(slow) : 0;
+    struct timespec wait = {ms / 1000, ms % 1000 * 1000000};
+    if (ms > 0) nanosleep(&wait, NULL);
 }
 
 /* Whether it is gone, after it has waited. */
@@ -66,9 +74,12 @@ int open(const char *path, int flags, ...) {
 ssize_t read(int file, void *to, size_t many) {
     static ssize_t (*real)(int, void *, size_t);
     if (!real) real = dlsym(RTLD_NEXT, "read");
-    if (file >= 0 && file < FILES && atomic_load(&on_it[file]) && gone()) {
-        errno = EIO;
-        return -1;
+    if (file >= 0 && file < FILES && atomic_load(&on_it[file])) {
+        slowly();
+        if (gone()) {
+            errno = EIO;
+            return -1;
+        }
     }
     return real(file, to, many);
 }

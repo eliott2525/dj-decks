@@ -588,6 +588,25 @@ fn a_song_that_waits_for_memory_says_so_and_blames_nobody() {
     assert!(!test.says(words) && !test.says(stick));
 }
 
+/// D14: names that come late take the place of the file's own, and what is known better stays.
+#[test]
+fn names_that_come_late_take_the_place_of_the_name_of_the_file() {
+    let mut test = Test::new();
+    test.wait(100);
+    let ticket = test.choose();
+    let file = Song { title: "file 01".into(), seconds: 60.0, ..Song::default() };
+    let opened = Opened { track: whole(60), song: file, cover: None, beats: None, first: None, wave: None };
+    test.feed.step(ticket, Step::Open(opened));
+    test.wait(200);
+    assert!(test.says("file 01"));
+    test.feed.step(ticket, Step::Beats { bpm: 120.0, beats: beats(60), first: None });
+    test.feed.step(ticket, Step::Names(Song { title: "Late".into(), bpm: Some(99.0), ..Song::default() }));
+    test.wait(100);
+    let on = test.deck.deck(test.now).0.on.unwrap();
+    assert_eq!((on.song.title.as_str(), on.song.bpm, on.song.seconds), ("Late", Some(120.0), 60.0));
+    assert!(test.says("Late") && !test.says("file 01"));
+}
+
 /// D12: an MP3 can look much longer than it is, until all of it was read.
 #[test]
 fn a_length_that_was_a_guess_becomes_the_real_one() {

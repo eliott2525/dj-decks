@@ -60,6 +60,8 @@ pub enum Step {
     Wave(Arc<Wave>),
     /// The cover came later than the sound.
     Cover(Cover),
+    /// What the tags of a file say that nobody prepared, when they came later than the sound. All that is known of the song.
+    Names(Song),
     /// Beats that came after `Open`: they were found (rule D8), or the file is now known to be the one that was analysed
     /// (rule D7). `first` is the same as in [`Opened`].
     Beats { bpm: f64, beats: Arc<Beats>, first: Option<u32> },

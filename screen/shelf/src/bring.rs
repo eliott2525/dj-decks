@@ -116,6 +116,8 @@ pub struct Brought {
     pub track: Arc<Track>,
     /// It is the file that the library speaks of.
     pub same: bool,
+    /// Nobody can say whether it is: it couldn't be read to its end, or the library doesn't speak of it.
+    pub unsure: bool,
     /// It has its whole waveform.
     pub wave: bool,
 }
@@ -137,7 +139,7 @@ impl<L: Listener> Teller<'_, L> {
             Step::Cover(cover) => open.cover = Some(cover),
             Step::Beats { beats, first, .. } => (open.beats, open.first) = (Some(beats), first),
             // Nothing else comes before it.
-            Step::Open(_) | Step::End { .. } | Step::NoRoom(_) | Step::Refused { .. } => {}
+            Step::Names(_) | Step::Open(_) | Step::End { .. } | Step::NoRoom(_) | Step::Refused { .. } => {}
         }
     }
 }
@@ -191,7 +193,9 @@ impl Coming {
         };
         let mut teller = Teller { to, open: Some(opened) };
 
-        let (mut same, mut read, mut ended, mut end_told) = (false, false, None, false);
+        let (mut same, mut unsure, mut read, mut ended, mut end_told) = (false, true, false, None, false);
+        // What is known of the song, for names that come later.
+        let mut song = Song::default();
         let (mut has_wave, mut drawing, mut drew) = (false, Drawing::default(), Instant::now());
         let (mut let_go, mut looked) = (Duration::ZERO, begun);
         loop {
@@ -205,10 +209,13 @@ impl Coming {
                 let_go += since;
             }
             self.load.pause(lets_go || !self.wave.done() && begun.elapsed() < WAVE_FIRST);
-            if let Some(tags) = self.tags.get()
-                && let Some(open) = &mut teller.open
-            {
-                tags.write_into(&mut open.song);
+            if let Some(tags) = self.tags.get() {
+                if let Some(open) = &mut teller.open {
+                    tags.write_into(&mut open.song);
+                } else {
+                    tags.write_into(&mut song);
+                    to.tell(Step::Names(song.clone()));
+                }
             }
             if let Some(wave) = self.wave.get() {
                 has_wave = true;
@@ -223,6 +230,7 @@ impl Coming {
                     Loads::Read { identity, .. } => {
                         read = true;
                         is_same |= identity == Identity::Same;
+                        unsure = identity == Identity::Unknown;
                         to.read(identity);
                     }
                     Loads::End(outcome) => ended = Some((outcome == Outcome::default(), Instant::now())),
@@ -243,6 +251,7 @@ impl Coming {
                 if open.song.seconds <= 0.0 {
                     open.song.seconds = says;
                 }
+                song = open.song.clone();
                 if !to.tell(Step::Open(open)) {
                     return None;
                 }
@@ -254,8 +263,8 @@ impl Coming {
                     to.tell(Step::End { whole });
                 }
                 let late = ended.is_some_and(|(_, when)| when.elapsed() >= PATIENCE);
-                if end_told && read && self.art.done() && (self.wave.done() || late) {
-                    return Some(Brought { track, same, wave: has_wave });
+                if end_told && read && self.art.done() && (self.wave.done() && self.tags.done() || late) {
+                    return Some(Brought { track, same, unsure: unsure && !same, wave: has_wave });
                 }
                 if !has_wave
                     && self.wave.done()
