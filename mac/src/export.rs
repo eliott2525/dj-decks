@@ -8,11 +8,13 @@
 //! Then the player finds what it had before until everything new is there (rule S10a of `library/SPEC.md`).
 //!
 //! The page never names a place. It gives back the numbers of the tracks and of the folder that the owner saw, and both
-//! are checked again. No path in this module leads to a disk other than the one with the library.
+//! are checked again. No path in this file leads to a disk other than the one with the library. A stick is another matter,
+//! with rules of its own: `export/stick.rs`.
+mod stick;
 #[cfg(test)]
 mod tests;
 
-use decks_home::Home;
+use decks_home::{Home, Pack};
 use decks_store::{Ready, Step};
 use decks_sync::{Now, Wish, Wrote, write_stick};
 use decks_types::{AudioId, Library};
@@ -25,8 +27,10 @@ use std::fs::{self, File};
 use std::io::ErrorKind;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
+use stick::{OnStick, is_same};
 
 /// Where an export is made, beside the library. There is at most one, because only one program can export at a time.
 const UNFINISHED: &str = "unfinished-export";
@@ -41,7 +45,11 @@ pub struct Exports {
     last: u64,
     tracks: Option<Tracks>,
     place: Option<Place>,
+    /// In the place of `place`.
+    stick: Option<OnStick>,
     changes: Option<Changes>,
+    /// The owner said Cancel. When Decks only quits, what was copied to a stick waits there for the next time.
+    pub cancelled: Arc<AtomicBool>,
 }
 
 /// What the owner saw before saying yes.
@@ -91,7 +99,8 @@ fn lost(many: usize) -> Option<String> {
 
 impl Exports {
     pub fn new(dir: &Path) -> Self {
-        Self { dir: dir.into(), last: 0, tracks: None, place: None, changes: None }
+        let cancelled = Arc::default();
+        Self { dir: dir.into(), last: 0, tracks: None, place: None, stick: None, changes: None, cancelled }
     }
 
     fn number(&mut self) -> u64 {
@@ -132,33 +141,37 @@ impl Exports {
         Ok(answer)
     }
 
-    /// What would change in the earlier export that was picked. It only reads.
+    /// What would change in the earlier export or on the stick that was picked. It only reads.
     pub fn changes(&mut self, args: &Value) -> Result<Value, String> {
         self.changes = None;
-        let (tracks, place) = self.seen(args)?;
-        let before = place.before.as_ref().ok_or(LOOK_AGAIN)?;
+        let tracks = self.tracks.as_ref().filter(|tracks| args["tracks"] == tracks.number).ok_or(LOOK_AGAIN)?;
         let home = Home::open(&self.dir).map_err(|why| why.0)?;
-        let now = load(&home, tracks.playlists.as_deref(), Some((&place.path, before)))?;
-        let notes = decks_store::corrections::read(&place.path).map_err(|why| why.to_string())?;
-        let ids: HashSet<_> = now.ids.iter().collect();
-        let going: Vec<_> = before.songs.iter().filter(|song| !ids.contains(&song.id)).collect();
-        away(&going, &now.away)?;
-        let lists = lists_going(before, &now);
-        let changes = Changes {
-            number: self.last + 1,
-            tracks: tracks.number,
-            place: place.number,
-            going: going.iter().map(|song| song.id).collect(),
-            lists: lists.clone(),
+        let (changes, answer) = if let Some(stick) = self.stick.as_ref().filter(|one| args["place"] == one.number) {
+            stick.changes(self.last + 1, tracks, &home)?
+        } else {
+            let (_, place) = self.seen(args)?;
+            let none = Library::default();
+            let before = place.before.as_ref().unwrap_or(&none);
+            let now = load(&home, tracks.playlists.as_deref(), Some((&place.path, before)))?;
+            let (changes, mut answer) = compare(self.last + 1, tracks, place.number, before, &now)?;
+            if place.before.is_some() {
+                let notes = decks_store::corrections::read(&place.path).map_err(|why| why.to_string())?;
+                answer["lost"] = json!(lost(notes.damaged));
+            }
+            answer["same"] = (place.before.is_some() && !place.older && is_same(before, &now)).into();
+            let free = place.free()?;
+            let short = if now.new == 0 { 0 } else { (now.new_bytes + ROOM).saturating_sub(free) };
+            (answer["free"], answer["short"], answer["shortAfter"]) = (json!(free), json!(short), json!(short));
+            (changes, answer)
         };
-        let answer = json!({
-            "number": changes.number, "copy": now.new, "bytes": now.new_bytes, "waiting": now.waiting,
-            "stay": before.songs.len() - going.len(), "lost": lost(notes.damaged),
-            "going": going.into_iter().map(name).collect::<Vec<_>>(), "listsGoing": lists
-        });
         self.last += 1;
         self.changes = Some(changes);
         Ok(answer)
+    }
+
+    /// Whether this copy goes to a stick.
+    pub fn is_stick(&self, args: &Value) -> bool {
+        self.stick.as_ref().is_some_and(|stick| args["place"] == stick.number)
     }
 
     /// The tracks and the place with these numbers, when they are the last ones that the owner saw.
@@ -171,7 +184,7 @@ impl Exports {
     /// The folder that the owner picked in the Mac's own panel. `None` when the panel was dismissed.
     pub fn choose(&mut self, picked: Option<&Path>) -> Result<Value, String> {
         let Some(picked) = picked else { return Ok(Value::Null) };
-        (self.place, self.changes) = (None, None);
+        (self.place, self.stick, self.changes) = (None, None, None);
         let home = Home::open(&self.dir).map_err(|why| why.0)?;
         let music = crate::library::prepare::folders(&self.dir, &home)?;
         let number = self.number();
@@ -189,6 +202,9 @@ impl Exports {
     /// Copies the tracks. Either the finished export is in the new folder afterwards, or there is no new folder. An earlier
     /// export has everything new afterwards, or what it had before.
     pub fn start(&self, args: &Value, stop: &AtomicBool, progress: &mut dyn FnMut(Value)) -> Result<Value, String> {
+        if let Some(stick) = self.stick.as_ref().filter(|one| args["place"] == one.number) {
+            return self.fill(stick, args, stop, progress);
+        }
         let (tracks, place) = self.seen(args)?;
         if let Some(before) = &place.before {
             let same = |changes: &&Changes| {
@@ -364,8 +380,31 @@ fn wanted(args: &Value) -> Result<Option<Vec<String>>, String> {
     names.map(Some).ok_or_else(|| "Choose playlists by their names.".into())
 }
 
+/// What would change, for the owner to see.
+fn compare(
+    number: u64,
+    tracks: &Tracks,
+    place: u64,
+    before: &Library,
+    now: &Loaded,
+) -> Result<(Changes, Value), String> {
+    let ids: HashSet<_> = now.ids.iter().collect();
+    let going: Vec<_> = before.songs.iter().filter(|song| !ids.contains(&song.id)).collect();
+    away(&going, &now.away)?;
+    let lists = lists_going(before, now);
+    let answer = json!({
+        "number": number, "copy": now.new, "bytes": now.new_bytes, "waiting": now.waiting,
+        "stay": before.songs.len() - going.len(),
+        "going": going.iter().map(|song| name(song)).collect::<Vec<_>>(), "listsGoing": lists
+    });
+    let going = going.iter().map(|song| song.id).collect();
+    Ok((Changes { number, tracks: tracks.number, place, going, lists }, answer))
+}
+
 /// The songs that would be written now.
 struct Loaded {
+    /// All of it, as the library gave it.
+    pack: Pack,
     ids: Vec<AudioId>,
     /// Of all their files.
     bytes: u64,
@@ -390,7 +429,9 @@ fn load(home: &Home, playlists: Option<&[String]>, before: Option<(&Path, &Libra
     let lists = pack.library.playlists.iter().map(|list| list.name.clone()).collect();
     let there: HashSet<_> = before.iter().flat_map(|(_, library)| &library.songs).map(|song| song.id).collect();
     let (ids, too_long) = (Vec::new(), HashSet::new());
-    let mut all = Loaded { ids, bytes: 0, new: 0, new_bytes: 0, waiting: 0, too_long, too_long_bytes: 0, lists, away };
+    let (bytes, new, new_bytes, waiting, too_long_bytes) = (0, 0, 0, 0, 0);
+    let empty = Pack::default();
+    let mut all = Loaded { pack: empty, ids, bytes, new, new_bytes, waiting, too_long, too_long_bytes, lists, away };
     for (song, file) in pack.library.songs.iter().zip(&pack.files) {
         let bytes = file.metadata().map_or(0, |about| about.len());
         all.ids.push(song.id);
@@ -408,6 +449,7 @@ fn load(home: &Home, playlists: Option<&[String]>, before: Option<(&Path, &Libra
             all.new_bytes += bytes;
         }
     }
+    all.pack = pack;
     Ok(all)
 }
 
@@ -616,9 +658,13 @@ impl Place {
         tried.map_err(cant_write)
     }
 
-    fn has_room(&self, bytes: u64, more: u64) -> Result<(), String> {
+    fn free(&self) -> Result<u64, String> {
         let room = rustix::fs::fstatvfs(&self.held).map_err(|err| format!("The free room isn't known: {err}."))?;
-        let free = room.f_bavail * room.f_frsize;
+        Ok(room.f_bavail * room.f_frsize)
+    }
+
+    fn has_room(&self, bytes: u64, more: u64) -> Result<(), String> {
+        let free = self.free()?;
         let needed = bytes.saturating_add(more);
         if needed > free {
             let missing = (needed - free) as f64 / 1e9;
