@@ -298,7 +298,7 @@ fn b2_old_tracks_leave_memory() {
 #[test]
 fn b3_odd_callbacks() {
     for rate in [44_100, 88_200, 192_000] {
-        let (_remotes, mut rig) = rig(rate);
+        let (_remotes, _lates, mut rig) = rig(rate);
         for channels in [0, 1, 2, 3, 5, 64] {
             for frames in [0, 1, 7, 4095, 4096, 4097, 20_000] {
                 let mut out = vec![0.0; frames * channels];
@@ -892,7 +892,7 @@ fn d5_the_preview_waits_for_a_deck_that_was_asked_first() {
     assert_eq!(passed, 0, "of 20 previews may start next to a deck");
 }
 
-fn write(rate: u32, seconds: u32, seed: u32, loud: bool) -> PathBuf {
+pub(super) fn write(rate: u32, seconds: u32, seed: u32, loud: bool) -> PathBuf {
     static FILES: AtomicU64 = AtomicU64::new(0);
     let file = format!("decks-attack-{}-{}.wav", std::process::id(), FILES.fetch_add(1, Ordering::Relaxed));
     let path = std::env::temp_dir().join(file);

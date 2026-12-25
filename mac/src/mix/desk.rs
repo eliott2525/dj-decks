@@ -1,15 +1,16 @@
 //! The window's side of the two decks and the mixer. One thread owns it, so presses stay in their order.
 use super::output::{Card, Device, Opened, Outputs, Place, Seen};
 use super::rig::{RATES, Shared, Stage, rig};
+use super::watch::Lates;
 use crate::library::Song;
-use deck_core::{Beats, Loaded, MAX_FRAMES, Press, State, TEMPO_MAX};
+use deck_core::{Beats, Loaded, MAX_FRAMES, Press, State, TEMPO_MAX, Track};
 use deck_decode::Decoding;
 use deck_live::{Nanos, Remote, Report};
 use decks_types::Grid;
 use mixer_core::{Channel, Control, Listen};
 use serde_json::{Value, json};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
 /// The card is looked at this often. After the last sound it stays open for as long.
@@ -19,14 +20,26 @@ const LOOK: Nanos = 500_000_000;
 /// it until the next look. The thread comes by after 100 ms at the latest, so that is 150 ms.
 const SOON_AGAIN: Nanos = 50_000_000;
 
-/// Longer than the fall of the sound before a card stops.
-const FALL: Duration = Duration::from_millis(15);
+/// Longer than the fall of the sound before a card stops, without the blocks around it.
+const FALL: u64 = 15_000_000;
+
+/// No card gets longer than this to let the sound fall.
+const FALL_MOST: u64 = 250_000_000;
+
+/// A Play for a song that still opens counts for so long. Later, nobody expects any more that it starts by itself.
+const EAGER: Nanos = 1_000_000_000;
 
 /// The longest jump of the engine, and the shortest one, in beats.
 const FAR: f64 = deck_core::BEATS_MAX;
 const NEAR: f64 = deck_core::BEATS_MIN;
 
 pub const NAMES: [&str; 2] = ["A", "B"];
+
+/// The number of a wish that a newer one has replaced. No other wish has it.
+pub const REPLACED: u64 = 0;
+
+/// The number of the player for a song of the list, after the two decks.
+pub const LIST: usize = 2;
 
 /// The songs that need a correction from the Prepare view: for each deck the one that it has, and the one that it waits
 /// for.
@@ -45,6 +58,15 @@ struct Presses {
     start: u64,
 }
 
+/// A song of the list in the headphones.
+struct Listed {
+    id: String,
+    /// The rate of its file.
+    rate: f64,
+    /// Where it begins, in seconds.
+    start: f64,
+}
+
 impl Presses {
     fn press(&mut self, press: Press, when: Nanos) {
         self.sent += 1;
@@ -53,6 +75,11 @@ impl Presses {
 
     fn report(&mut self, now: Nanos) -> Report {
         self.remote.report(now)
+    }
+
+    /// Whether it plays, or was asked to and may still start. `done` was read before.
+    fn busy(&mut self, done: u64, now: Nanos) -> bool {
+        done < self.start || sounds(&self.remote.report(now))
     }
 }
 
@@ -65,16 +92,41 @@ struct Deck {
     wish: u64,
     /// Its song, while the file opens, with the beats as they were saved last.
     opening: Option<(String, Option<Grid>)>,
+    /// The loads that the library still looks up, in the order of the hand. It finds them in the same order. Each one ends
+    /// when somebody has answered it.
+    coming: Vec<Weak<()>>,
+    /// When Play was pressed for the song that opens.
+    eager: Option<Nanos>,
+    /// The wish that brought the song, and whether its file has changed while it was read.
+    from: u64,
+    changed: bool,
     /// Where a new track or the last click on the overview goes, in frames, and the number of its last press.
     sought: (u64, f64),
     cue: bool,
     bend: bool,
 }
 
+impl Deck {
+    /// Whether another song is on its way to this deck.
+    fn next(&mut self) -> bool {
+        self.coming.retain(|load| load.strong_count() > 0);
+        self.opening.is_some() || !self.coming.is_empty()
+    }
+}
+
 pub struct Desk {
     decks: [Deck; 2],
+    /// The way to the player for a song of the list, what it plays, and how many tracks it has got.
+    list: Presses,
+    listed: Option<Listed>,
+    lists: u64,
+    /// The listen that the library looks up.
+    asked: Weak<()>,
+    /// The newest wish to listen. An older one that is ready later is forgotten.
+    listens: Arc<AtomicU64>,
     stage: Arc<Stage>,
     shared: Arc<Shared>,
+    lates: Lates,
     outputs: Box<dyn Outputs>,
     card: Option<(Opened, Box<dyn Card>)>,
     /// The deck whose Echo was switched on last.
@@ -149,6 +201,18 @@ fn beats(grid: Option<Grid>, song: &Song, sound: &Decoding) -> Arc<Beats> {
     Arc::new(grid.map(steady).unwrap_or_default())
 }
 
+/// Two devices can have the same name. Then each one gets a number, which stays while both are there.
+fn tell_apart(list: &mut [Device]) {
+    let names: Vec<(String, String)> = list.iter().map(|device| (device.name.clone(), device.id.clone())).collect();
+    for device in list {
+        let twins = || names.iter().filter(|(name, _)| *name == device.name);
+        if twins().count() > 1 {
+            let before = twins().filter(|(_, id)| *id < device.id).count();
+            device.name = format!("{} ({})", device.name, before + 1);
+        }
+    }
+}
+
 fn playing(at: usize) -> String {
     format!("Deck {} is playing. Pause it before loading another track.", NAMES[at])
 }
@@ -181,7 +245,7 @@ fn control(name: &str, deck: Channel) -> Option<Control> {
 
 impl Desk {
     pub fn new(outputs: Box<dyn Outputs>) -> Self {
-        let ([a, b], rig) = rig(48_000);
+        let ([a, b, list], lates, rig) = rig(48_000);
         let shared = rig.shared();
         // Deck A can be heard as soon as it plays, and deck B waits behind its closed fader.
         shared.turn(Control::Slider(Channel::A), 1.0);
@@ -194,12 +258,31 @@ impl Desk {
         let deck = |remote: Remote| {
             let mut remote = Presses { remote, sent: 0, start: 0 };
             remote.press(Press::Quantize(true), now);
-            Deck { remote, on: None, loads: 0, wish: 0, opening: None, sought: (0, 0.0), cue: false, bend: false }
+            Deck {
+                remote,
+                on: None,
+                loads: 0,
+                wish: 0,
+                opening: None,
+                coming: Vec::new(),
+                eager: None,
+                from: 0,
+                changed: false,
+                sought: (0, 0.0),
+                cue: false,
+                bend: false,
+            }
         };
         Self {
             decks: [deck(a), deck(b)],
+            list: Presses { remote: list, sent: 0, start: 0 },
+            listed: None,
+            lists: 0,
+            asked: Weak::new(),
+            listens: Arc::default(),
             stage: Stage::new(rig),
             shared,
+            lates,
             outputs,
             card: None,
             echoed: 0,
@@ -232,6 +315,7 @@ impl Desk {
 
     /// Back to the room alone, as every output begins.
     fn room(&mut self) {
+        self.hush();
         self.shared.set_listen(Listen::Room);
         self.alone = false;
     }
@@ -240,9 +324,17 @@ impl Desk {
     fn stop(&mut self) -> bool {
         if self.card.is_some() {
             self.stage.hush();
-            self.outputs.rest(FALL);
+            // The fall begins with the next block, and the last block of it must leave too.
+            let fall = FALL + 2 * self.shared.times.length();
+            self.outputs.rest(Duration::from_nanos(fall.min(FALL_MOST)));
         }
         self.card.take().is_some()
+    }
+
+    fn devices(&self) -> Vec<Device> {
+        let mut list = self.outputs.devices();
+        tell_apart(&mut list);
+        list
     }
 
     /// Opens the output with this id, or the one of the system. It begins with the room alone. When it turns out to be
@@ -254,10 +346,13 @@ impl Desk {
         self.room();
         let opened = self.outputs.open(id, &self.stage);
         self.looked = self.outputs.now();
-        let (opened, card) = opened?;
-        let device = &opened.device;
+        let (mut opened, card) = opened?;
+        let device = &mut opened.device;
         if id.is_some_and(|id| id != device.id) || channels.is_some_and(|n| n != device.channels) {
             return Err(format!("{} isn't what it was before.", device.name));
+        }
+        if let Some(same) = self.devices().into_iter().find(|other| other.id == device.id) {
+            device.name = same.name;
         }
         self.system = self.outputs.system().map(|device| device.id);
         self.card = Some((opened, card));
@@ -335,10 +430,12 @@ impl Desk {
         self.look();
     }
 
-    /// Lets go of everything that only counts while it is held.
+    /// Lets go of everything that only counts while it is held. A song of the list too: nobody would end it.
     pub fn release(&mut self) {
+        self.hush();
         let now = self.outputs.now();
         for deck in &mut self.decks {
+            deck.eager = None;
             if std::mem::take(&mut deck.cue) {
                 deck.remote.press(Press::CueUp, now);
             }
@@ -352,14 +449,21 @@ impl Desk {
     fn busy(&mut self, at: usize) -> bool {
         let now = self.outputs.now();
         let done = self.shared.done(at);
-        let deck = &mut self.decks[at];
-        done < deck.remote.start || sounds(&deck.remote.report(now))
+        self.decks[at].remote.busy(done, now)
     }
 
     fn look(&mut self) -> bool {
         let busy = [self.busy(0), self.busy(1)];
         self.follow_beat(busy);
-        let sounding = busy.contains(&true);
+        self.lates.look(busy.iter().filter(|busy| **busy).count());
+        let list = self.listed.is_some() && self.list.busy(self.shared.done(LIST), self.outputs.now());
+        if !list && self.listed.is_some() {
+            // At its end, the headphones go back to their mix.
+            self.hush();
+        }
+        let now = self.outputs.now();
+        let soon = self.decks.iter().any(|deck| deck.eager.is_some_and(|when| now.saturating_sub(when) < EAGER));
+        let sounding = list || soon || busy.contains(&true);
         self.sounding.store(sounding, Ordering::Release);
         sounding
     }
@@ -443,11 +547,37 @@ impl Desk {
         self.trouble.clone().unwrap_or_else(|| "Open Mix to connect the sound output.".into())
     }
 
-    /// The owner wants a track on a deck, if the library has it. The number belongs to this wish.
+    /// The owner wants another track on a deck, and the library looks it up. That can take a while, when it is busy. `load`
+    /// ends when this has an answer. A song that isn't open yet has lost its place to this one, also when this one fails.
+    pub fn coming(&mut self, at: usize, load: Weak<()>) {
+        let deck = &mut self.decks[at];
+        deck.coming.push(load);
+        deck.wish += 1;
+        deck.opening = None;
+        // A Play before it was for the song before.
+        deck.eager = None;
+    }
+
+    /// The library has looked for the track that the owner wants on a deck, and `song` is what it found. The number belongs
+    /// to this wish. It is [`REPLACED`] when another load was asked for after this one.
     pub fn wish(&mut self, at: usize, song: Option<&Song>) -> Result<u64, String> {
+        let deck = &mut self.decks[at];
+        deck.coming.retain(|load| load.strong_count() > 0);
+        let announced = !deck.coming.is_empty();
+        if announced {
+            deck.coming.remove(0);
+        }
+        let replaced = !deck.coming.is_empty();
         self.free(at)?;
+        if replaced {
+            return Ok(REPLACED);
+        }
         let deck = &mut self.decks[at];
         deck.opening = song.map(|song| (song.id.clone(), song.grid));
+        // There is nothing to play, or this one was never announced, and the Play was for the one before.
+        if song.is_none() || !announced {
+            deck.eager = None;
+        }
         deck.wish += 1;
         Ok(deck.wish)
     }
@@ -457,13 +587,15 @@ impl Desk {
         if self.decks[at].wish != wish {
             return Ok(false);
         }
+        // Also when it doesn't open. The song before can play again then.
+        let (opening, eager) = (self.decks[at].opening.take(), self.decks[at].eager.take());
         let (mut song, sound) = ready?;
         if self.busy(at) {
             return Err(playing(at));
         }
         let now = self.outputs.now();
         let deck = &mut self.decks[at];
-        if let Some((_, grid)) = deck.opening.take() {
+        if let Some((_, grid)) = opening {
             song.grid = grid;
         }
         let grid = beats(song.grid, &song, &sound);
@@ -481,6 +613,11 @@ impl Desk {
         deck.loads += 1;
         // Until then, the report is about the track before.
         deck.sought = (deck.remote.sent, place);
+        (deck.from, deck.changed) = (wish, false);
+        if eager.is_some_and(|when| now.saturating_sub(when) < EAGER) {
+            deck.remote.press(Press::Play, now);
+            deck.remote.start = deck.remote.sent;
+        }
         self.songs.lock().unwrap().on[at] = Some(song.id.clone());
         deck.on = Some((song, sound));
         // The owner left the Mix view while the file opened. It is on the deck when they come back.
@@ -489,6 +626,115 @@ impl Desk {
             self.look();
         }
         Ok(true)
+    }
+
+    /// The file of the song that came with this wish isn't the one any more that the library has checked. Something else
+    /// can be in the part that was read after the change.
+    pub fn changed(&mut self, at: usize, wish: u64) {
+        let deck = &mut self.decks[at];
+        if deck.from == wish
+            && let Some((song, _)) = &deck.on
+        {
+            deck.changed = true;
+            let text =
+                format!("The file of {} changed while deck {} was reading it. Load it again.", song.title, NAMES[at]);
+            self.tell(text);
+        }
+    }
+
+    /// Why a song of the list can't be in the headphones now, if so. They need a way of their own: on every other one, the
+    /// room could be connected too.
+    fn no_way(&self) -> Result<(), String> {
+        let device = &self.card.as_ref().ok_or_else(|| self.missing())?.0.device;
+        if self.shared.listen() == Listen::Separate {
+            return Ok(());
+        }
+        Err(match refusal(Listen::Separate, device) {
+            None => "A deck is playing. Pause it, or choose Separate outputs, with your headphones on 3 and 4.".into(),
+            Some(_) => format!(
+                "A deck is playing. Pause it to listen to this song. {} has no outputs 3 and 4 for your headphones.",
+                device.name
+            ),
+        })
+    }
+
+    /// The owner wants to listen to a song of the list, and the library looks it up. What they heard before ends here.
+    pub fn asked(&mut self, listen: Weak<()>) {
+        self.hush();
+        self.asked = listen;
+    }
+
+    /// Whether this listen still counts. Another one, and all that ends a listen, takes its place.
+    pub fn waits(&self, listen: &Arc<()>) -> bool {
+        self.asked.ptr_eq(&Arc::downgrade(listen))
+    }
+
+    /// The newest wish to listen, for whoever opens the file.
+    pub fn listens(&self) -> Arc<AtomicU64> {
+        self.listens.clone()
+    }
+
+    /// The owner wants to listen to a song of the list. What they heard before ends here. The number belongs to this wish.
+    pub fn listen(&mut self) -> Result<u64, String> {
+        self.woke();
+        // The plug may have moved since the last look.
+        self.check();
+        self.hush();
+        self.no_way()?;
+        Ok(self.listens.load(Ordering::Acquire))
+    }
+
+    /// The file is open. Plays it from `start`, in seconds, beside the mixer. `false` when a newer wish has replaced this
+    /// one, or the owner has ended it.
+    pub fn hear(&mut self, wish: u64, start: f64, ready: Result<(Song, Decoding), String>) -> Result<bool, String> {
+        self.woke();
+        if self.listens.load(Ordering::Acquire) != wish {
+            return Ok(false);
+        }
+        let (song, sound) = ready?;
+        self.no_way()?;
+        let rate = f64::from(sound.track.rate());
+        if sound.track.len().is_some_and(|len| start * rate >= len as f64) {
+            return Err("Choose a place in the track.".into());
+        }
+        // Count in seconds, and on a long way in minutes: the engine takes no more than 64 presses at once.
+        let bpm = if start > 32.0 * FAR { 1.0 } else { 60.0 };
+        let steps = Some(Grid { bpm, first: 0.0, bar: false });
+        let now = self.outputs.now();
+        self.rest_list(now);
+        self.list.press(Press::Load(Loaded { track: sound.track.clone(), beats: beats(steps, &song, &sound) }), now);
+        self.lists += 1;
+        for jump in jumps(start * bpm / 60.0).unwrap_or_default() {
+            self.list.press(Press::Jump(jump), now);
+        }
+        self.list.press(Press::Play, now);
+        self.list.start = self.list.sent;
+        self.listed = Some(Listed { id: song.id, rate, start });
+        self.shared.set_song(true);
+        self.look();
+        Ok(true)
+    }
+
+    /// Pauses the player of the list, whatever it does. Play would start one that has just ended. After it, a new track can
+    /// start at once: a press of Play for a track that comes onto a playing one doesn't count (rule 22 of the engine).
+    fn rest_list(&mut self, now: Nanos) {
+        self.list.press(Press::CueDown, now);
+        self.list.press(Press::CueUp, now);
+    }
+
+    /// Ends the listening, also one whose file still opens.
+    fn hush(&mut self) {
+        self.listens.fetch_add(1, Ordering::AcqRel);
+        self.asked = Weak::new();
+        self.shared.set_song(false);
+        if self.listed.take().is_some() {
+            let now = self.outputs.now();
+            self.rest_list(now);
+            // The song leaves memory.
+            let nothing = Loaded { track: Track::from_frames(48_000, &[]), beats: Arc::default() };
+            self.list.press(Press::Load(nothing), now);
+            self.lists += 1;
+        }
     }
 
     /// The beats of a song were corrected in the library. The sound, the place, the cue point and the loop stay. A song
@@ -532,7 +778,7 @@ impl Desk {
             }
             "mixState" => Ok(self.state()),
             "mixOutputs" => {
-                let list = self.outputs.devices();
+                let list = self.devices();
                 Ok(list.iter().map(device).collect())
             }
             "mixOutput" => {
@@ -557,6 +803,9 @@ impl Desk {
                     }
                     self.alone = true;
                 }
+                if to != Listen::Separate {
+                    self.hush();
+                }
                 self.shared.set_listen(to);
                 Ok(Value::Null)
             }
@@ -574,6 +823,11 @@ impl Desk {
                     self.echoed = usize::from(deck == Channel::B);
                 }
                 self.shared.turn(control, value);
+                self.look();
+                Ok(Value::Null)
+            }
+            "mixHush" => {
+                self.hush();
                 self.look();
                 Ok(Value::Null)
             }
@@ -640,6 +894,20 @@ impl Desk {
         }
         if let Some(why) = missing {
             return Err(why);
+        }
+        // While the next song opens, a hand on Play means that one, and never the song that is still there. A deck that plays
+        // gets no other song, and must always stop.
+        if deck.next() && !deck.remote.busy(done, now) {
+            match name {
+                "play" => {
+                    // The second one takes the first one back, as long as that one counts.
+                    let counts = deck.eager.is_some_and(|first| when.saturating_sub(first) < EAGER);
+                    deck.eager = if counts { None } else { Some(when) };
+                    return Ok(());
+                }
+                "cueDown" => return Err(format!("Deck {} is still opening the next song.", NAMES[at])),
+                _ => {}
+            }
         }
         let (song, sound) = deck.on.as_ref().ok_or_else(|| format!("Deck {} has no track.", NAMES[at]))?;
         let playing = sounds(&deck.remote.report(now));
@@ -717,13 +985,18 @@ impl Desk {
     pub fn state(&mut self) -> Value {
         self.look();
         let now = self.outputs.now();
-        let mut late = self.shared.late.load(Ordering::Relaxed);
+        let times = &self.shared.times;
+        let late = self.lates.count(now) + times.silent.load(Ordering::Relaxed);
+        let slowest = times.slowest().map_or(0.0, |block| block.share());
+        // Without a card there is no last second.
+        let recent = if self.card.is_some() { times.recent() } else { 0.0 };
+        let blocks = self.shared.blocks.load(Ordering::Relaxed);
+        let times = self.lates.show(times, now);
         let decks: Vec<Value> = (0..2)
             .map(|at| {
                 let busy = self.busy(at);
                 let deck = &mut self.decks[at];
                 let report = deck.remote.report(now);
-                late = late.max(report.late_blocks);
                 let Some((song, sound)) = &deck.on else { return Value::Null };
                 let s = report.status;
                 let rate = f64::from(sound.track.rate());
@@ -746,7 +1019,7 @@ impl Desk {
                     "busy": busy, "position": time(place), "cue": time(s.cue as f64), "speed": if here { s.speed } else { 0.0 },
                     "tempo": s.tempo, "keyLock": s.key_lock, "quantize": s.quantize, "loop": looping,
                     "decoded": sound.track.decoded() as f64 / rate, "missing": s.missing,
-                    "damaged": sound.outcome().is_some_and(|o| o.cut || o.damaged > 0),
+                    "damaged": deck.changed || sound.outcome().is_some_and(|o| o.cut || o.damaged > 0),
                 })
             })
             .collect();
@@ -765,7 +1038,18 @@ impl Desk {
             output
         });
         let listen = name(self.shared.listen());
+        let hear = self.listed.as_ref().map(|listed| {
+            let report = self.list.report(now);
+            let s = report.status;
+            let here = s.track == self.lists;
+            let place = if here && report.heard.track == s.track { report.heard.position } else { s.position };
+            json!({
+                "id": listed.id, "position": if here { place / listed.rate } else { listed.start },
+                "speed": if here { s.speed } else { 0.0 },
+            })
+        });
         json!({
+            "hear": hear,
             "open": self.open, "decks": decks, "output": output, "trouble": self.trouble, "follows": self.chosen.is_none(),
             "listen": listen, "note": {"number": self.note.0, "text": self.note.1},
             "controls": {
@@ -780,7 +1064,7 @@ impl Desk {
             "meters": {
                 "channels": [a, b], "room": room, "phones": phones, "roomHeld": room_held, "phonesHeld": phones_held,
             },
-            "late": late, "slowest": self.shared.slowest(), "blocks": self.shared.blocks.load(Ordering::Relaxed),
+            "late": late, "slowest": slowest, "recent": recent, "blocks": blocks, "times": times,
         })
     }
 }

@@ -316,8 +316,8 @@ const app = (() => {
 
   app.press = (deck, press, value, event) => {
     app.active = deck
-    // The list and the decks never sound together.
-    if (press === 'play' || press === 'cueDown') app.hush()
+    // The list and the decks never sound together in the room. In the headphones they do.
+    if (press === 'play' || press === 'cueDown') decks.player.stop()
     // What the hand turned before comes first.
     app.flush()
     const age = event ? clamp(now() - event.timeStamp, 0, 100) : 0
@@ -358,15 +358,67 @@ const app = (() => {
   }
 
   // A short listen to a song of the list, from `start` or from its first beat. `app.hearing` is {id, time} meanwhile.
+  // While a deck plays, the song is in the headphones and never in the room: the program refuses when they have no way of
+  // their own. `beside` is that listen, and `since` is when the program began with it.
   app.hearing = null
+  let beside = null, hears = 0
+
   app.hear = async (id, start) => {
     const song = app.songs.get(id)
     if (!song) return
-    if (app.decks.some(on => on?.busy)) return app.say('A deck is playing. Pause it to listen to a song of the list.')
-    try { await decks.player.play(id, start ?? song.grid?.first ?? 0, song.seconds, false) }
-    catch (error) { app.say(error.message) }
+    const wish = ++hears, from = start ?? song.grid?.first ?? 0
+    try {
+      if (!app.decks.some(on => on?.busy)) {
+        // The program lets nobody else play until this one has ended.
+        if (beside) await leave()
+        if (wish === hears) await decks.player.play(id, from, song.seconds, false)
+        return
+      }
+      decks.player.stop()
+      beside = { id, since: Infinity }
+      const began = await app.call('mixHear', { id, start: from })
+      if (wish !== hears) return
+      if (began) beside.since = now()
+      else ended()
+    } catch (error) {
+      if (wish !== hears) return
+      ended()
+      app.say(error.message)
+    }
   }
-  app.hush = () => decks.player.stop()
+
+  app.hush = () => {
+    hears++
+    decks.player.stop()
+    if (beside) leave()
+  }
+
+  function leave() {
+    ended()
+    return app.call('mixHush').catch(() => {})
+  }
+
+  function ended() {
+    beside = null
+    if (!app.hearing) return
+    app.hearing = null
+    app.tell('hearing')
+  }
+
+  // Only an answer to a question that is newer than the listen knows it.
+  app.on('state', asked => {
+    if (!beside || asked < beside.since) return
+    const { hear } = app.state
+    if (hear?.id !== beside.id) return ended()
+    beside.at = now()
+    beside.place = hear.position + hear.speed * (beside.at - asked) / 2000
+    beside.speed = hear.speed
+  })
+  app.on('frame', at => {
+    if (!beside?.at) return
+    app.hearing = { id: beside.id, time: beside.place + beside.speed * Math.min(at - beside.at, SILENT) / 1000 }
+    app.tell('hearing')
+  })
   addEventListener('decks-audio-error', event => app.say(event.detail))
 
   // A control shows the hand at once. The answers count again when they are newer than the hand.

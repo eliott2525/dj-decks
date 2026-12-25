@@ -60,7 +60,7 @@ A part makes its own elements, in its own place, and never touches those of anot
 
 - `app.load(deck, id)`, `app.press(deck, press, value, event)`, `app.turn(control, deck, value)`.
 - `app.change(op, args)` for every correction, playlist and undo. One after the other, and quitting waits for them.
-- `app.hear(id, start)` and `app.hush()`: a short listen to a song of the list. `app.hearing` is `{id, time}` or null.
+- `app.hear(id, start)` and `app.hush()`: a short listen to a song of the list. `app.hearing` is `{id, time}` or null. While a deck plays, it is in the headphones, or refused when they have no outputs of their own.
 - `app.browse(key)`, `app.show(view)`, `app.refresh()`, `app.say(words)`, `app.call(op, args)`.
 - `app.carry(event, {ids, items, from, label})` at a `pointerdown` takes songs into the hand. `app.receive(element, {over, leave, drop})` makes a place for them.
   `ids` are all songs in the hand, and `label` is shown for a single one. `over(load, event)` says whether the place takes them there. A `drop` that returns `false` sends them back. `scroll: load => element` gives what scrolls along while the hand is near its edge, or null. `over` comes again then, because another row lies under the hand. The click at the end of a carry never arrives.
@@ -76,9 +76,3 @@ A part makes its own elements, in its own place, and never touches those of anot
 The core says by itself that the decks don't answer, that a song didn't load and that a change wasn't saved. No other part repeats it.
 
 `loading` (deck): a song was asked for, or it is there, or it didn't come. `app.loading[deck]` is its id meanwhile, and `app.refused[deck]` says why it didn't come.
-
-## Agreed, and not in the program yet
-
-When the program has it, it moves to [BRIDGE.md](../BRIDGE.md).
-
-- `mixHear {id, start}` plays a song of the list in the headphones while a deck plays, and `mixHush` ends it. It refuses with a reason when the headphones have no way of their own, so it can never reach the room. `mixState.hear` is null or `{id, position, speed}`. `app.hear` uses it, so no other part changes.

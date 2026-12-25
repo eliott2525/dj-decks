@@ -127,6 +127,7 @@
     controls: { gain: [0, 0], low: [0, 0], mid: [0, 0], high: [0, 0], fader: [1, 0], cue: [0, 0], blend: 0, phones: .8, main: 1,
       filter: [0, 0], echo: [0, 0], reverb: [0, 0], echoAmount: 0, echoBeats: .5, reverbAmount: 0, reverbLength: .5 },
     meters: { channels: [0, 0], room: 0, phones: 0, roomHeld: 1, phonesHeld: 1 }, late: 0, slowest: 0, blocks: 0,
+    hear: null, recent: 0, times: { slowest: null, last: null, tookTooLong: 0, readyTooLate: 0, leftOut: 0, silent: 0 },
   }
   let opened = 0
   const never = channels => ({ room: null, phones: channels > 2 ? 'Outputs 1 and 2 always play the room here.' : null,
@@ -141,6 +142,7 @@
   }
   function state() {
     for (const d of desk.decks) if (d) settle(d)
+    listened()
     desk.meters.channels = desk.decks.map(d => d?.busy ? .5 + .4 * Math.random() : 0)
     return structuredClone(desk)
   }
@@ -167,7 +169,29 @@
     function press2(by) { d.loop.beats *= by; d.loop.end = d.loop.start + d.loop.beats * beat }
     return null
   }
+  // A song of the list in the headphones. It ends by itself, and with every other choice of what to hear.
+  let listens = 0
+  function listened() {
+    const h = desk.hear
+    if (!h) return
+    h.position += h.speed * (now() - h.at) / 1000
+    h.at = now()
+    if (h.position >= tracks[h.id].seconds || desk.listen !== 'separate') desk.hear = null
+  }
   const mix = {
+    async mixHear({ id, start }) {
+      const wish = ++listens, song = tracks[id]
+      desk.hear = null
+      if (desk.listen !== 'separate') {
+        fail('A deck is playing. Pause it, or choose Separate outputs, with your headphones on 3 and 4.')
+      }
+      if (!song.available) fail('The file of this track is missing.')
+      await new Promise(done => setTimeout(done, 60))
+      if (wish !== listens) return false
+      desk.hear = { id, position: start ?? song.grid?.first ?? 0, speed: 1, at: now() }
+      return true
+    },
+    mixHush: () => { listens++; desk.hear = null; return null },
     mixState: state,
     mixOpen: () => { desk.open = true; if (!desk.output) plug(outputs[0]); return state() },
     mixRest: () => null, mixClose: () => null, mixOutputs: () => outputs, mixPress: press,
