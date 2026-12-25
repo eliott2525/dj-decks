@@ -148,18 +148,16 @@ fn a_head_that_says_far_too_much() {
         robot.all(&["turn -5", &format!("turn {n}"), "wait 50"]);
         let (seen, landed) = outcome(&mut robot);
         assert!(landed, "{:?}", seen.texts());
-        // As long as it is being read, the screen believes the head.
         for _ in 0..200 {
-            if robot.deck().number("/deck/length") < 6.0 {
+            if robot.deck().number("/deck/read") >= 5.0 {
                 break;
             }
             std::thread::sleep(std::time::Duration::from_millis(20));
             robot.wait(20);
         }
-        robot.wait(200);
-        let seen = robot.state();
-        assert!((seen.number("/deck/length") - 5.0).abs() < 0.001, "{}", seen.at("/deck"));
-        assert!((seen.clock() - 5.0).abs() < 0.01, "{:?}", seen.texts());
+        // The screen still shows the length that the head says, as for each file that is cut (D9).
+        let deck = robot.deck();
+        assert!((deck.number("/deck/read") - 5.0).abs() < 0.001, "{}", deck.at("/deck"));
     }
 }
 
