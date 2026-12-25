@@ -103,7 +103,7 @@ app.part('list', () => {
   const places = new Map()
 
   function take(want, found) {
-    const before = shown, name = names[lead], held = names[anchor], from = lead, top = list.scrollTop
+    const before = shown, was = names, name = names[lead], held = names[anchor], from = lead, top = list.scrollTop
     const same = before && ['open', 'words', 'by', 'down'].every(what => before[what] === want[what])
     if (before && !before.words && !same) places.set(before.open, { name, top, touched })
     ids = found.ids
@@ -118,7 +118,11 @@ app.part('list', () => {
       at = names.indexOf(name)
       // In the order of a playlist, only the owner moves rows. When one is taken out, the next one is chosen.
       const still = movable() || (!touched && !top)
-      if (at < 0) at = Math.min(from, last)
+      if (at < 0) {
+        const there = new Set(names)
+        at = names.indexOf(was.slice(from).find(name => there.has(name)))
+        if (at < 0) at = last
+      }
       else if (!touched && !top) at = 0
       // Otherwise the chosen row stays where it is, also when others come in above it.
       to = still ? top : top + (Math.floor(at / grid.across) - Math.floor(from / grid.across)) * grid.stepY
@@ -307,7 +311,8 @@ app.part('list', () => {
   function mark(cell) {
     const { element, n, id } = cell, name = names[n], playing = heard() === id
     element.setAttribute('aria-selected', chosen.has(name))
-    element.classList.toggle('lead', n === lead && chosen.size > 1)
+    element.classList.toggle('lead', n === lead)
+    element.classList.toggle('many', n === lead && chosen.size > 1)
     const there = ['A', 'B'].filter((_, deck) => app.decks[deck]?.id === id)
     cell.decks.forEach((button, deck) => {
       button.classList.toggle('in', app.decks[deck]?.id === id)
@@ -436,7 +441,13 @@ app.part('list', () => {
   }
   list.ondblclick = event => {
     const cell = cellAt(event)
-    if (cell && still(event) && !event.target.closest('button, .strip')) load(free(), cell.id)
+    if (!cell || !still(event) || event.target.closest('button')) return
+    // The first of two clicks in the bars has begun to listen.
+    if (event.target.closest('.strip')) {
+      quiet()
+      app.say('')
+    }
+    load(free(), cell.id)
   }
   list.oncontextmenu = event => {
     event.preventDefault()
@@ -496,7 +507,6 @@ app.part('list', () => {
       if (cell.line) cell.line.style.left = now.time / app.songs.get(now.id).seconds * 100 + '%'
     })
   })
-  addEventListener('decks-audio-error', event => app.say(event.detail))
 
   // A song that sounds while its row is somewhere else can still be stopped.
   function stopper() {
