@@ -247,6 +247,31 @@ fn evening(seed: u64, kind: Kind, wrong: Wrong, until: Option<Rule>) -> (Sums, F
             let from = heard.len().min(RATE as usize * 3 / 2);
             let measured = click(&heard[from..], RATE);
             sums.click = sums.click.max(measured.db);
+            if number("LONG_CLICKS").is_some() && measured.db > -86.0 {
+                let at = (from + measured.frame) as u64 * S / u64::from(RATE);
+                let p = &worlds[0].plan;
+                let moves: Vec<_> = p
+                    .moves
+                    .iter()
+                    .enumerate()
+                    .flat_map(|(i, m)| m.iter().map(move |m| (i, *m)))
+                    .filter(|(_, m)| m.at < at + 100 * MS && m.at + m.long + 1500 * MS > at)
+                    .collect();
+                let near: Vec<_> = p
+                    .touches
+                    .iter()
+                    .filter(|(t, k)| *t < at + 50 * MS && *t + 400 * MS > at && !matches!(k, plan::Touch::Pin(..)))
+                    .collect();
+                println!(
+                    "CLICK {seed} {:.1} at {at} block {} note {:?} lost {} late {} {moves:?} {near:?} {:?}",
+                    measured.db,
+                    p.block,
+                    p.note,
+                    p.lost,
+                    p.late,
+                    failures(&worlds[0], at)
+                );
+            }
             if measured.db > CLICK {
                 let at = (from + measured.frame) as u64 * S / u64::from(RATE);
                 judges[0].find(Rule::Click, at, || format!("{:.1} dB", measured.db));
@@ -281,7 +306,10 @@ fn many(first: u64, count: u64, minutes: Option<u64>) -> Sums {
         for _ in 0..threads {
             s.spawn(|| {
                 loop {
-                    let seed = next.fetch_add(1, Ordering::Relaxed);
+                    let mut seed = next.fetch_add(1, Ordering::Relaxed);
+                    if number("LONG_CLICKS").is_some() {
+                        seed = seed * 4 + 1;
+                    }
                     let over = minutes.map_or(seed >= first + count, |m| start.elapsed() > Duration::from_secs(m * 60));
                     if over || sums.lock().is_ok_and(|sums| sums.1.len() > 10) {
                         return;

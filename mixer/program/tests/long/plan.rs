@@ -181,8 +181,8 @@ impl Maker {
         at + clicks * every
     }
 
-    /// A turning switch, place after place.
-    fn switch(&mut self, at: u64) -> u64 {
+    /// A turning switch, place after place. It stays at each of them for at least this long.
+    fn switch(&mut self, at: u64, quickest: u64) -> u64 {
         let effect = self.random.below(2) == 0;
         let now = self.switches[usize::from(effect)];
         // Mostly between the two effects that there are.
@@ -201,7 +201,7 @@ impl Maker {
             self.touches.push((at, Touch::Switch { effect, place: 0 }));
             at += time(&mut self.random, MS, 15 * MS);
             self.touches.push((at, Touch::Switch { effect, place }));
-            at += time(&mut self.random, 5 * MS, 200 * MS);
+            at += time(&mut self.random, quickest, 200 * MS);
         }
         at
     }
@@ -386,7 +386,7 @@ impl Plan {
             let next = at + time(&mut make.random, 20 * MS, 3 * S);
             match make.random.below(8) {
                 0 => at = make.turn(at),
-                1 | 2 => at = make.switch(at),
+                1 | 2 => at = make.switch(at, 5 * MS),
                 3 => make.taps(at),
                 _ => make.any_button(at, keys),
             }
@@ -458,7 +458,8 @@ impl Plan {
                     make.press([Key::Effect, Key::Longer, Key::Shorter][random.below(3)], hand);
                     end = end.max(hand + 100 * MS);
                 }
-                1 => end = end.max(make.switch(hand)),
+                // Two effects that change within 30 ms are two controls at once, and these can add up ("How we measure").
+                1 => end = end.max(make.switch(hand, 100 * MS)),
                 _ => {
                     let knob = knobs[random.below(knobs.len())];
                     let i = usize::from(knob.number());
