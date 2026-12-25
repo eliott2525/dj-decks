@@ -19,8 +19,6 @@ const LOST_BEATS: f64 = 8.0;
 const LOST_LOOP: f64 = 4.0;
 /// A jump lands at least this many seconds before the end of what was read.
 const AHEAD: f64 = 0.2;
-/// The deck has done a press after this time, and `Status` knows it.
-const DOES: Nanos = 100 * MS;
 /// A track that was chosen lands within this time, unless something is wrong with the stick.
 const SOON: Nanos = 2000 * MS;
 /// The speed of a hand that lets go is measured over this time.
@@ -71,14 +69,27 @@ struct Inside {
     play: bool,
     /// When Play was pressed the last time to start the track that is on the deck.
     began: Option<Nanos>,
+    /// What was pressed and the deck hasn't done yet, with the number of the press (rule 22a of the engine). Only what
+    /// must be known before the deck says it.
+    ways: VecDeque<(u64, Way)>,
     /// The number of the track that landed and must play as soon as it is heard.
     starts: Option<u64>,
-    /// The last jumps that the deck may not have done yet: when, and how many beats.
-    jumps: VecDeque<(Nanos, f64)>,
-    /// Where the finger on the whole track put the deck the last time, and when.
-    went: Option<(Nanos, f64)>,
     /// What a new engine must be told, when the sound card took the old one with it.
     kept: Kept,
+}
+
+/// A press on its way to the deck, and what it does there.
+#[derive(Clone, Copy)]
+enum Way {
+    Load,
+    Play,
+    CueDown,
+    CueUp,
+    Slip(bool),
+    /// By so many beats.
+    Jump(f64),
+    /// To this frame of the track (rule W16).
+    Place(f64),
 }
 
 /// One touch of the real wheel.
@@ -135,8 +146,10 @@ struct One {
     lost: bool,
     /// The place came close to the end of what was read, and the loop was made.
     saved: bool,
-    /// The place came to that end while nobody said that it is the end, and the deck was stopped.
+    /// The place came to that end while nobody said that it is the end, and the deck was stopped. It hasn't played since.
     stopped: bool,
+    /// How many frames of silence the deck had counted (rule 24 of the engine).
+    missing: u64,
 }
 
 impl One {
@@ -176,9 +189,8 @@ impl DeckHandle {
             coming: None,
             play: false,
             began: None,
+            ways: VecDeque::new(),
             starts: None,
-            jumps: VecDeque::new(),
-            went: None,
             kept: Kept { quantize: true, key_lock: true, tempo: 0.0, wheel: Wheel::default() },
         });
         DeckHandle { inside, silent: AtomicBool::new(false) }
@@ -295,15 +307,18 @@ impl DeckHandle {
     pub fn load(&self, track: Arc<Track>, beats: Option<Arc<Beats>>, on: OnDeck, when: Nanos) -> u64 {
         let mut inside = self.inside();
         let when = inside.end_throw(when);
-        let playing = inside.remote.report(when).heard.state == State::Playing;
+        // Also when that is still on its way.
+        let status = inside.report(when).status;
+        let playing = inside.after(&status).state == State::Playing;
         let since = inside.coming.take();
         inside.loads += 1;
         inside.controls.new_track();
         let (beats, load) = (beats.unwrap_or_default(), inside.loads);
         let on = Arc::new(OnDeck { load, ..on });
-        inside.put(One { number: 0, load, track, beats, on, lost: false, saved: false, stopped: false }, when);
-        inside.jumps.clear();
-        inside.went = None;
+        inside.put(
+            One { number: 0, load, track, beats, on, lost: false, saved: false, stopped: false, missing: 0 },
+            when,
+        );
         // The old one was started since the choice, and still plays: the music goes on with the new one.
         let goes_on = playing && since.zip(inside.began).is_some_and(|(since, began)| began >= since);
         // The engine leaves out a press from before the new track is heard.
@@ -322,7 +337,7 @@ impl DeckHandle {
         let mut inside = self.inside();
         if let Some(one) = inside.tracks.last_mut().filter(|one| one.load == load) {
             one.beats = beats.clone();
-            inside.remote.press(Press::Beats(beats), when);
+            inside.press(Press::Beats(beats), when);
         }
     }
 
@@ -348,7 +363,7 @@ impl DeckHandle {
     /// The deck as it is heard at the moment `now`, and the counts of the sound.
     pub fn deck(&self, now: Nanos) -> (Deck, Report) {
         let mut inside = self.inside();
-        let report = inside.remote.report(now);
+        let report = inside.report(now);
         // The last track that is heard, and the new one from its first frame on.
         let on = inside.tracks.iter().find(|one| one.number == report.heard.track).map(|one| one.on.clone());
         inside.tracks.retain(|one| one.number >= report.heard.track);
@@ -356,6 +371,7 @@ impl DeckHandle {
             status: report.status,
             state: report.heard.state,
             place: report.heard.position,
+            plays: !inside.tracks.is_empty() && (!report.is_free() || inside.starts.is_some()),
             on,
             coming: None,
             refused: None,
@@ -379,12 +395,14 @@ impl DeckHandle {
         let Kept { quantize, key_lock, tempo, wheel } = inside.kept;
         let starts = inside.starts.take().is_some();
         inside.remote = remote;
+        // The new one knows nothing of what was on its way to the old one, and counts from the start.
+        inside.ways.clear();
         (inside.sent, inside.edge) = (0, 0.0);
         inside.hand.clear();
         (inside.top, inside.before) = (None, None);
         inside.remote.set_wheel(wheel);
         for press in [Press::Quantize(quantize), Press::KeyLock(key_lock), Press::Tempo(tempo)] {
-            inside.remote.press(press, now);
+            inside.press(press, now);
         }
         if let Some(newest) = inside.tracks.pop() {
             inside.tracks.clear();
@@ -406,19 +424,78 @@ fn moves(act: Act) -> bool {
 }
 
 impl Inside {
+    /// What the deck and the sound card say. What the deck has done isn't on its way any more.
+    fn report(&mut self, now: Nanos) -> Report {
+        let report = self.remote.report(now);
+        self.ways.retain(|(number, _)| *number > report.done);
+        report
+    }
+
+    /// Everything that is pressed goes through here, except what [`Inside::go_to`] does.
+    fn press(&mut self, press: Press, when: Nanos) {
+        let way = match &press {
+            Press::Load(_) => Some(Way::Load),
+            Press::Play => Some(Way::Play),
+            Press::CueDown => Some(Way::CueDown),
+            Press::CueUp => Some(Way::CueUp),
+            Press::Slip(on) => Some(Way::Slip(*on)),
+            Press::Jump(by) => Some(Way::Jump(*by)),
+            _ => None,
+        };
+        match press {
+            Press::Quantize(on) => self.kept.quantize = on,
+            Press::KeyLock(on) => self.kept.key_lock = on,
+            Press::Tempo(to) => self.kept.tempo = to,
+            _ => {}
+        }
+        self.remote.press(press, when);
+        self.on_its_way(way);
+    }
+
+    /// The last press does this.
+    fn on_its_way(&mut self, way: Option<Way>) {
+        self.ways.extend(way.map(|way| (self.remote.pressed(), way)));
+    }
+
+    /// The deck as it will be when it has done all that is on its way. `Previewing` can also be a deck that stays paused:
+    /// only the deck knows whether Cue is at the cue point. The place is still the one of now.
+    fn after(&self, status: &Status) -> Status {
+        // Nobody else turns these.
+        let mut after = Status { quantize: self.kept.quantize, key_lock: self.kept.key_lock, ..*status };
+        for (_, way) in &self.ways {
+            after.state = match (way, after.state) {
+                (Way::Load, _) => {
+                    (after.slip, after.looping, after.loop_beats, after.mark) = (false, None, None, None);
+                    State::Paused
+                }
+                (Way::Play, State::Paused | State::Previewing) => State::Playing,
+                (Way::Play | Way::CueDown, State::Playing) | (Way::CueUp, State::Previewing) => State::Paused,
+                (Way::CueDown, State::Paused) => State::Previewing,
+                (_, state) => state,
+            };
+            if let Way::Slip(on) = way {
+                after.slip = *on;
+            }
+        }
+        after
+    }
+
     fn act(&mut self, act: Act, when: Nanos) {
-        let report = self.remote.report(when);
-        let status = report.status;
+        let report = self.report(when);
+        let status = self.after(&report.status);
         if act == Act::Down(Button::Play) && self.starts.take().is_some() {
             return;
         }
         if let Some(since) = self.coming
             && moves(act)
         {
-            let (empty, playing) = (report.heard.state == State::Empty, report.heard.state == State::Playing);
+            let empty = report.heard.state == State::Empty;
+            // Nothing is heard, and nothing that is on its way starts it. It sounds also while Cue is held.
+            let still = |state| matches!(state, State::Empty | State::Paused);
+            let stands = still(report.heard.state) && still(status.state);
             let play = act == Act::Down(Button::Play);
             // On a deck that stands still, the hand means the track whose title is on top.
-            if empty || !playing && when.saturating_sub(since) < SOON {
+            if empty || stands && when.saturating_sub(since) < SOON {
                 self.play ^= play;
                 return;
             }
@@ -427,11 +504,19 @@ impl Inside {
                 self.play = false;
             }
         }
-        if act == Act::Down(Button::Play) && report.heard.state == State::Paused {
-            self.began = Some(when);
+        if act == Act::Down(Button::Play) {
+            // The deck stopped by itself at the end of what was read, and that isn't heard yet. The hand meant to pause.
+            let stopped = self.tracks.last().is_some_and(|one| one.stopped);
+            if stopped && report.heard.state == State::Playing && status.state == State::Paused {
+                return;
+            }
+            if status.state != State::Playing {
+                self.began = Some(when);
+            }
         }
         if let Act::Place(part) = act {
-            if report.heard.state == State::Paused && report.heard.track == self.sent {
+            let paused = report.heard.state == State::Paused && status.state == State::Paused;
+            if paused && report.heard.track == self.sent {
                 self.go_to(part, &status, when);
             }
             return;
@@ -446,19 +531,12 @@ impl Inside {
         let when = if cue == Some(false) { self.end_throw(when) } else { when };
         let beats = self.tracks.last().is_some_and(|one| one.beats().is_some());
         for press in self.controls.act(act, when, &status, beats) {
-            if let Press::Jump(by) = press {
-                if !self.can_jump(by, &status, when) {
-                    continue;
-                }
-                self.jumps.push_back((when, by));
+            if let Press::Jump(by) = press
+                && !self.can_jump(by, &status)
+            {
+                continue;
             }
-            match press {
-                Press::Quantize(on) => self.kept.quantize = on,
-                Press::KeyLock(on) => self.kept.key_lock = on,
-                Press::Tempo(to) => self.kept.tempo = to,
-                _ => {}
-            }
-            self.remote.press(press, when);
+            self.press(press, when);
         }
         if cue == Some(true) {
             self.end_throw(when + APART);
@@ -583,31 +661,44 @@ impl Inside {
         let to = (part.clamp(0.0, 1.0) * all).min(one.last()).max(0.0).round();
         // As far as it was read: beats after the end of a file that was cut don't exist.
         let gap = read / BEATS_MAX;
-        // Where the finger was a moment ago, the deck may not have told yet.
-        let from = self.went.filter(|(at, _)| when.saturating_sub(*at) < DOES).map_or(status.position, |(_, to)| to);
+        // Where the deck will be when it has done what is on its way: the finger was somewhere else a moment ago.
+        let from = self.ways.iter().fold(status.position, |from, (_, way)| match way {
+            Way::Load => 0.0,
+            Way::Place(to) => *to,
+            Way::Jump(by) => {
+                let to = one.beats().and_then(|beats| beats.place(beats.number(from, None)? + by, None));
+                to.map_or(from, |to| to.max(0.0).round())
+            }
+            _ => from,
+        });
         let by = (to - from) / gap;
         if !by.is_finite() || by.abs() < BEATS_MIN {
             return;
         }
         let even = Beats::new((0..=BEATS_MAX as u32).map(|beat| f64::from(beat) * gap));
-        self.went = Some((when, from + by * gap));
         let own = Press::Beats(one.beats.clone());
         // A loop would come along.
         let out = status.looping.map(|_| Press::LoopExit);
         for press in out.into_iter().chain([Press::Beats(Arc::new(even)), Press::Jump(by), own]) {
             self.remote.press(press, when);
         }
+        self.on_its_way(Some(Way::Place(to)));
     }
 
     /// Not to a part of the track that wasn't read yet: there would only be silence (C11).
-    fn can_jump(&mut self, by: f64, status: &Status, when: Nanos) -> bool {
-        self.jumps.retain(|(at, _)| when.saturating_sub(*at) < DOES);
+    fn can_jump(&self, by: f64, status: &Status) -> bool {
         let Some(one) = self.tracks.last().filter(|one| by > 0.0 && one.track.len().is_none()) else {
             return true;
         };
         // A loop that is on goes along, up to its end.
         let from = status.looping.map_or(status.position, |on| on.end().max(status.position));
-        let by = by + self.jumps.iter().map(|(_, by)| by.max(0.0)).sum::<f64>();
+        // And so do the jumps that are on their way. One that goes back may have no room.
+        let (from, by) = self.ways.iter().fold((from, by), |(from, all), (_, way)| match way {
+            Way::Load => (0.0, by),
+            Way::Place(to) => (*to, by),
+            Way::Jump(more) => (from, all + more.max(0.0)),
+            _ => (from, all),
+        });
         let to = one.beats().and_then(|beats| beats.place(beats.number(from, None)? + by, None));
         to.is_none_or(|to| to < one.last())
     }
@@ -617,7 +708,7 @@ impl Inside {
         one.number = self.sent;
         let loaded = Loaded { track: one.track.clone(), beats: one.beats.clone() };
         self.tracks.push(one);
-        self.remote.press(Press::Load(loaded), when);
+        self.press(Press::Load(loaded), when);
     }
 
     /// Another hand comes down. The one before it is gone.
@@ -646,11 +737,13 @@ impl Inside {
     }
 
     fn tick(&mut self, now: Nanos) {
-        let report = self.remote.report(now);
+        let report = self.report(now);
         let status = report.status;
         if self.starts.take_if(|number| *number == report.heard.track).is_some() {
-            self.remote.press(Press::Play, now);
+            self.press(Press::Play, now);
         }
+        // Play also stops, so what is on its way counts: a second one would start it again.
+        let plays = self.after(&status).state == State::Playing;
         let Some(one) = self.tracks.last_mut().filter(|one| one.number == status.track) else {
             return;
         };
@@ -660,15 +753,18 @@ impl Inside {
         let near = one.lost
             && beat(status.position).zip(beat(read as f64)).is_some_and(|(at, end)| at < end && end - at <= LOST_BEATS);
         // Once each time it comes close, so that the loop can also be left.
-        let save = near && !one.saved && status.state == State::Playing && status.looping.is_none();
+        let save = near && !one.saved && plays && status.looping.is_none();
         one.saved = near && (one.saved || save);
-        // A stick that hangs never says that the track ends here, and the deck would play silence.
-        let over = one.lost && one.track.len().is_none() && status.position >= read as f64;
-        let stop = over && !one.stopped && status.state == State::Playing;
-        one.stopped = over && (one.stopped || stop);
+        // A stick that hangs never says that the track ends here, and the deck would play silence. Just before the end it
+        // does too: a start waits there for more of the track (rule 24 of the engine).
+        let silence = status.missing > std::mem::replace(&mut one.missing, status.missing);
+        let left = read as f64 - status.position;
+        let over = left <= 0.0 || silence && left < f64::from(one.track.rate()) * 0.05;
+        let stop = over && plays && one.lost && one.track.len().is_none();
+        one.stopped = stop || one.stopped && !plays;
         let own = save.then_some(Press::LoopBeats(LOST_LOOP)).into_iter().chain(stop.then_some(Press::Play));
         for press in presses.into_iter().chain(own) {
-            self.remote.press(press, now);
+            self.press(press, now);
         }
     }
 }

@@ -46,7 +46,7 @@ This is the plan for the "We do" part of chapter 4 of the [roadmap](../ROADMAP.m
 ## What each press does
 
 - **C1.** Play, Cue down, Cue up and Loop in go to the deck as they are.
-- **C2.** Quantize, Key lock and Slip turn to the other state. Within 400 ms of a press, the other state of what that press asked for, because the deck answers a moment later.
+- **C2.** Quantize, Key lock and Slip turn to the other state. As long as the deck hasn't done a press, the other state of what that press asked for, however late it answers.
 - **C3.** Loop out makes the loop. While a loop is on, the same button leaves it. Not within 500 ms after it made the loop: a button that bounces must not.
 - **C4.** `4 beat` and `8 beat` start a loop of 4 or 8 beats. While a loop is on, they make it half or double as long, as long as the result is from 1/32 to 64 beats. A loop without a number of beats counts as 1 beat here.
 - **C5.** A key of the row of loop sizes: without a loop, it starts one of that size. The size that is on: it leaves the loop. Another size: it halves or doubles as often as needed, so the start stays. When that can't give the size, it leaves the loop and starts a new one.
@@ -55,7 +55,7 @@ This is the plan for the "We do" part of chapter 4 of the [roadmap](../ROADMAP.m
 - **C8.** The tempo stays between -16% and +16%. A step counts from where the tempo was last put, and lands on a whole tenth of a percent.
 - **C9.** A Loop in that waits for longer than 64 beats was a mistake: it is forgotten, with Loop exit, at most once a second.
 - **C10.** Without beats, the loop sizes, the jumps, and `4 beat` and `8 beat` without a loop do nothing.
-- **C11.** A jump to a part of the track that wasn't read yet does nothing: there would only be silence.
+- **C11.** A jump to a part of the track that wasn't read yet does nothing: there would only be silence. Jumps that are still on their way count.
 - **C12.** The lamps of the drawn controls, as on a CDJ. Play is lit while the track plays, and blinks while it stands still. Cue is lit on the cue point, and blinks when a push would make a new one. Browse and Search are lit while they are open, and the loop buttons with a loop.
 
 ## The button board
@@ -101,13 +101,13 @@ What the board counts as a press, and what its messages mean, is in [board/SPEC.
 - **D1.** When a song is chosen, the screen goes back to the waveform at once.
 - **D2.** Until the new track can sound, the old one stays on the deck, and plays on when it played. The title on top is the new one, with `Loading` in place of the facts.
 - **D3.** When the file can't be opened, the old track stays, and the top says so for 4 seconds: `This file can't be played`.
-- **D4.** A new track lands paused on its first frame. It doesn't start by itself, also when the last one played. Play that is pressed on a deck that stands still, while a track is on its way, is for that track: it starts when it lands. A second press takes it back. The other keys that move a track do nothing until then. When it isn't there after 2 seconds, something is wrong with the stick, and all keys work on the old track again, so there can be music. When the old one was started since the choice and still plays, the new one lands playing, and the music goes on.
+- **D4.** A new track lands paused on its first frame. It doesn't start by itself, also when the last one played. Play that is pressed on a deck that stands still, while a track is on its way, is for that track: it starts when it lands. A second press takes it back. A deck doesn't stand still while Cue plays it, or while a press that can start it is on its way. The other keys that move a track do nothing until then. When it isn't there after 2 seconds, something is wrong with the stick, and all keys work on the old track again, so there can be music. When the old one was started since the choice and still plays, the new one lands playing, and the music goes on. Here too, a Play counts from the moment it is pressed.
 - **D5.** Only the newest choice counts. An older one that is still being read is dropped.
 - **D6.** A track is on the deck as soon as its first second is decoded. The rest comes while it plays.
 - **D7.** A prepared track brings its waveform, beats, bars, BPM and key at once. The beats are only used when the file is the one that was analysed ([library/SPEC.md](../library/SPEC.md)). Until that is sure, it has none.
 - **D8.** A track that nobody prepared gets its waveform while it is read, and its beats when it is whole. Only when the finder is sure enough, as in `deck-play`. They come with `Press::Beats`, so nothing jumps. It never gets bars by itself.
 - **D9.** A file that is cut or damaged plays as far as it goes. The part that is missing stays empty.
-- **D10.** When the stick is pulled out while a track plays, it gives nothing for a second, or another source is put in, the part that was read plays on. When the whole track was read, nothing changes. When not, and the place comes within 8 beats of the last part that was read, the deck starts a loop of 4 beats there, as a CDJ does. Without beats, it plays to the end of what it has and stops. When the stick comes back, the rest of this track doesn't: it has to be loaded again. From then on, a jump or a finger lands at least 5 beats before the last part, so the loop fits. A file that was read to its end, and is only damaged, plays to that end.
+- **D10.** When the stick is pulled out while a track plays, it gives nothing for a second, or another source is put in, the part that was read plays on. When the whole track was read, nothing changes. When not, and the place comes within 8 beats of the last part that was read, the deck starts a loop of 4 beats there, as a CDJ does. Without beats, it plays to the end of what it has and stops. A Play that is pressed while that end is still heard meant to pause, and one that comes later finds nothing to play and stops again. When the stick comes back, the rest of this track doesn't: it has to be loaded again. From then on, a jump or a finger lands at least 5 beats before the last part, so the loop fits. A file that was read to its end, and is only damaged, plays to that end.
 - **D11.** On a deck without a track, the waveform screen shows its empty places, and one line in the middle of the waveform says what to do (N rules).
 
 - **D12.** All of a track is in memory while it plays: about 1.3 GB for an hour. One that needs more than a third of the memory of the computer can't be played (2 hours with 8 GB). The same for one that says it has fewer than 4,000 or more than 768,000 samples a second. When a file doesn't say how long it is, its size does, roughly.
@@ -143,7 +143,7 @@ What the board counts as a press, and what its messages mean, is in [board/SPEC.
 
 ## The question
 
-- **Q1.** On a deck that is paused or empty, a song loads at once.
+- **Q1.** On a deck that is paused or empty, a song loads at once. A deck counts as playing from the moment Play or Cue is pressed, also before anything is heard, and until its last sound is heard (rule 22a of [engine/SPEC.md](../engine/SPEC.md)).
 - **Q2.** While a track plays, the knob or the key at the right, `Hold to load`, must be held for 350 ms. The row fills with green meanwhile. A shorter push loads nothing, and the key on the right turns orange for 1.2 seconds. Without the right side, the chosen row says `Hold to load` in the same orange.
 - **Q3.** Then the screen asks: `Player 1 is playing. Replace the track?`, with the cover and the title of the new track, and the keys `Cancel` and `Load`. `Load` is chosen. The knob goes from one to the other, a push takes it.
 - **Q4.** For 300 ms after it opened, nothing answers it.
