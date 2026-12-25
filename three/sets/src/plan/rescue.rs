@@ -73,7 +73,9 @@ impl Dj {
                 if deck.slip {
                     press(&mut c, Do::Slip(false));
                 }
-                if deck.playing && !alone && !in_blend && self.main.is_some() {
+                // Without its cable it may have played on to the end of the song.
+                let ended = deck.place >= deck.seconds && self.ready[super::world::place(on)] != Ready::Nothing;
+                if (deck.playing || ended) && !alone && !in_blend && self.main.is_some() {
                     press(&mut c, Do::CueDown);
                     press(&mut c, Do::CueUp);
                 }

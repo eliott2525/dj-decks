@@ -299,10 +299,13 @@ impl Fate {
                     let on = *self.dice.one_of(&Channel::ALL);
                     let kind = self.any();
                     let lasts = self.how_long(kind);
-                    let near = chunk.moments.iter().filter(|m| (m.0 - at).abs() < 1.0);
+                    let what = real(kind, on);
+                    // What fails on one player has to do only with the moments of its own deck.
+                    let own = |deck: Channel| on_deck(what).is_none_or(|on| on == deck);
+                    let near = chunk.moments.iter().filter(|m| (m.0 - at).abs() < 1.0 && own(m.2));
                     let near = near.min_by(|a, b| (a.0 - at).abs().total_cmp(&(b.0 - at).abs()));
                     let moment = near.map_or(Moment::Any, |m| m.1);
-                    self.add(broken, at, lasts, real(kind, on), moment.words());
+                    self.add(broken, at, lasts, what, moment.words());
                     self.random += pause(&mut self.dice, per_hour);
                 }
             }
@@ -316,12 +319,7 @@ impl Fate {
             return;
         }
         // A failure of one deck only fits to a moment of that deck.
-        let on = match what {
-            What::Crash(Who::Player(on)) | What::Freeze(Who::Player(on)) | What::Cable(on) | What::Stick(on) => {
-                Some(on)
-            }
-            _ => None,
-        };
+        let on = on_deck(what);
         let mut moments: Vec<_> = chunk.moments.iter().filter(|m| on.is_none_or(|on| on == m.2)).copied().collect();
         if moments.is_empty() || self.dice.chance(0.15) {
             let at = self.dice.between(now, chunk.until);
@@ -470,6 +468,14 @@ fn real(kind: Kind, on: Channel) -> What {
         Hands => What::Hands,
         Disk => What::Disk,
         Busy => What::Busy,
+    }
+}
+
+/// The deck that this is about, when it is only about one.
+fn on_deck(what: What) -> Option<Channel> {
+    match what {
+        What::Crash(Who::Player(on)) | What::Freeze(Who::Player(on)) | What::Cable(on) | What::Stick(on) => Some(on),
+        _ => None,
     }
 }
 

@@ -407,8 +407,9 @@ impl Deck {
             Do::Jump(beats) => {
                 let way = beats * self.gap();
                 let to = self.place + way;
-                if self.hand.is_none() && to >= 0.0 && to < self.seconds {
-                    self.place = to;
+                // Frame 0 can be reached, also when the last digits say a little less.
+                if self.hand.is_none() && to > -1e-6 && to < self.seconds {
+                    self.place = to.max(0.0);
                     if let Some(l) = &mut self.looping {
                         l.start += way;
                     }

@@ -284,6 +284,13 @@ impl Dj {
         if let Some(deck) = &mut self.world.decks[place(on)] {
             deck.let_go_at(until);
         }
+        // It broke before the hand had moved at all.
+        if at_once
+            && until > at
+            && let Some(life) = self.lives[place(on)].last_mut()
+        {
+            life.steps.pop();
+        }
         until
     }
 
@@ -293,6 +300,8 @@ impl Dj {
         self.go_to(at);
         let notices = at + self.dice.between(1.0, 3.0);
         let after = self.dice.between(1.0, 3.0);
+        // Whatever was over before the DJ could notice it needs no rescue. The beats may be off, and that can be heard.
+        let known = |over: f64| if over <= notices { notices } else { over + after };
         let mut stops = true;
         match failure.what {
             What::Crash(Who::Player(on)) => {
@@ -324,11 +333,11 @@ impl Dj {
                 if let Some(deck) = &mut self.world.decks[place(on)] {
                     deck.freeze(at, at + failure.lasts);
                 }
-                self.player_back[place(on)] = at + failure.lasts + after;
+                self.player_back[place(on)] = known(at + failure.lasts);
             }
             // Nobody stops for a short crackle.
             What::Cable(_) | What::Freeze(Who::Mixer) | What::CardStalls if failure.lasts < 0.12 => stops = false,
-            What::Cable(on) => self.player_back[place(on)] = at + failure.lasts + after,
+            What::Cable(on) => self.player_back[place(on)] = known(at + failure.lasts),
             What::Crash(Who::Mixer) | What::Freeze(Who::Mixer) | What::Card | What::CardStalls => {}
             What::Stick(on) => {
                 self.stick_back[place(on)] = at + failure.lasts + after;
@@ -355,7 +364,7 @@ impl Dj {
         if let Some(silent) = self.world.mixer_silent_until(at)
             && silent > at + 0.12
         {
-            self.mixer_back = self.mixer_back.max(silent + after);
+            self.mixer_back = self.mixer_back.max(known(silent));
         }
         stops.then_some(notices)
     }
