@@ -351,6 +351,19 @@ fn value<'a>(words: &'a [String], name: &str) -> Option<&'a str> {
     words.iter().find_map(|word| word.strip_prefix(name)?.strip_prefix('='))
 }
 
+/// How many times faster than real time a calculated deck is. Ten minutes in which a lot happens.
+fn speed() -> f64 {
+    let (songs, life) = wild(1, 4, 600.0);
+    let begun = std::time::Instant::now();
+    let mut deck = Deck::new(&life, Shelf::new(&songs));
+    let mut out = [SILENCE; PIECE];
+    for frame in (0..total(&life)).step_by(PIECE) {
+        deck.piece(moment(frame), &mut out);
+        std::hint::black_box(&out);
+    }
+    600.0 / begun.elapsed().as_secs_f64()
+}
+
 /// The player that `three/set.py --build` made next to this program, or the installed one.
 fn built() -> PathBuf {
     let checkout = std::env::current_exe().ok().and_then(|sets| Some(sets.ancestors().nth(5)?.to_path_buf()));
@@ -414,6 +427,7 @@ pub fn word(words: &[String]) -> Result<bool, String> {
     }
     if frames > 0 {
         println!("{frames} frames were the same");
+        println!("one calculated deck plays {:.0} times as fast as in real time, with its songs", speed());
     }
     Ok(right)
 }
