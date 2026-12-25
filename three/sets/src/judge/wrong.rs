@@ -25,6 +25,8 @@ pub enum Way {
     NotCorrected,
     /// A player that was away for longer than 0.3 s isn't let in again.
     StaysAway,
+    /// Such a player is only let in 0.9 s after its first piece.
+    ComesLate,
 }
 
 #[derive(Debug, Clone)]
@@ -34,6 +36,8 @@ pub struct Wrong {
     at: usize,
     /// When the last piece came, and whether the player was away.
     last: Option<(Nanos, bool)>,
+    /// Until then it isn't let in.
+    until: Nanos,
     /// The first moment, and the frames since then.
     since: Option<(Nanos, u64)>,
 }
@@ -41,7 +45,7 @@ pub struct Wrong {
 impl Wrong {
     pub fn new(way: Way) -> Wrong {
         let late = if let Way::Late(_, frames) = way { vec![[0.0; 2]; frames] } else { Vec::new() };
-        Wrong { way, late, at: 0, last: None, since: None }
+        Wrong { way, late, at: 0, last: None, until: 0, since: None }
     }
 
     /// Changes what a mixer has made of `sound`.
@@ -61,7 +65,7 @@ impl Wrong {
                 Way::EarsIntoRoom(loud) => (0..2).for_each(|i| out[i] += out[i + 2] * loud),
                 Way::PastCue(loud) => (0..2).for_each(|i| out[i + 2] += both[i] * loud),
                 Way::Louder(loud) => out.iter_mut().for_each(|x| *x *= loud),
-                Way::DelayGrows | Way::NotCorrected | Way::StaysAway => (),
+                Way::DelayGrows | Way::NotCorrected | Way::StaysAway | Way::ComesLate => (),
             }
         }
     }
@@ -81,6 +85,13 @@ impl Wrong {
                 self.last = Some((now, away));
                 // Pieces that seem to be a second old say nothing about where the player is now, so nothing begins.
                 if away { now.saturating_sub(1_000_000_000) } else { now }
+            }
+            Way::ComesLate => {
+                if self.last.is_some_and(|(last, _)| now.saturating_sub(last) > 300_000_000) {
+                    self.until = now + 900_000_000;
+                }
+                self.last = Some((now, false));
+                if now < self.until { now.saturating_sub(1_000_000_000) } else { now }
             }
             _ => now,
         }

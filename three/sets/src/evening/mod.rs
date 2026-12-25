@@ -280,6 +280,7 @@ impl Evening<'_> {
         match self.coming[c].take() {
             Some(Comes::Starts) => {
                 self.lives += 1;
+                self.judge.player_starts(Channel::ALL[c], self.now);
                 let threads = Threads::new(self.plan, Who::Player(Channel::ALL[c]), self.seed ^ self.lives);
                 self.cables[c] = Some(Cable::new(self.lives, threads));
                 self.waited[c] = 0;
@@ -337,7 +338,8 @@ impl Evening<'_> {
     }
 
     fn cable(&mut self, c: usize, life: u64) {
-        let open = self.cable_out[c] == 0 && self.mixer.as_ref().is_some_and(|mixer| mixer.listens);
+        let never = self.fault == Some(Fault::NeverConnects) && c == 1;
+        let open = !never && self.cable_out[c] == 0 && self.mixer.as_ref().is_some_and(|mixer| mixer.listens);
         let Some(cable) = self.cables[c].as_mut().filter(|cable| cable.life == life && cable.wake == Some(self.now))
         else {
             return;
