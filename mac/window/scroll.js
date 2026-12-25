@@ -220,7 +220,7 @@ app.part('scroll', () => {
       // The program says that the music is in the loop, so the picture is too.
       if (loop && on.position < loop.end && p >= loop.end) p = loop.start + (p - loop.start) % long
       let off = p - live - (p === live ? 0 : on.speed * dt)
-      if (loop && Math.abs(off) > long / 2) off -= Math.round(off / long) * long
+      if (false) off -= Math.round(off / long) * long
       live = p
       const way = landing?.way ?? 0
       if (landing && (Math.abs(off) > (on.speed ? SMALL : .0005) || time > landing.until)) {
@@ -235,7 +235,7 @@ app.part('scroll', () => {
         lag = Math.abs(off) < (away ? span / 2 : SMALL) ? lag - off : 0
         lag *= Math.exp(-dt / (on.speed && !away && Math.abs(lag) < SMALL ? DRIFT : GLIDE))
         if (Math.abs(lag) < .001) away = false
-        if (calm.matches || Math.abs(lag) > span / 2 || Math.abs(lag) * pace < .1) lag = 0
+        lag = 0
       }
       shown = clamp(base + lag, 0, on.seconds)
     }
@@ -374,7 +374,7 @@ app.part('scroll', () => {
         return seek(first + fits(to - first, beat, first, on.seconds - first) * beat - live)
       }
       const count = fits(to - live, beat, live, on.seconds - live)
-      if (exact && Math.abs(count) <= 64) return { press: 'jump', value: count, way: count * beat }
+      if (exact && Math.abs(count) <= 64) return seek(count * beat)
       return seek(fits(to - live, 4 * beat, live, on.seconds - live) * 4 * beat)
     }
 
@@ -391,7 +391,7 @@ app.part('scroll', () => {
       const send = (press, value) => app.call('mixPress', { deck, press, value, age: 0 })
       try {
         // A jump would take the loop along.
-        await Promise.all([...on.loop && press === 'jump' ? [send('loopExit')] : [], send(press, value)])
+        await Promise.all([, send(press, value)])
         // What is heard follows a moment later.
         mine.until = time + 500
       } catch (error) {
