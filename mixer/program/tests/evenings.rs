@@ -9,7 +9,7 @@ mod pretend;
 use board_message::mixer::{Key, Knob};
 use mixer_core::{Channel, Control};
 use mixer_live::{Blocks, LiveMixer, Nanos, Source, input};
-use mixer_panel::{HAND_MS, Marks, Panel};
+use mixer_panel::{HAND_MS, Marks, Panel, VOLUME_MS};
 use mixer_program::OUTS;
 use mixer_program::desk::Desk;
 use mixer_program::knobs::{Link, Listens, NO_BOARD};
@@ -56,15 +56,25 @@ struct World {
     heard: bool,
     told: Vec<f32>,
     /// The largest step of a control from one block to the next while it could be heard, as a part of what the fastest hand
-    /// does in that time. That hand needs 50 ms from end to end. The knobs are read up to 5 ms after or before a block.
+    /// does in that time (rule 123). The knobs are read up to 5 ms after or before a block.
     step: f32,
     last_block: Nanos,
     said: Vec<String>,
 }
 
-fn is_smooth(control: Control) -> bool {
+/// The fastest hand on a control needs this time from end to end, in milliseconds. Nothing for a switch.
+fn fastest(control: Control) -> Option<f32> {
     use Control::*;
-    matches!(control, Gain(_) | Low(_) | Mid(_) | High(_) | Filter(_) | Slider(_) | Blend | Phones | Main | EchoAmount)
+    match control {
+        Gain(_) | Low(_) | Mid(_) | High(_) | Slider(_) | Blend | Phones | Main => Some(VOLUME_MS as f32),
+        Filter(_) | EchoAmount => Some(HAND_MS as f32),
+        _ => None,
+    }
+}
+
+/// The number for the mixer when a knob that nobody has measured stands here.
+fn value(knob: Knob, place: u16) -> f32 {
+    Marks::default().value(knob, place) as f32
 }
 
 impl World {
@@ -196,11 +206,12 @@ impl World {
         self.question = self.desk.asks();
         self.peak = self.out.chunks(OUTS).flat_map(|frame| &frame[..2]).fold(0.0, |most, x| most.max(x.abs()));
         let told: Vec<f32> = self.desk.mixer.told().map(|(_, value)| value).collect();
-        let hand = (now - std::mem::replace(&mut self.last_block, now) + 5 * MS) as f32 / (HAND_MS as f32 * MS as f32);
+        let time = (now - std::mem::replace(&mut self.last_block, now) + 5 * MS) as f32 / MS as f32;
         if made.open && !made.first && self.heard {
-            for ((control, new), old) in self.desk.mixer.told().zip(&self.told).filter(|((c, _), _)| is_smooth(*c)) {
+            for ((control, new), old) in self.desk.mixer.told().zip(&self.told) {
                 let (low, _, high) = control.range();
-                self.step = self.step.max((new - old).abs() / (high - low) / hand);
+                let Some(ms) = fastest(control) else { continue };
+                self.step = self.step.max((new - old).abs() / (high - low) * ms / time);
             }
         }
         (self.heard, self.told) = (made.open, told);
@@ -502,13 +513,76 @@ fn a_script_and_the_board_can_both_be_used() {
         assert_eq!(world.at(SLIDER), 0.3, "then the script");
         world.board.turn(Knob::SliderA, 2_048);
         world.run(100);
-        assert!((world.at(SLIDER) - 0.5).abs() < 0.001, "then the hand: {}", world.at(SLIDER));
+        assert_eq!(world.at(SLIDER), value(Knob::SliderA, 2_048), "then the hand");
+        let last = |world: &World, part: &str| world.said.iter().filter(|line| line.contains(part)).count();
+        assert_eq!(last(&world, "A script has moved Slider(A):"), 1, "{:?}", world.said);
 
         // The script answers at once after a freeze, and can't know that the slider was closed.
         world.board.turn(Knob::SliderA, 0);
         world.freeze(500);
         world.known.set(world.now + 5 * MS);
         world.is_silent(1000, "only the board knows its slider");
+    }
+}
+
+/// The music has been playing for a while with a script alone. Then somebody plugs the board in.
+#[test]
+fn the_first_board_of_an_evening_takes_over_without_a_jump() {
+    for seed in SEEDS {
+        for blind in [false, true] {
+            let mut world = World::new(seed);
+            let shared = world.desk.mixer.shared();
+            for (control, value) in [(SLIDER, 0.3), (Control::Main, 1.0), (Control::Gain(Channel::A), 0.5), (CUE, 1.0)]
+            {
+                shared.turn(control, value);
+            }
+            world.known.set(world.now);
+            world.until_heard(200);
+            world.run(300);
+            world.step = 0.0;
+            let quiet = world.peak * 0.9;
+            world.plug();
+            world.board.converter(!blind);
+            world.is_heard(500, quiet, "the music goes on");
+            if blind {
+                assert_eq!(world.at(SLIDER), 0.3, "nobody knows where the knobs are");
+                world.board.converter(true);
+                world.run(60);
+            }
+            assert!((0.3..0.95).contains(&world.at(SLIDER)), "it is on its way: {}", world.at(SLIDER));
+            world.run(1000);
+            for (control, knob) in
+                [(SLIDER, Knob::SliderA), (Control::Main, Knob::Main), (Control::Gain(Channel::A), Knob::GainA)]
+            {
+                assert_eq!(world.at(control), value(knob, world.board.place(knob)), "{control:?}");
+            }
+            assert_eq!(world.at(CUE), 1.0, "Cue stays as the script had it");
+            assert!(world.heard && world.step < 1.001, "{}", world.step);
+            assert!(world.said.iter().any(|line| line.contains("slider A")), "{:?}", world.said);
+            // From now on only the board opens the mixer.
+            world.board.turn(Knob::SliderA, 0);
+            world.freeze(500);
+            world.known.set(world.now + 5 * MS);
+            world.is_silent(1000, "only the board knows its slider");
+        }
+    }
+}
+
+/// The board hangs, or loses its converter, in the same moment as the program. So there is no news after it woke up.
+#[test]
+fn a_board_that_hangs_while_the_program_is_frozen_is_waited_for_and_not_for_ever() {
+    for seed in SEEDS {
+        let mut world = World::playing(seed);
+        world.freeze(20);
+        world.board.hangs = true;
+        world.freeze(1000);
+        world.is_silent(NO_BOARD / MS - 10, "only old messages");
+        let after = world.until_heard(3000);
+        assert!(after < 2100, "{after} ms");
+        world.board.turn(Knob::SliderA, 0);
+        world.board.starts(world.now);
+        world.run(300);
+        world.is_silent(500, "it speaks again, and its slider is closed");
     }
 }
 
@@ -524,8 +598,14 @@ fn random_evenings() {
         let (mut closed, mut sees) = (None::<Nanos>, Some(world.now));
         // It was closed when the program woke up with a board that could be seen, and it still is.
         let mut asleep = false;
+        let mut story = VecDeque::new();
         while world.now < 20_000 * MS {
-            match world.dice.from(0, 4000) {
+            let what = world.dice.from(0, 4000);
+            if what <= 76 {
+                story.push_back((world.now / MS, what, world.board.place(Knob::SliderA)));
+                story.drain(..story.len().saturating_sub(20));
+            }
+            match what {
                 0..=20 => {
                     let place = [0, 0, world.dice.from(0, 4_095), 4_095][world.dice.from(0, 3) as usize] as u16;
                     world.board.turn(Knob::SliderA, place);
@@ -572,7 +652,12 @@ fn random_evenings() {
             let is_shut = closed.is_some_and(|at| world.now - at > 150 * MS);
             if asleep || is_shut && sees.is_some_and(|at| world.now - at > 500 * MS) {
                 silent += 1;
-                assert_eq!(world.peak, 0.0, "evening {seed}, at {} ms: a closed slider plays", world.now / MS);
+                assert_eq!(
+                    world.peak,
+                    0.0,
+                    "evening {seed}, at {} ms: a closed slider plays. {story:?}",
+                    world.now / MS
+                );
             }
         }
         most = most.max(world.step);

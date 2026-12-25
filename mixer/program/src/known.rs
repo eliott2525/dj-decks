@@ -39,9 +39,15 @@ impl Known {
         self.script.store(moment, Ordering::Release);
     }
 
-    /// The board is there and knows its knobs. From now on, a script opens nothing.
+    /// Whether the last question has its answer, so that the mixer can be heard.
+    pub fn is_open(&self) -> bool {
+        self.at() > self.asked()
+    }
+
+    /// The board is there and knows its knobs. From now on, a script opens nothing. What it has opened stays open.
     pub fn meets_board(&self) {
-        self.board.fetch_max(1, Ordering::AcqRel);
+        let script = self.script.load(Ordering::Acquire).max(1);
+        let _ = self.board.compare_exchange(0, script, Ordering::AcqRel, Ordering::Acquire);
     }
 
     pub fn has_board(&self) -> bool {
@@ -68,13 +74,14 @@ mod tests {
     fn a_script_opens_nothing_once_a_board_is_known() {
         let known = Known::default();
         known.ask(100);
-        assert_eq!((known.at(), known.asks_board()), (0, Some(100)));
+        assert_eq!((known.at(), known.asks_board(), known.is_open()), (0, Some(100), false));
         known.set(150);
-        assert_eq!(known.at(), 150);
+        assert_eq!((known.at(), known.is_open()), (150, true));
         known.meets_board();
+        assert_eq!((known.at(), known.asks_board()), (150, None), "the script has opened it, and the music goes on");
         known.ask(200);
         known.set(250);
-        assert!(known.at() <= 200, "only the board knows its sliders");
+        assert!(!known.is_open(), "only the board knows its sliders");
         known.set_by_board(260);
         assert_eq!((known.at(), known.asks_board()), (260, None));
         known.meets_board();

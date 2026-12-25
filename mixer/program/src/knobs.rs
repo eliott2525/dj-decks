@@ -8,6 +8,7 @@
 use crate::known::Known;
 use board_message::Flags;
 use board_message::mixer::{News, Orders, Reader};
+use mixer_core::Control;
 use mixer_live::{Nanos, Shared};
 use mixer_panel::Panel;
 use std::sync::Arc;
@@ -43,12 +44,49 @@ pub trait Listens {
     fn says(&mut self) -> Option<String>;
 }
 
+const CONTROLS: usize = Control::ALL.len();
+
+/// The controls, and what the knobs last said about each of them. A script can turn them too.
+struct Turns {
+    shared: Arc<Shared>,
+    told: [Option<f32>; CONTROLS],
+    /// Those that a script moved away from their knob, one bit for each.
+    moved: u32,
+}
+
+impl Turns {
+    fn turn(&mut self, control: Control, value: f32) {
+        self.shared.turn(control, value);
+        if let Some((told, _)) = self.told.iter_mut().zip(Control::ALL).find(|(_, one)| *one == control) {
+            *told = Some(value);
+        }
+    }
+
+    /// A sentence when a script moved one more control away from its knob.
+    fn disagrees(&mut self) -> Option<String> {
+        let apart = |(told, control): (&Option<f32>, Control)| told.is_some_and(|told| told != self.shared.at(control));
+        let bits = self.told.iter().zip(Control::ALL).map(apart).enumerate();
+        let moved = bits.fold(0, |all, (i, apart)| all | u32::from(apart) << i);
+        let new = moved & !std::mem::replace(&mut self.moved, moved);
+        if new == 0 {
+            return None;
+        }
+        let names = Control::ALL.into_iter().enumerate().filter(|(i, _)| new >> i & 1 == 1);
+        let names: Vec<String> = names.map(|(_, control)| format!("{control:?}")).collect();
+        Some(format!(
+            "A script has moved {}: not where the real knobs have it. The next move of the knob counts again",
+            names.join(", ")
+        ))
+    }
+}
+
 /// The board and the mixer.
 pub struct Link {
     reader: Reader,
     panel: Panel,
-    shared: Arc<Shared>,
+    turns: Turns,
     known: Arc<Known>,
+    says: Option<String>,
     /// When the last cable came in.
     opened: Nanos,
     lit: Option<Nanos>,
@@ -56,7 +94,8 @@ pub struct Link {
 
 impl Link {
     pub fn new(panel: Panel, shared: Arc<Shared>, known: Arc<Known>) -> Self {
-        Self { reader: Reader::new(), panel, shared, known, opened: 0, lit: None }
+        let turns = Turns { shared, told: [None; CONTROLS], moved: 0 };
+        Self { reader: Reader::new(), panel, turns, known, says: None, opened: 0, lit: None }
     }
 
     /// How long a request to the board and its answer took together, in microseconds.
@@ -65,10 +104,20 @@ impl Link {
     }
 
     fn hear(&mut self, now: Nanos, what: impl FnOnce(&mut Reader, u64, &mut dyn FnMut(News))) {
-        let (panel, shared) = (&mut self.panel, &self.shared);
+        let (panel, turns, known) = (&mut self.panel, &mut self.turns, &self.known);
         what(&mut self.reader, now / 1000, &mut |news| {
-            panel.news(&news, now / 1000, &mut |control, value| shared.turn(control, value));
+            let sees = matches!(news, News::Here { places: Some(_), .. } | News::Moved { .. });
+            if sees && !panel.is_known() && known.is_open() {
+                // A script has opened the mixer, and here is the board. The music is heard, so nothing may jump.
+                panel.takes_over(|control| turns.shared.at(control));
+            }
+            panel.news(&news, now / 1000, &mut |control, value| turns.turn(control, value));
         });
+    }
+
+    fn tick(&mut self, now: Nanos) {
+        let turns = &mut self.turns;
+        self.panel.tick(now / 1000, &mut |control, value| turns.turn(control, value));
     }
 
     /// The moment for which the knobs are known, if the board sees them now. Without its converter it speaks, but what it
@@ -102,8 +151,7 @@ impl Link {
         // The card is closed until it has the answer. So every control goes to its knob at once, and all of them before the
         // answer. A control that was still on its way would let a closed slider through.
         self.panel.silent();
-        let shared = &self.shared;
-        self.panel.tick(now / 1000, &mut |control, value| shared.turn(control, value));
+        self.tick(now);
         self.known.set_by_board(at);
     }
 }
@@ -124,9 +172,9 @@ impl Listens for Link {
 
     fn quiet(&mut self, now: Nanos) {
         self.hear(now, |reader, at, mut news| reader.quiet(at, &mut news));
-        let shared = &self.shared;
-        self.panel.tick(now / 1000, &mut |control, value| shared.turn(control, value));
+        self.tick(now);
         self.answer(now);
+        self.says = self.turns.disagrees().or_else(|| self.says.take());
     }
 
     fn may_wait(&self) -> u16 {
@@ -139,11 +187,11 @@ impl Listens for Link {
         }
         self.lit = Some(now);
         let request = self.reader.ask(now / 1000);
-        Some(self.panel.orders(self.shared.meters(), request))
+        Some(self.panel.orders(self.turns.shared.meters(), request))
     }
 
     fn says(&mut self) -> Option<String> {
-        self.panel.says().map(|say| say.to_string())
+        self.panel.says().map(|say| say.to_string()).or_else(|| self.says.take())
     }
 }
 

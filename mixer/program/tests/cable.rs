@@ -88,6 +88,11 @@ impl Mixer {
     }
 }
 
+/// The number for the mixer when slider A, that nobody has measured, stands here.
+fn open(place: u16) -> f32 {
+    Marks::default().value(Knob::SliderA, place) as f32
+}
+
 fn ms(ns: Nanos) -> f64 {
     ns as f64 / MS as f64
 }
@@ -105,7 +110,7 @@ fn a_hand_reaches_the_mixer_and_the_lights_come_back() {
             wait(7 + i % 5);
             let place = 4_095 - 41 * (1 + i as u16 % 2);
             board.board().turn(Knob::SliderA, place);
-            until("the slider is there", || (mixer.slider() - f32::from(place) / 4_095.0).abs() < 1e-4)
+            until("the slider is there", || mixer.slider() == open(place))
         })
         .collect();
     late.sort_unstable();
@@ -121,7 +126,7 @@ fn a_hand_reaches_the_mixer_and_the_lights_come_back() {
     board.board().turn(Knob::SliderA, 0);
     let whole = until("the slider is closed", || mixer.slider() == 0.0);
     println!("From one end to the other in one message: {:.1} ms", ms(whole));
-    assert!(whole >= 40 * MS, "{whole}");
+    assert!(whole >= 5 * MS, "rule 123: {whole}");
 
     let at = board.now();
     board.board().tap(Key::CueA, at);
@@ -145,7 +150,7 @@ fn lights_that_never_arrive_hold_up_no_hand() {
     for i in 0..20 {
         let place = 4_000 - 40 * (i % 2);
         board.board().turn(Knob::SliderA, place);
-        most = most.max(until("the slider is there", || (mixer.slider() - f32::from(place) / 4_095.0).abs() < 1e-4));
+        most = most.max(until("the slider is there", || mixer.slider() == open(place)));
         wait(10);
     }
     assert!(most < 200 * MS, "{:.1} ms", ms(most));
@@ -176,7 +181,7 @@ fn many_cables_leave_nothing_behind() {
         wait(270);
     }
     board.board().turn(Knob::SliderA, 1_000);
-    until("the last board is heard", || (mixer.slider() - 1_000.0 / 4_095.0).abs() < 1e-4);
+    until("the last board is heard", || mixer.slider() == open(1_000));
     // The other tests of this file come and go meanwhile, with a few files and one writer each.
     let (after, writers) = (files(), writers());
     assert!(after <= before + 12 && writers <= 4, "{before} files before, {after} after, {writers} writers");
