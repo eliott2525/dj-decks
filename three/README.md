@@ -53,7 +53,21 @@ This plays a set of two hours in real time, while something fails about every te
 
 Everything that happens is written into `events.jsonl`. The beginning of [`set.py`](set.py) says what each line means. [`test_set.py`](test_set.py) gives it sets in which a failure never happens, a program ends without a plan, or one is stuck.
 
-## What it breaks
+### What a set is made of
+
+`sets plan seed=7 minutes=120 trouble=random:6` prints the diary of a set. With `json` it prints all of it, and with `count=100` a table: how often each thing fails at each moment, in 100 sets.
+
+- **The songs:** 25 to 32 in two hours when nothing fails. Each one is calculated, lasts 5 to 7 minutes, and is on the stick of one player.
+- **The DJ prepares the next song in the headphones:** loads it, finds the first beat, sets the cue point, plays it on the beat of the room, corrects it by up to 60 ms with a nudge or the edge of the wheel, and goes back to the cue point. Sometimes it is the wrong song, or the wrong button.
+- **Then both songs play together** for 16 to 64 beats: the bass goes over, or the old song ends in the filter, an echo, the reverb, a loop that gets shorter, or cuts.
+- **In between** there are loops down to 1/32 of a beat, jumps, scratches, slip, effects and small changes of the speed, about one a minute. A hand on a slider sends up to 100 places a second.
+- **When something fails,** the DJ needs 1 to 3 s to notice it. A short standstill is only put back on the beat. After a longer one, the other song comes in, or the same player loads the next one. While a stick is gone, its player can only play what it has.
+- **What fails:** `random:6` breaks anything six times an hour, at any moment. `worst` breaks 40 to 100 things in two hours, mostly about 85, at the moments that hurt most: while a song loads, exactly when the bass goes over, in the smallest loop, during a scratch, or just when another program comes back. In 40 of 100 of these sets one player is away for more than 36 minutes, and in 18 for more than 71.6, which is when a clock of 32 bits that counts microseconds has gone round once.
+- **The clocks** of the two players and of the card run apart like cheap crystals: up to 50 millionths too fast or too slow. In one set of 16 they are 300 apart, the most that [rule 102 of the mixer](../mixer/SPEC.md) promises to bear.
+
+**How we know that a plan is right.** A test makes more than 2,000 sets of two hours, and all of them keep these rules: no button reaches a program that is gone, nothing is loaded while the room hears that deck, the room is never silent without a reason, and the beats of two songs are at most 3 ms apart, unless a player has just failed. The real engine gets the same buttons in sets of ten minutes, and is where the plan says, within 1.5 ms (3.5 ms after a scratch without slip).
+
+## What `run.py` breaks
 
 | What happens | What must be true |
 |---|---|
