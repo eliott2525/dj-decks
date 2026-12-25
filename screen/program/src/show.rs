@@ -11,7 +11,7 @@ use deck_core::Track;
 use deck_face::{BELOW, Bars, Body, Face, Finger, Input, OVER, OnDeck, Other, Scene, Screen, Seen, Wish};
 use deck_paint::{HIGH, MoreFonts, Paint, WIDE, area};
 use deck_shelf::{Opened, Place, Step, Ticket, Told};
-use says::{BROKE_OFF, Eyes, Says};
+use says::{BROKE_OFF, Eyes, Says, Waits};
 use std::{
     panic::{AssertUnwindSafe, catch_unwind},
     sync::Arc,
@@ -66,6 +66,8 @@ struct Chosen {
     at: Nanos,
     /// The number of the load, once the deck was told.
     load: Option<u64>,
+    /// The songs before it still fill the memory (D12).
+    no_room: bool,
 }
 
 /// A track that went to the deck.
@@ -319,6 +321,11 @@ impl Show {
                 // The last one can still be heard for a moment, but its own news matters no more.
                 self.landed = vec![landed];
             }
+            Step::NoRoom(waits) => {
+                if let Some(chosen) = self.chosen.as_mut().filter(|chosen| chosen.ticket == ticket) {
+                    chosen.no_room = waits;
+                }
+            }
             Step::Refused { why } => {
                 if let Some(chosen) = self.chosen.take_if(|chosen| chosen.ticket == ticket && chosen.load.is_none()) {
                     eprintln!("'{}' can't be played: {why}", chosen.song.title);
@@ -360,7 +367,8 @@ impl Show {
     fn keep_up(&mut self, now: Nanos) {
         let gone = self.source.is_away();
         let late = |chosen: &Chosen| chosen.load.is_none() && now.saturating_sub(chosen.at) >= LATE;
-        let mut waits = !gone && self.chosen.as_ref().is_some_and(late);
+        let late = self.chosen.as_ref().filter(|chosen| late(chosen)).map(|chosen| chosen.no_room);
+        let mut waits = !gone && late == Some(false);
         for landed in &mut self.landed {
             let read = landed.track.decoded();
             if read != landed.on.read {
@@ -391,10 +399,15 @@ impl Show {
                 // A file that is cut keeps its full width (D9).
                 _ => landed.on.frames.max(frames(&landed.track, &landed.on.song)),
             };
+            if landed.whole == Some(true) && landed.on.rate > 0 {
+                // It can have been a guess.
+                landed.on.song.seconds = landed.on.frames as f64 / f64::from(landed.on.rate);
+            }
             landed.done = landed.whole.is_some();
             self.deck.show(landed.load, Arc::new(landed.on.clone()));
         }
-        self.says.waits(waits, &self.source);
+        let memory = (late == Some(true)).then_some(Waits::Memory);
+        self.says.waits(if waits { Some(Waits::Source) } else { memory }, &self.source);
     }
 
     fn scene(&mut self, now: Nanos) -> Scene {
@@ -426,7 +439,8 @@ impl Show {
                     };
                     self.says.chosen();
                     self.deck.coming(Some(when));
-                    self.chosen = Some(Chosen { ticket: self.music.load(id), song, id, at: when, load: None });
+                    self.chosen =
+                        Some(Chosen { ticket: self.music.load(id), song, id, at: when, load: None, no_room: false });
                 }
                 Wish::Cover(id) => self.music.cover(id),
                 Wish::Small(id) => self.music.small(id),

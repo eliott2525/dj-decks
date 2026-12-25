@@ -89,6 +89,7 @@ fn many_long_songs_dont_fill_the_memory() {
     robot.lists();
     robot.all(&["tap knob", "wait 1000", "tap play", "wait 200"]);
     assert!(robot.state().plays());
+    let mut waited = false;
     for n in 0..4 {
         // All of it is in memory.
         while {
@@ -111,6 +112,14 @@ fn many_long_songs_dont_fill_the_memory() {
                 break;
             }
             assert!(now.plays() && now.place() > before.place() + 0.1, "song {n}: {}", now.at("/deck"));
+            // The stick isn't to blame for a memory that is full.
+            let words = robot.state().at("/fault").to_string();
+            assert!(
+                !words.contains("Nothing comes"),
+                "song {n}, after {:.1} s: {words}",
+                begun.elapsed().as_secs_f64()
+            );
+            waited |= words.contains("room in the memory");
             assert!(begun.elapsed() < Duration::from_secs(60), "song {n} never came\n{}", robot.story());
             before = now;
         }
@@ -122,6 +131,7 @@ fn many_long_songs_dont_fill_the_memory() {
         assert!(after.plays() && after.place() > before.place() + 0.9, "song {n}: {}", after.at("/deck"));
         assert_eq!(after.count("/sound/missing_frames"), 0);
     }
+    eprintln!("the screen said that a song waits for memory: {waited}");
     let most = says(robot.child.id(), "VmHWM:");
     eprintln!(
         "at most {} MB were in memory, and {} MB asked for",

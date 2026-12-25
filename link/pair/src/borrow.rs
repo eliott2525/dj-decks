@@ -449,6 +449,9 @@ impl Listener for Lent {
             Step::Beats { .. } => notes.push(format!("beats {ticket}")),
             Step::End { whole } => notes.push(format!("end {ticket}: {}", if *whole { "whole" } else { "cut" })),
             Step::Refused { why } => notes.push(format!("refused {ticket}: {why}")),
+            Step::NoRoom(waits) => {
+                notes.push(format!("{} {ticket}", if *waits { "waits for memory" } else { "has memory" }));
+            }
             Step::Wave(_) | Step::Cover(_) => {}
         }
         let told = self.shared.step(ticket, step);

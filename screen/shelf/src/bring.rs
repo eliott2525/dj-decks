@@ -137,7 +137,7 @@ impl<L: Listener> Teller<'_, L> {
             Step::Cover(cover) => open.cover = Some(cover),
             Step::Beats { beats, first, .. } => (open.beats, open.first) = (Some(beats), first),
             // Nothing else comes before it.
-            Step::Open(_) | Step::End { .. } | Step::Refused { .. } => {}
+            Step::Open(_) | Step::End { .. } | Step::NoRoom(_) | Step::Refused { .. } => {}
         }
     }
 }
@@ -159,6 +159,9 @@ impl Coming {
                 Some(Loads::Refused(why)) => {
                     to.tell(Step::Refused { why });
                     return None;
+                }
+                Some(Loads::NoRoom(waits)) => {
+                    to.tell(Step::NoRoom(waits));
                 }
                 Some(_) => {}
                 None => std::thread::sleep(LOOK),
@@ -223,7 +226,7 @@ impl Coming {
                         to.read(identity);
                     }
                     Loads::End(outcome) => ended = Some((outcome == Outcome::default(), Instant::now())),
-                    Loads::Open(_) | Loads::Refused(_) => {}
+                    Loads::NoRoom(_) | Loads::Open(_) | Loads::Refused(_) => {}
                 }
             }
             if is_same && !same {

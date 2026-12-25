@@ -149,6 +149,5 @@ fn a_deck_whose_card_broke_goes_on_as_with_another_card() {
             }
         }
     }
-    println!("{compared} compared");
-    assert!(compared > 200);
+    assert!(compared > 200, "{compared}");
 }

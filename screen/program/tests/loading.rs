@@ -558,6 +558,59 @@ fn a_stick_that_gives_nothing_is_said_beside_the_word_that_a_song_is_coming_and_
     assert!(!test.says(words));
 }
 
+/// D12: the songs before it still fill the memory. The stick isn't to blame.
+#[test]
+fn a_song_that_waits_for_memory_says_so_and_blames_nobody() {
+    let (words, stick) = ("Waits for room in the memory", "Nothing comes from");
+    let mut test = playing();
+    let ticket = test.choose();
+    test.wait(100);
+    test.feed.step(ticket, Step::NoRoom(true));
+    test.wait(1600);
+    // Most of the time it's over by now.
+    assert!(test.says("Loading") && !test.says(words));
+    test.wait(400);
+    assert!(test.says("Loading") && test.says(words));
+    test.wait(50_000);
+    assert!(test.says(words) && !test.says(stick) && test.state() == State::Playing);
+    // From here on it is the stick again.
+    test.feed.step(ticket, Step::NoRoom(false));
+    test.wait(2500);
+    assert!(!test.says(words) && test.says(stick));
+    test.feed.step(ticket, Step::NoRoom(true));
+    test.wait(2500);
+    assert!(test.says(words) && !test.says(stick));
+    let why = "the songs before it still fill the memory of this computer";
+    test.feed.step(ticket, Step::Refused { why: why.into() });
+    test.wait(50);
+    assert!(test.says("Not loaded: the memory is still full") && !test.says(NO));
+    test.wait(9000);
+    assert!(!test.says(words) && !test.says(stick));
+}
+
+/// D12: an MP3 can look much longer than it is, until all of it was read.
+#[test]
+fn a_length_that_was_a_guess_becomes_the_real_one() {
+    let mut test = Test::new();
+    test.wait(100);
+    let ticket = test.choose();
+    let (mut writer, track) = Track::new(RATE, Some(6000 * u64::from(RATE)));
+    writer.push(&vec![[0.1, 0.1]; RATE as usize]).unwrap();
+    let song = Song { seconds: 6000.0, ..song("New") };
+    test.feed.step(ticket, Step::Open(Opened { track, song, cover: None, beats: None, first: None, wave: None }));
+    test.wait(500);
+    let length = |test: &Test| {
+        let on = test.deck.deck(test.now).0.on.unwrap();
+        (on.frames / u64::from(on.rate), on.song.seconds)
+    };
+    assert_eq!(length(&test), (6000, 6000.0));
+    writer.push(&vec![[0.1, 0.1]; 19 * RATE as usize]).unwrap();
+    writer.finish();
+    test.feed.step(ticket, Step::End { whole: true });
+    test.wait(500);
+    assert_eq!(length(&test), (20, 20.0));
+}
+
 #[test]
 fn a_source_that_goes_is_said_over_a_track_too() {
     let mut test = playing();

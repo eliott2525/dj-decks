@@ -65,6 +65,9 @@ pub enum Step {
     Beats { bpm: f64, beats: Arc<Beats>, first: Option<u32> },
     /// All of it is in memory. `whole` is false when it was cut or damaged, or the stick went.
     End { whole: bool },
+    /// With `true`, it can't come on the deck yet, because the songs before it still fill the memory (rule D12). With `false`,
+    /// that is over. Only before `Open` or `Refused`.
+    NoRoom(bool),
     /// It can't be played (rule D3).
     Refused { why: String },
 }
