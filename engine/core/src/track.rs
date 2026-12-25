@@ -1,5 +1,6 @@
 use crate::{Frame, SILENCE};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::mpsc::Sender;
 use std::sync::{Arc, OnceLock};
 
 /// Frames in one piece of a track. Pieces become readable one at a time.
@@ -24,9 +25,25 @@ pub struct Track(Arc<Sound>);
 struct Sound {
     rate: u32,
     expected: Option<u64>,
-    chunks: Box<[OnceLock<Arc<[Frame]>>]>,
+    chunks: Chunks,
     decoded: AtomicU64,
     len: OnceLock<u64>,
+    /// To the thread that frees the memory.
+    away: OnceLock<Sender<Old>>,
+}
+
+type Chunks = Box<[OnceLock<Arc<[Frame]>>]>;
+
+/// The memory of a track that nobody holds any more. It is freed when this is dropped.
+pub struct Old(#[expect(dead_code, reason = "only its end matters")] Chunks);
+
+impl Drop for Sound {
+    fn drop(&mut self) {
+        if let Some(away) = self.away.get() {
+            // When that thread is gone, it is freed here.
+            let _ = away.send(Old(std::mem::take(&mut self.chunks)));
+        }
+    }
 }
 
 impl Track {
@@ -39,6 +56,7 @@ impl Track {
             chunks: (0..MAX_FRAMES as usize / CHUNK).map(|_| OnceLock::new()).collect(),
             decoded: AtomicU64::new(0),
             len: OnceLock::new(),
+            away: OnceLock::new(),
         }));
         (TrackWriter { track: Track(track.0.clone()), partial: Vec::with_capacity(CHUNK) }, Arc::new(track))
     }
@@ -61,6 +79,7 @@ impl Track {
             chunks: Box::new([]),
             decoded: AtomicU64::new(0),
             len,
+            away: OnceLock::new(),
         })))
     }
 
@@ -84,6 +103,13 @@ impl Track {
     /// a deck must never call it while sound plays. For the test bench, which wants to know what a deck kept.
     pub fn another(&self) -> Arc<Track> {
         Arc::new(Track(self.0.clone()))
+    }
+
+    /// Whoever lets go of this track last doesn't free its memory, but sends it here. An hour of sound needs many
+    /// milliseconds, and nobody can know who is the last: a thread that presses buttons, or one that draws. The first
+    /// call counts.
+    pub fn freed_by(&self, away: &Sender<Old>) {
+        let _ = self.0.away.set(away.clone());
     }
 
     /// Whether both reach the same sound in memory.

@@ -62,7 +62,7 @@ pub use hand::{
 };
 pub use press::{BEATS_MAX, BEATS_MIN, BEND_MAX, HEARD_MAX, Loaded, Press, Stamped, TEMPO_MAX, TEMPO_MS};
 pub use stretch::{KEY_LOCK_BLEND_MS, KEY_LOCK_READY_MS, MakeStretch, Stretch};
-pub use track::{CHUNK, LOUDEST, MAX_FRAMES, QUIETEST, TooLong, Track, TrackWriter};
+pub use track::{CHUNK, LOUDEST, MAX_FRAMES, Old, QUIETEST, TooLong, Track, TrackWriter};
 
 /// One number for the left speaker, one for the right. Full volume is 1.0.
 pub type Frame = [f32; 2];

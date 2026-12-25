@@ -470,3 +470,28 @@ fn random_hands_never_hear_a_song_that_was_replaced() {
     println!("{scripts} scripts: {loads} songs were loaded on a deck that was free");
     assert!(loads > scripts, "{loads}");
 }
+
+/// `cargo test -p deck-screen --test on_its_way -- --ignored --nocapture`: how long the lock of the buttons is held when a
+/// track of an hour goes (rule P1). It needs 1.3 GB.
+#[test]
+#[ignore = "for measuring"]
+fn an_hour_of_sound_goes() {
+    let mut test = Test::new(256, &[], 0);
+    let (mut writer, track) = Track::new(RATE, None);
+    let piece = vec![[LOUD; 2]; CHUNK];
+    for _ in 0..3600 * RATE as usize / CHUNK {
+        writer.push(&piece).expect("room");
+    }
+    writer.finish();
+    test.load(track);
+    test.wait(300);
+    test.load(whole(1));
+    let mut longest = std::time::Duration::ZERO;
+    for _ in 0..500 {
+        test.wait(1);
+        let start = std::time::Instant::now();
+        test.deck();
+        longest = longest.max(start.elapsed());
+    }
+    println!("the longest look at the deck took {:.3} ms", longest.as_secs_f64() * 1e3);
+}

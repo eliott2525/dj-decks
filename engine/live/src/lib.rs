@@ -33,11 +33,12 @@ use crate::moments::Moments;
 use crate::shared::{BlockEntry, HISTORY_RING_CAP, HistoryRing, LatestData, LatestSlot, WheelSlot};
 use crate::turning::{DiscDriver, Ends, Kind, Push, Size};
 use deck_core::{
-    Deck, Frame, HAND_ROOM, HEARD_MAX, Hand, Loaded, Nudge, Press, Stamped, State, Status, Track, Wheel, frames_in,
+    Deck, Frame, HAND_ROOM, HEARD_MAX, Hand, Loaded, Nudge, Old, Press, Stamped, State, Status, Track, Wheel, frames_in,
 };
 use rtrb::{Consumer, Producer, PushError, RingBuffer};
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::mpsc::{Sender, channel};
 use std::sync::{Arc, Weak};
 
 /// Capacity of the press queue from window to audio thread.
@@ -214,6 +215,7 @@ pub fn connect<D: Deck>(deck: D, rate: u32) -> (Remote, Player<D>) {
         pending_hands: VecDeque::new(),
         pending_nudge: None,
         loaded: None,
+        away: frees(),
         pressed: 0,
         last_start: 0,
         latest_slot: Arc::clone(&latest_slot),
@@ -267,6 +269,14 @@ pub fn connect<D: Deck>(deck: D, rate: u32) -> (Remote, Player<D>) {
     };
 
     (remote, player)
+}
+
+/// Starts the thread that frees the memory of the tracks. It ends when the [`Remote`] and all its tracks are gone. Without
+/// it, whoever lets go of a track last frees it.
+fn frees() -> Sender<Old> {
+    let (away, old) = channel::<Old>();
+    let _ = std::thread::Builder::new().name("deck-free".into()).spawn(move || old.into_iter().for_each(drop));
+    away
 }
 
 /// The sound card's side: turns the times of presses into output frames, runs the deck and watches the clock.
@@ -332,6 +342,8 @@ pub struct Remote {
     pending_nudge: Option<TimedNudge>,
     /// The last track that went to the deck, and its rate. It doesn't keep the track in memory.
     loaded: Option<(Weak<Track>, u32)>,
+    /// To the thread that frees the memory of old tracks.
+    away: Sender<Old>,
     /// How many presses were made, and the number of the last one that can start the deck.
     pressed: u64,
     last_start: u64,
@@ -904,13 +916,15 @@ impl<D: Deck> Player<D> {
 
 impl Remote {
     /// The owner pressed something at the moment `when`. Nothing is ever lost: when the queue is full, the press waits
-    /// here, in order, and goes with the next call of [`Remote::press`] or [`Remote::report`]. Both also free the tracks that
-    /// came back, so a window that isn't drawn doesn't keep them.
+    /// here, in order, and goes with the next call of [`Remote::press`] or [`Remote::report`]. Both also let go
+    /// of the tracks that came back, so a window that isn't drawn doesn't keep them. A thread of its own frees the memory of
+    /// a track, whoever holds it last (rule 23b of `engine/SPEC.md`).
     pub fn press(&mut self, press: Press, when: Nanos) {
         self.free_returns();
         self.flush();
         if let Press::Load(loaded) = &press {
             self.loaded = Some((Arc::downgrade(&loaded.track), loaded.track.rate()));
+            loaded.track.freed_by(&self.away);
         }
         self.pressed += 1;
         if matches!(press, Press::Play | Press::CueDown) {
@@ -1011,7 +1025,7 @@ impl Remote {
     }
 
     /// The newest report, for what is heard at the moment `now`. Also sends the presses and the reports that wait and
-    /// frees the tracks that came back, so the window calls it each time it draws.
+    /// lets go of the tracks that came back, so the window calls it each time it draws.
     pub fn report(&mut self, now: Nanos) -> Report {
         self.free_returns();
         self.flush();
