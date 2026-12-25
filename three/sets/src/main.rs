@@ -17,7 +17,7 @@ fn main() -> ExitCode {
             "sets plan [seed=7] [minutes=120] [trouble=random:6] [json]\n\
              sets plan [seed=1] [minutes=120] [trouble=worst] count=100\n\
              sets stick [seed=7] [minutes=120] [trouble=random:6] FOLDER-A FOLDER-B\n\
-             sets same FOLDER [player=PROGRAM] [to=nowhere] [seed=1] [lives=10] [seconds=60]\n\n\
+             sets same FOLDER [player=PROGRAM] [seed=1] [lives=10] [seconds=60]\n\n\
              {}\n\n{}",
             evening::word::HELP,
             replay::HELP
