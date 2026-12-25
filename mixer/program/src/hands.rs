@@ -32,13 +32,10 @@ const LONGEST: usize = 200;
 /// How long it waits for a line before it looks whether somebody else is there.
 const TURN: Duration = Duration::from_millis(2);
 
-/// What everybody may read about the mixer, in its own words.
-pub fn says(view: &View, told: &Told) -> Vec<String> {
-    if told.open.load(Ordering::Relaxed) {
-        view.says()
-    } else {
-        vec!["The outputs are closed until the controls have said where they are.".into()]
-    }
+/// What everybody may read about the mixer, in its own words. `open` is [`Told::open`]. The card can change it at any moment,
+/// so whoever needs it for something else too looks once.
+pub fn says(view: &View, open: bool) -> Vec<String> {
+    if open { view.says() } else { vec!["The outputs are closed until the controls have said where they are.".into()] }
 }
 
 pub struct Hands {
@@ -178,10 +175,10 @@ impl Hands {
 
     fn json(&self, answer: u64, view: &View, now: Nanos) -> String {
         let of = |count: &AtomicU64| count.load(Ordering::Relaxed);
+        let open = self.told.open.load(Ordering::Relaxed);
         let mut text = format!(
-            "{{\"answer\": {answer}, \"now\": {now}, \"open\": {}, \"card\": \"{}\", \"losses\": {}, \"blocks\": {}, \"late\": {}, \"left_out\": {}, \
+            "{{\"answer\": {answer}, \"now\": {now}, \"open\": {open}, \"card\": \"{}\", \"losses\": {}, \"blocks\": {}, \"late\": {}, \"left_out\": {}, \
              \"closed\": {}, \"not_saved\": {}, \"players\": [",
-            self.told.open.load(Ordering::Relaxed),
             view.card,
             view.losses,
             self.shared.blocks(),
@@ -207,7 +204,7 @@ impl Hands {
         }
         let levels = view.levels.map_or("null".into(), |levels| format!("{levels:.4?}"));
         // The sentences are ours, and Rust writes such text as JSON does.
-        let _ = write!(text, "], \"levels\": {levels}, \"says\": {:?}}}", says(view, &self.told));
+        let _ = write!(text, "], \"levels\": {levels}, \"says\": {:?}}}", says(view, open));
         text
     }
 }
@@ -216,6 +213,7 @@ impl Hands {
 mod tests {
     use super::*;
     use mixer_core::Channel;
+    use std::sync::atomic::AtomicBool;
 
     #[test]
     fn every_control_has_a_name() {
@@ -238,6 +236,43 @@ mod tests {
             let count = self.0.read(&mut some).unwrap();
             String::from_utf8_lossy(&some[..count]).into_owned()
         }
+    }
+
+    /// The card opens and closes the outputs at any moment, also in the middle of an answer.
+    #[test]
+    fn one_answer_never_says_two_things() {
+        let blocks = mixer_live::Blocks { piece: 256, card: 128, late: 480 };
+        let source = || mixer_live::Source::Own(Box::new(mixer_live::input(48_000, blocks).1));
+        let mixer = mixer_live::LiveMixer::new(48_000, [source(), source()]);
+        let hands = Hands {
+            shared: mixer.shared(),
+            known: Arc::default(),
+            told: Arc::default(),
+            lines: Default::default(),
+            not_saved: Arc::default(),
+            clock: Clock::start(),
+        };
+        let (over, view) = (AtomicBool::new(false), hands.shared.look(&mut Watch::default(), 0));
+        let seen = std::thread::scope(|scope| {
+            scope.spawn(|| {
+                while !over.load(Ordering::Relaxed) {
+                    hands.told.open.fetch_not(Ordering::Relaxed);
+                }
+            });
+            let mut seen = [0; 2];
+            for _ in 0..50_000 {
+                let text = hands.json(1, &view, 0);
+                let open = text.contains("\"open\": true");
+                if open == text.contains("The outputs are closed") {
+                    over.store(true, Ordering::Relaxed);
+                    panic!("{text}");
+                }
+                seen[usize::from(open)] += 1;
+            }
+            over.store(true, Ordering::Relaxed);
+            seen
+        });
+        assert!(seen.iter().all(|count| *count > 0), "it was always the same: {seen:?}");
     }
 
     #[test]
