@@ -1,12 +1,14 @@
 //! What a hand on a real knob adds to a low note, measured as `mixer/SPEC.md` does in "Clicks": from the converter of the
-//! board, over its messages and the panel, to the mixer, which reads its controls only once in each block of the card.
+//! board, over its messages and the panel, to the card, whose callback reads the controls only once in each block.
 #![allow(clippy::disallowed_macros)] // A test may print.
 
 use board_message::mixer::{Choice, KNOBS, Key, Knob, News, PLACES};
 use board_message::{Away, Flags, Why};
-use mixer_bench::measure::{click, frames, hands::long_note, ideal, through};
+use mixer_bench::Heard;
+use mixer_bench::measure::{click, frames, hands::long_note, ideal};
 use mixer_bench::signals::Random;
-use mixer_core::{Control, Frame, Mixer, Move};
+use mixer_core::{Control, Frame};
+use mixer_live::{LiveMixer, Source};
 use mixer_panel::{HAND_MS, Marks, Micros, Panel};
 
 const RATE: u32 = 48_000;
@@ -84,20 +86,19 @@ fn hand(wire: Wire, knob: Knob, [from, to]: [u16; 2], hand: f64) -> Script {
     script
 }
 
-/// The moves that the mixer gets: a program gives the news to the panel, ticks every millisecond, and keeps the newest number
-/// of each control. The card reads them at the start of a block.
-fn moves(wire: Wire, script: &Script, seconds: f64) -> Vec<Move> {
+/// What comes out of the card: a program gives the news to the panel and ticks every millisecond, and the callback reads the
+/// newest number of each control at the start of a block. Doubled, because the mixer halves everything.
+fn heard(wire: Wire, script: &Script, note: &[Frame]) -> Heard {
     let marks = Marks::default();
     let mut panel = Panel::new(marks.clone());
-    let mut told = Control::ALL.map(|control| (control, None, None));
+    let mut live = LiveMixer::new(RATE, Source::card());
+    let shared = live.shared();
+    let mut turn = |control: Control, value: f32| shared.turn(control, value);
     let mut news = script.iter().peekable();
-    let (mut out, mut tick) = (Vec::new(), 0);
-    for block in 0..(seconds * f64::from(RATE)) as u64 / wire.block {
-        let now = block * wire.block * 1_000_000 / u64::from(RATE);
-        let mut turn = |control: Control, value: f32| {
-            let mut all = told.iter_mut();
-            all.find(|(c, ..)| *c == control).expect("it is in the list").1 = Some(value);
-        };
+    let (mut tick, mut told, mut moved) = (0, Vec::new(), false);
+    let mut heard = Heard { room: Vec::new(), phones: Vec::new() };
+    for (number, note) in note.chunks_exact(wire.block as usize).enumerate() {
+        let now = number as u64 * wire.block * 1_000_000 / u64::from(RATE);
         while tick <= now {
             while let Some((at, one)) = news.next_if(|(at, _)| *at <= tick) {
                 panel.news(one, *at, &mut turn);
@@ -109,24 +110,26 @@ fn moves(wire: Wire, script: &Script, seconds: f64) -> Vec<Move> {
             panel.tick(tick, &mut turn);
             tick += 1_000;
         }
-        for (control, new, old) in &mut told {
-            if let Some(value) = new.filter(|_| new != old) {
-                *old = *new;
-                out.push(Move { control: *control, value, at: block * wire.block });
-            }
+        let sound: Vec<f32> = note.iter().flat_map(|x| [x[0], x[1], 0.0, 0.0]).collect();
+        let mut out = vec![0.0; sound.len()];
+        live.fill(&sound, 4, &mut out, 4, now * 1_000);
+        for x in out.as_chunks::<4>().0 {
+            heard.room.push([x[0] * 2.0, x[1] * 2.0]);
+            heard.phones.push([x[2] * 2.0, x[3] * 2.0]);
         }
+        let new: Vec<f32> = live.told().map(|(_, value)| value).collect();
+        moved |= now >= micros(BEFORE) && new != told;
+        told = new;
     }
-    out
+    assert!(moved, "nothing moved, so there was nothing to hear");
+    heard
 }
 
 /// The loudest moment above 3 kHz from `BEFORE` on, in dB of a track at full volume, in the room or in the headphones.
 fn loudest(wire: Wire, script: &Script, after: f64, hz: f64) -> f64 {
     let seconds = BEFORE + after;
     let note = long_note(hz, 1.0, RATE, frames(seconds, RATE));
-    let moves = moves(wire, script, seconds);
-    let moved = moves.iter().any(|m| m.at >= frames(BEFORE, RATE) as u64);
-    assert!(moved, "nothing moved, so there was nothing to hear");
-    let heard = through(&mut Mixer::new(RATE), &moves, &note);
+    let heard = heard(wire, script, &note);
     piece(&heard.room).max(piece(&heard.phones))
 }
 
@@ -219,15 +222,13 @@ fn neither_the_block_nor_the_steps_are_heard() {
     within_the_limit(Wire { block: 256, ..REAL }, &[0.05]);
 }
 
-/// A card that asks for 512 frames or more reads its controls too seldom for the filter and `LEVEL/DEPTH`. All others stay
-/// within the limit.
+/// A card that asks for 10 or 21 ms of sound at once. In such a block Gain, the filter and `LEVEL/DEPTH` go to their new
+/// place in steps. All other controls are quiet enough without that.
 #[test]
-fn long_blocks_are_only_heard_in_the_filter_and_the_effect() {
-    for block in [512, 1024] {
-        for (name, db, over) in all_knobs(Wire { block, ..REAL }, &[0.05]) {
-            println!("{block}: {name:<55} {db:7.1} dB, {over:+6.1} to its limit");
-            assert!(over <= 0.0 || name.starts_with("Filter") || name.starts_with("LEVEL"), "{block}: {name}");
-        }
+fn a_long_block_is_not_heard() {
+    for block in [480, 512, 1_024] {
+        println!("{block} frames");
+        within_the_limit(Wire { block, ..REAL }, &[0.001, 0.05, 0.3]);
     }
 }
 

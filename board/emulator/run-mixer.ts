@@ -110,10 +110,11 @@ chip.gpio[LIGHTS_LATCH].addListener((now: number) => {
 const shine = () => (chip.gpio[LIGHTS_OFF].value === 0 ? lit : 0n)
 
 // The display: an SSD1309 at the bus. It keeps its dots, in 8 strips of 128 columns.
-const screen = { there: true, message: [] as number[], dots: Array.from({ length: 8 }, () => Array(128).fill(0xa5)), strip: 0, column: 0, on: false, changed: 0, bytes: 0 }
+const screen = { there: true, message: [] as number[], dots: Array.from({ length: 8 }, () => Array(128).fill(0xa5)), strip: 0, column: 0, on: false, changed: 0, bytes: 0, refused: 0 }
 const bus = chip.i2c[0]
 bus.onConnect = (address: number) => {
   if (address !== 0x3c) wrong(`nobody on the bus has the address ${address}`)
+  if (!screen.there) screen.refused++
   bus.completeConnect(screen.there)
 }
 bus.onWriteByte = (byte: number) => {
@@ -280,6 +281,8 @@ const script: [number, () => void][] = [
   // Cue A is held, and the program hangs. The chip has to start again by itself.
   [780, orders(3, 0b001, [120, 120, 120, 120])],
   [800, press(CUE_A, true)],
+  // The picture of 780 ms was refused once. The next try is a second later, and from the beginning.
+  [849, () => { if (screen.refused !== 1) wrong(`a display that doesn't answer was asked ${screen.refused} times`) }],
   [850, () => { stuck = spoiled = true }], [900, () => { stuck = false }],
   [1_200, press(CUE_A, false)],
   ...tap(CUE_A, 1_300, 100),
