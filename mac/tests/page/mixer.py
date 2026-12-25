@@ -558,6 +558,24 @@ def test_the_top_bar_has_room_for_everything_in_the_library(page):
     has_room(page, 'music')
 
 
+@opens(before=BOTH, begins=SHOWN, size=(1024, 680))
+def test_each_slider_says_its_name_on_the_smallest_mac(page):
+    """To VoiceOver, and to a mouse that rests on it. Also while the headphones have no sound of their own."""
+    for listen in ['room', 'phones']:
+        page.evaluate("listen => { pretend.desk.listen = listen; pretend.desk.output.alone = listen === 'phones' }", listen)
+        until(page, f"document.querySelector('#sound .middle').getAttribute('aria-disabled') === '{str(listen == 'room').lower()}'")
+        for _ in ['the line of the effects closed', 'open']:
+            sliders = page.evaluate("""() => [...document.querySelectorAll('#sound [role=slider], .chan [role=slider]')]
+                .filter(one => one.getBoundingClientRect().width).map(one => [one.getAttribute('aria-label'), one.title || one.querySelector('title')?.textContent])""")
+            assert len(sliders) in (15, 18), sliders
+            for name, words in sliders:
+                assert name and words and words.startswith(name.split(',')[0]), (listen, name, words)
+            for word in ['Next', 'Room']:
+                expect(page.locator('#sound .way > small', has_text=word)).to_be_visible()
+            page.locator('[aria-controls=effects]').click()
+        picture(page, 'smallest-' + listen)
+
+
 @opens(before=BOTH, begins=SHOWN)
 def test_nothing_in_a_strip_lies_on_something_else(page):
     page.evaluate("""() => Object.assign(pretend.desk.controls, { echo: [1, 0], echoAmount: .5, low: [-1, 0], filter: [0, .4],
