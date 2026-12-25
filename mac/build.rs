@@ -46,9 +46,9 @@ fn cross_links(out: &Path) {
         fs::write(path, text).unwrap();
     };
     for (name, version, classes, functions) in [
-        ("AppKit", "C", "NSApplication NSMenu NSMenuItem NSOpenPanel NSWindow", ""),
-        ("WebKit", "A", "WKWebView WKWebViewConfiguration WKWebsiteDataStore WKContentWorld", ""),
-        ("Foundation", "C", "NSString NSBundle NSFileManager NSURL", ""),
+        ("AppKit", "C", "NSApplication NSEvent NSMenu NSMenuItem NSOpenPanel NSScreen NSWindow", ""),
+        ("WebKit", "A", "WKWebView WKWebViewConfiguration WKWebsiteDataStore WKContentWorld WKUserScript", ""),
+        ("Foundation", "C", "NSString NSBundle NSFileManager NSURL NSUserDefaults", ""),
         ("CoreFoundation", "A", "", "__CFConstantStringClassReference CFRelease CFStringGetCString"),
         (
             "CoreAudio",

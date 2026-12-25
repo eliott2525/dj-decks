@@ -15,7 +15,10 @@ enum {
     NSWindowStyleMaskTitled = 1, NSWindowStyleMaskClosable = 2,
     NSWindowStyleMaskMiniaturizable = 4, NSWindowStyleMaskResizable = 8,
     NSBackingStoreBuffered = 2, NSApplicationActivationPolicyRegular = 0, NSModalResponseOK = 1,
-    WKNavigationActionPolicyAllow = 1, WKNavigationActionPolicyCancel = 0
+    WKNavigationActionPolicyAllow = 1, WKNavigationActionPolicyCancel = 0,
+    NSWindowStyleMaskFullSizeContentView = 1 << 15, NSWindowTitleHidden = 1, NSEventMaskLeftMouseDown = 1 << 1,
+    NSEventModifierFlagControl = 1 << 18, NSEventModifierFlagOption = 1 << 19, NSEventModifierFlagCommand = 1 << 20,
+    WKUserScriptInjectionTimeAtDocumentStart = 0
 };
 @protocol NSApplicationDelegate @end
 @protocol NSWindowDelegate @end
@@ -36,6 +39,7 @@ enum {
 @end
 @interface NSString : NSObject
 + (instancetype)stringWithUTF8String:(const char *)text;
++ (instancetype)stringWithFormat:(NSString *)format, ...;
 - (BOOL)isEqualToString:(NSString *)other;
 @property(readonly) const char *UTF8String;
 @end
@@ -60,12 +64,29 @@ enum {
 @interface NSFileManager : NSObject
 + (NSFileManager *)defaultManager;
 - (BOOL)isUbiquitousItemAtURL:(NSURL *)url;
+- (BOOL)fileExistsAtPath:(NSString *)path;
+@end
+@interface NSUserDefaults : NSObject
+@property(class, readonly) NSUserDefaults *standardUserDefaults;
+- (NSString *)stringForKey:(NSString *)key;
+- (void)setObject:(id)value forKey:(NSString *)key;
+@end
+@interface NSScreen : NSObject
+@property(class, readonly) NSScreen *mainScreen;
+@property(readonly) NSRect visibleFrame;
+@end
+@interface NSEvent : NSObject
+@property(class, readonly) unsigned long pressedMouseButtons;
++ (id)addLocalMonitorForEventsMatchingMask:(unsigned long long)mask handler:(NSEvent *(^)(NSEvent *event))handler;
 @end
 @interface NSMenuItem : NSObject
 - (instancetype)initWithTitle:(NSString *)title action:(SEL)action keyEquivalent:(NSString *)key;
 + (NSMenuItem *)separatorItem;
 @property(strong) NSMenu *submenu;
 @property(weak) id target;
+@property(strong) id representedObject;
+@property unsigned long keyEquivalentModifierMask;
+@property long state;
 @end
 @interface NSMenu : NSObject
 - (instancetype)initWithTitle:(NSString *)title;
@@ -85,6 +106,14 @@ enum {
 @interface NSWindow : NSObject
 - (instancetype)initWithContentRect:(NSRect)rect styleMask:(unsigned long)mask backing:(unsigned long)backing defer:(BOOL)d;
 - (BOOL)setFrameAutosaveName:(NSString *)name;
+- (BOOL)setFrameUsingName:(NSString *)name;
+- (BOOL)makeFirstResponder:(id)responder;
+- (void)performWindowDragWithEvent:(NSEvent *)event;
+- (void)performZoom:(id)sender;
+- (void)performMiniaturize:(id)sender;
+@property(class) BOOL allowsAutomaticWindowTabbing;
+@property BOOL titlebarAppearsTransparent;
+@property long titleVisibility;
 - (void)center;
 - (void)makeKeyAndOrderFront:(id)sender;
 @property(weak) id delegate;
@@ -114,6 +143,11 @@ enum {
 @end
 @interface WKUserContentController : NSObject
 - (void)addScriptMessageHandler:(id)handler name:(NSString *)name;
+- (void)addUserScript:(id)script;
+- (void)removeAllUserScripts;
+@end
+@interface WKUserScript : NSObject
+- (instancetype)initWithSource:(NSString *)source injectionTime:(long)time forMainFrameOnly:(BOOL)main;
 @end
 @interface WKWebsiteDataStore : NSObject
 + (WKWebsiteDataStore *)nonPersistentDataStore;
