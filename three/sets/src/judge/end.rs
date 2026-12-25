@@ -18,8 +18,9 @@ const FAR: f32 = 240.0;
 const MEAN: f64 = 3.0;
 /// In a set of so many seconds there must have been something to look at.
 const LONG_SET: f64 = 1800.0;
-/// The longest time until everything is back, in seconds.
-const BACK: f64 = 1.0;
+/// The longest time until everything is back, in seconds. A player looks for the mixer every 0.05 s, and its reserve needs
+/// 0.02 s. The worst one of 2,000 failures needed 0.09 s.
+const BACK: f64 = 0.3;
 /// The longest time until the mixer says what is missing. A card that only stops asking is noticed after 0.2 s (rule 113),
 /// and the words come twenty times a second, or a little later when the computer is busy.
 const SAID: f64 = 0.4;
@@ -52,6 +53,17 @@ enum Of {
     Block,
     /// The mixer isn't where the hands are.
     Hands,
+}
+
+impl Of {
+    /// Whether it can be missing because this player has only just started.
+    fn is_of(self, channel: Channel) -> bool {
+        match self {
+            Of::Loss(c) => c == channel,
+            Of::Silence(c) => c.is_none_or(|c| c == channel),
+            Of::Behind(_) | Of::Hands | Of::Block => false,
+        }
+    }
 }
 
 fn explains(what: What, of: Of) -> bool {
@@ -124,7 +136,10 @@ impl Judge {
         loop {
             let these = self.failures.iter().filter(|one| explains(one.what, of));
             let now = these.filter(|one| one.at - BEFORE <= from).map(|one| one.at + one.lasts + AFTER);
-            let until = now.fold(from, f64::max);
+            // Nobody can hear a player before it was there for a moment.
+            let starts = self.starts.iter().map(|(c, now)| (c, seconds(*now)));
+            let starts = starts.filter(|(c, now)| now - BEFORE <= from && of.is_of(**c)).map(|(_, now)| now + AFTER);
+            let until = now.chain(starts).fold(from, f64::max);
             if until >= to {
                 return None;
             }
@@ -175,6 +190,12 @@ impl Judge {
             remember(&mut self.absent, (last, over, frames(over - last, self.rate)));
             self.nobody_there(last);
         }
+        for c in Channel::ALL {
+            let numbers = &self.numbers[index(c)];
+            if numbers.known && over.saturating_sub(numbers.last) > OVER {
+                remember(&mut self.away, (c, numbers.last, over));
+            }
+        }
         self.mixer_ends(self.end);
         // Who is still silent has never come back. After the end of the players that is as it should be.
         let until = self.until.unwrap_or(self.end).saturating_sub(ENDS);
@@ -219,6 +240,7 @@ impl Judge {
             (place.right, place.measured) = (false, "never compared".into());
         }
         checks.push(place);
+        checks.push(self.look_at_arrivals());
         let pieces = self.numbers[0].pieces + self.numbers[1].pieces;
         let loss = |c: Option<Channel>| Of::Loss(c.unwrap_or(Channel::A));
         let (found, reason) = self.events(&self.jumps, loss);
@@ -299,6 +321,19 @@ impl Judge {
             (check.right, check.measured) = (false, "not a single one was made".into());
         }
         check
+    }
+
+    /// A player that was started must be there until it fails, also while its slider is closed.
+    fn look_at_arrivals(&self) -> Check {
+        let mut found = Found::default();
+        for (c, from, to) in &self.away {
+            if let Some(since) = self.since_when(*from, *to, seconds(to - from), Of::Loss(*c)) {
+                let long = seconds(*to) - since;
+                found.add_long((since * 1e9) as Nanos, long, || format!("nothing of {c:?} for {long:.3} s"));
+            }
+        }
+        let reason = self.away.len() - found.count as usize;
+        found.check(check::ARRIVES, format!("away {reason} times, all with a reason"))
     }
 
     /// The failure to which a silence belongs: of all that explain it, the last one that had begun by then.
@@ -530,7 +565,7 @@ impl Judge {
         // Another failure that begins before the mixer says this one decides then.
         let next = self.failures.iter().map(|other| other.at).filter(|other| *other > from).fold(f64::MAX, f64::min);
         let now = seconds(now);
-        (now < ends + BACK && now < next).then_some((from, now))
+        (now < ends + AFTER && now < next).then_some((from, now))
     }
 
     /// Whether the mixer named each failure that lasted long enough, while it could.
@@ -665,6 +700,28 @@ mod tests {
         assert_eq!(absent(None, 50 * S, 100 * S), (false, vec![50.0], vec![50.0]));
         assert!(absent(card(50.0), 50 * S, 100 * S).0);
         assert_eq!(absent(card(9.0), 50 * S, 100 * S), (false, vec![60.0], vec![40.0]));
+    }
+
+    /// A player that was started and never comes is missed, also when nobody has ever heard it.
+    #[test]
+    fn a_player_that_never_comes_is_found() {
+        let arrives = |tell: &dyn Fn(&mut Judge)| {
+            let mut judge = Judge::new(48_000, Blocks { piece: 256, card: 128, late: 480 });
+            judge.end = 100 * S;
+            judge.plays_until(100 * S);
+            tell(&mut judge);
+            judge.finish().checks.into_iter().find(|one| one.what == check::ARRIVES).unwrap()
+        };
+        let starts = |judge: &mut Judge| judge.player_starts(Channel::A, 20 * S);
+        assert!(arrives(&|_| ()).right);
+        assert_eq!((arrives(&starts).at, arrives(&starts).lasts), (vec![21.0], vec![79.0]));
+        let fails = |lasts| {
+            arrives(&|judge| {
+                starts(judge);
+                judge.failure(&cable(20.5, lasts));
+            })
+        };
+        assert!(fails(80.0).right && !fails(8.0).right);
     }
 
     /// The mixer looks twenty times a second and says these things at these moments.

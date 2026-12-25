@@ -280,6 +280,7 @@ impl Events {
                 Does::Turn(control, value) => judge.turn(control, value, at),
                 Does::Look(view) => judge.says(at, &view),
                 Does::Starts(channel, life) => {
+                    judge.player_starts(channel, at);
                     players.inspect(|players| players.starts(channel, life, seconds(at)));
                 }
                 Does::Stick(channel, out) => {
