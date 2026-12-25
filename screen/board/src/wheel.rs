@@ -136,13 +136,22 @@ impl Jog {
         }
     }
 
+    pub fn has_hand(&self) -> bool {
+        matches!(self.by, By::Hand { .. })
+    }
+
+    /// A hand is on top that the player doesn't follow. What it leaves behind is no nudge either.
+    pub fn ignore(&mut self) {
+        self.by = By::Nobody { slowest: None };
+        self.seen.clear();
+    }
+
     /// Nothing more comes from the wheel. A hand and a throw end here.
     pub fn lost(&mut self, feel: &Feel, out: &mut Vec<Does>) {
         if let By::Hand { from } | By::Throw { from, .. } = self.by {
             self.release(feel, from, 0.0, out);
         }
         // The steps go on from the same place when the wheel is back. It can still turn from a throw then.
-        self.by = By::Nobody { slowest: None };
-        self.seen.clear();
+        self.ignore();
     }
 }

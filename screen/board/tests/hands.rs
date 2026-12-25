@@ -330,6 +330,97 @@ fn a_sensor_that_is_away_during_a_throw_makes_no_nudge() {
     }
 }
 
+/// The sensor can miss a few looks while a hand is on the wheel. The board lets go of a hand 3 ms after it lost the wheel, so
+/// a hand that was only gone for a shorter time is told as one that never left.
+#[test]
+fn a_sensor_that_is_away_for_a_moment_keeps_the_hand() {
+    for away in 1..=30 {
+        for down in [100, 390] {
+            let mut stage = stage();
+            stage.contact(Key::Hand, true, down * MS, 0);
+            stage.wheel(false, 400 * MS);
+            stage.wheel(true, (400 + away) * MS);
+            stage.spin(speed(-3.0), 500 * MS);
+            stage.spin(0, 700 * MS);
+            stage.contact(Key::Hand, false, 900 * MS, 0);
+            let all = run(stage, 1200, 1.0);
+            let what = format!("a hand since {down}, and {away} ms without a sensor");
+            assert_eq!(nudged(&all), 0.0, "{what}: the top is not the edge");
+            assert!((gone(&all) + 0.6).abs() < 0.002, "{what}: the record went {}", gone(&all));
+            assert!(near(touches(&all).last().unwrap().0, 900 * MS, 1), "{what}: {:?}", touches(&all));
+        }
+    }
+}
+
+/// A hand that was there before the board does nothing until it leaves (rule R5 of the board). When it leaves with a throw,
+/// the wheel runs out, and that is no push at the edge.
+#[test]
+fn a_hand_from_before_the_board_leaves_no_nudge() {
+    for at in [6.0, 3.0, 1.0, -1.0, -6.0] {
+        for back in [50, 500] {
+            let mut stage = stage();
+            stage.contact(Key::Hand, true, 100 * MS, 0);
+            stage.unplug(200 * MS);
+            stage.plug((200 + back) * MS);
+            stage.spin(speed(at), 1000 * MS);
+            stage.contact(Key::Hand, false, 1200 * MS, 0);
+            for step in 0..300 {
+                stage.spin(speed(at * (1.0 - step as f64 / 300.0)), (1200 + step) * MS);
+            }
+            stage.spin(0, 1500 * MS);
+            // When it was still for a moment, the edge works again.
+            stage.spin((0.5 * TURN) as i32, 1700 * MS);
+            stage.spin(0, 2200 * MS);
+            let all = run(stage, 2500, 1.0);
+            let until = |end: u64| nudged(&all.iter().filter(|(at, _)| *at < end * MS).copied().collect::<Vec<_>>());
+            assert!(until(1650).abs() < 0.001, "{at}, back after {back} ms: nudged by {}", until(1650));
+            assert!((nudged(&all) - 0.0225).abs() < 0.001, "{at}, back after {back} ms: {}", nudged(&all));
+        }
+    }
+}
+
+/// Nobody asked the board for a moment, just when the hand let go. The first message after that tells of the release and of
+/// the way of the wheel. It is as much a throw as without the hole.
+#[test]
+fn a_throw_that_begins_in_a_hole_is_a_throw() {
+    for at in [8.0, 5.0, 3.0, -2.0, -3.0, -6.0] {
+        let whole = run(throw(at, 1000), 2000, 1.0);
+        let end = touches(&whole).last().unwrap().0;
+        for long in [2, 4, 6, 8, 12, 16, 20, 30, 60] {
+            for before in [0, 1, 3, 6, 10, 20] {
+                let mut stage = throw(at, 1000);
+                let from = 304 - before.min(long);
+                stage.lose(from * MS, (from + long) * MS);
+                let all = run(stage, 2000, 1.0);
+                let what = format!("a throw at {at}, and {long} ms lost after {from}");
+                let thrown = all.iter().any(|(_, does)| matches!(does, Does::Hand { top: Top::Throws, .. }));
+                assert!(thrown, "{what}: no throw");
+                assert!(near(touches(&all).last().unwrap().0, end, 5), "{what}: {end} and {:?}", touches(&all));
+                assert!((gone(&all) - gone(&whole)).abs() < 0.03, "{what}: {} and {}", gone(&all), gone(&whole));
+                assert!(nudged(&all).abs() < 0.001, "{what}: nudged by {}", nudged(&all));
+            }
+        }
+    }
+}
+
+/// And a hand that let go of a wheel that stands still, or goes along with the music, throws nothing.
+#[test]
+fn a_gentle_release_in_a_hole_is_no_throw() {
+    for at in [0.0, 1.0, -1.0, 2.0] {
+        for long in [2, 6, 12, 20, 60] {
+            for before in [0, 3, 10, 20] {
+                let mut stage = throw(at, 300);
+                let from = 304 - before.min(long);
+                stage.lose(from * MS, (from + long) * MS);
+                let all = run(stage, 1500, 1.0);
+                let thrown = all.iter().any(|(_, does)| matches!(does, Does::Hand { top: Top::Throws, .. }));
+                assert!(!thrown, "{at}, and {long} ms lost after {from}: a throw");
+                assert!(nudged(&all).abs() < 0.001, "{at}, {long} ms lost after {from}: nudged by {}", nudged(&all));
+            }
+        }
+    }
+}
+
 /// A cable that comes out is no finger.
 #[test]
 fn a_button_that_nobody_let_go_is_lost() {

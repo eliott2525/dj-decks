@@ -60,6 +60,9 @@ pub struct Moves {
     jog: Jog,
     /// When the wheel moved last, on the clock of the player, and on that of the board as soon as it is known.
     step: Option<(Micros, Option<u32>)>,
+    /// A finger let go of the wheel in the message that is being read, at this moment. How the wheel turned then is only
+    /// known when all of that message was: the reader tells about the hand first, and about the way of the wheel last.
+    let_go: Option<Micros>,
     /// The newest time that was given out. Nothing goes back in time.
     last: Micros,
     out: Vec<Does>,
@@ -67,7 +70,7 @@ pub struct Moves {
 
 impl Moves {
     pub fn new(feel: Feel) -> Moves {
-        Moves { feel, jog: Jog::new(), step: None, last: 0, out: Vec::new() }
+        Moves { feel, jog: Jog::new(), step: None, let_go: None, last: 0, out: Vec::new() }
     }
 
     pub fn feel(&self) -> &Feel {
@@ -77,11 +80,16 @@ impl Moves {
     pub fn news(&mut self, news: &News, now: Micros, deck: impl Fn() -> f64, does: &mut impl FnMut(Does, Micros)) {
         let at = match *news {
             News::Down { button: Key::Hand, at } => {
+                self.hand_off(deck);
                 self.jog.down(&mut self.out);
                 at
             }
-            News::Up { button: Key::Hand, at, why } => {
-                self.jog.up(&self.feel, at.max(self.last), why == Why::Finger, deck, &mut self.out);
+            News::Up { button: Key::Hand, at, why: Why::Finger } => {
+                self.let_go = Some(at);
+                return;
+            }
+            News::Up { button: Key::Hand, at, .. } => {
+                self.jog.up(&self.feel, at.max(self.last), false, deck, &mut self.out);
                 at
             }
             News::Down { button: key, at } => return self.button(key, true, at, does),
@@ -99,6 +107,7 @@ impl Moves {
                 at
             }
             News::Gone(_) | News::Fault(Fault::NoWheel) => {
+                self.hand_off(deck);
                 self.jog.lost(&self.feel, &mut self.out);
                 self.step = None;
                 now
@@ -119,8 +128,21 @@ impl Moves {
         does: &mut impl FnMut(Does, Micros),
     ) {
         let Ok(message) = Message::read(bytes) else { return };
+        if let Some(at) = self.let_go {
+            self.hand_off(&deck);
+            self.give(at, does);
+        }
         if !reader.is_here() || !message.flags.has(Flags::WHEEL) {
             return;
+        }
+        if message.down.has(Key::Hand) && !self.jog.has_hand() {
+            if reader.held().has(Key::Hand) {
+                // The sensor was away for so short a time that the board didn't let go of the hand. It is still there.
+                self.jog.down(&mut self.out);
+            } else {
+                // It was there before the board, or nobody knows when it came. Until it leaves, it does nothing.
+                self.jog.ignore();
+            }
         }
         let known = self.step.as_mut().map_or(now, |(at, time)| {
             let time = *time.get_or_insert(message.time);
@@ -128,6 +150,13 @@ impl Moves {
         });
         self.jog.tick(&self.feel, known, deck, &mut self.out);
         self.give(known, does);
+    }
+
+    /// The hand is gone, if the news said so.
+    fn hand_off(&mut self, deck: impl Fn() -> f64) {
+        if let Some(at) = self.let_go.take() {
+            self.jog.up(&self.feel, at.max(self.last), true, deck, &mut self.out);
+        }
     }
 
     fn button(&self, key: Key, down: bool, at: Micros, does: &mut impl FnMut(Does, Micros)) {
