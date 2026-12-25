@@ -28,6 +28,11 @@ board-message = { path = "../../board/message" }
 [target.'cfg(target_os = "linux")'.dependencies]
 board-cable = { path = "../../board/cable" }
 
+[dev-dependencies]
+# The real rules of the board, behind pretended knobs.
+board-mixer-watch = { path = "../../board/mixer-watch" }
+board-watch = { path = "../../board/watch" }
+
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 # Pretends to be a board, with sockets or in the kernel.
 libc = "0.2"
