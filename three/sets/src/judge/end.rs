@@ -465,7 +465,7 @@ impl Judge {
                     }
                     worst = worst.max(second.worst.abs());
                     if second.worst.abs() > FAR {
-                        far.add(place as Nanos * 1_000_000_000, || format!("{c:?} {:.0} frames", second.worst));
+                        far.add(second.at, || format!("{c:?} {:.0} frames", second.worst));
                     }
                 }
                 // Half a minute of blocks. In less, the clock of a player may just have changed.
@@ -770,7 +770,7 @@ mod tests {
             let mut judge = Judge::new(48_000, Blocks { piece: 256, card: 128, late: 480 });
             judge.left_out = lost.iter().map(|now| ((now * 1e9) as Nanos, 128)).collect();
             let far = |second: usize| second.checked_sub(40).map_or(0.0, |i| FAR.get(i).copied().unwrap_or(stays));
-            let second = |far: f32| Second { sum: far * 375.0, blocks: 375, worst: far };
+            let second = |far: f32| Second { sum: far * 375.0, blocks: 375, worst: far, at: 0 };
             judge.delays[0] = (0..180).map(|i| second(far(i))).collect();
             judge.look_at_delays().map(|check| check.right)
         };

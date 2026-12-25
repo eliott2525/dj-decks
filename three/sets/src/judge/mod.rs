@@ -234,6 +234,8 @@ struct Second {
     sum: f32,
     blocks: u16,
     worst: f32,
+    /// When it was so far.
+    at: Nanos,
 }
 
 /// What the judge knows about one mixer program while it runs.
@@ -715,7 +717,7 @@ impl Judge {
                         second.sum += far as f32;
                         second.blocks = second.blocks.saturating_add(1);
                         if (far as f32).abs() > second.worst.abs() {
-                            second.worst = far as f32;
+                            (second.worst, second.at) = (far as f32, now);
                         }
                     }
                 }
