@@ -68,9 +68,9 @@ fn cross_links(out: &Path) {
     ] {
         let mut symbols: Vec<_> = classes.split_whitespace().map(|class| format!("_OBJC_CLASS_$_{class}")).collect();
         symbols.extend(functions.split_whitespace().map(|function| format!("_{function}")));
-        // The view of drop.m is a WKWebView itself, and it handles lists of files.
+        // The view of drop.m is a WKWebView itself, and it handles lists of files. The window is one of our own too.
         let more = match name {
-            "AppKit" => "NSPasteboardTypeFileURL",
+            "AppKit" => "NSPasteboardTypeFileURL OBJC_METACLASS_$_NSWindow",
             "WebKit" => "OBJC_METACLASS_$_WKWebView",
             "CoreFoundation" => "OBJC_CLASS_$_NSArray OBJC_CLASS_$_NSMutableArray",
             _ => "",
