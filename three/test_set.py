@@ -290,6 +290,10 @@ class Sets(unittest.TestCase):
         found = self.play(30, meanwhile=lambda one: setattr(player, "ROOM", 1 << 60))
         self.assertIn("GB are free on the disk", found[WHOLE])
 
+    def test_a_set_in_which_nothing_fails(self):
+        # Longer than anybody waits for a player that should have ended.
+        self.assertEqual(self.play(25), {}, self.said)
+
     def test_a_failure_that_does_nothing(self):
         f, nothing = small.failure, lambda _: None
         for failure, change in [

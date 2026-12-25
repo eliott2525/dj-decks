@@ -386,7 +386,8 @@ class Set:
     def timeline(self):
         """What to do when, in the order of time."""
         end = self.plan["seconds"]
-        moments = [(-BEFORE, self.start_mixer, ())]
+        # At the end there is nothing to do but to be there: the last failure can be an hour before it.
+        moments = [(-BEFORE, self.start_mixer, ()), (end, lambda: None, ())]
         for who, lives in self.plan["lives"].items():
             moments += [(life["at"] - LEAD, self.start_player, (who, life)) for life in lives]
         for number, one in enumerate(self.plan["failures"]):
