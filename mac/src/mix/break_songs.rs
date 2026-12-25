@@ -3,6 +3,7 @@
 use super::*;
 use crate::audio::Source;
 use crate::mix::{Ask, answer};
+use std::collections::VecDeque;
 use std::io::{Seek, SeekFrom, Write};
 use std::sync::atomic::AtomicIsize;
 use std::sync::mpsc;
@@ -68,6 +69,8 @@ struct Evening {
     /// The number that each output played last, and for how many blocks.
     plays: Arc<[AtomicU64; 2]>,
     asked: u64,
+    /// What the library still looks up, in the order in which it was asked.
+    library: VecDeque<(crate::Request, Result<(Source, Song), String>)>,
 }
 
 /// What the desk has answered, by number. Each test has numbers of its own.
@@ -106,7 +109,7 @@ impl Evening {
         });
         static EVENINGS: AtomicU64 = AtomicU64::new(1);
         let asked = EVENINGS.fetch_add(1, Ordering::Relaxed) << 32;
-        let mut evening = Self { asks, rack, work: Some(work), plays, asked };
+        let mut evening = Self { asks, rack, work: Some(work), plays, asked, library: VecDeque::new() };
         for (op, args) in [
             ("mixOpen", json!({})),
             ("mixListen", json!({"to": "separate"})),
@@ -134,9 +137,26 @@ impl Evening {
         self.ask("mixPress", json!({"deck": deck, "press": press}))
     }
 
+    /// As in `Mix::coming`: the deck hears of it at once, and the library looks for the song.
+    fn wish(&mut self, deck: usize, found: Result<(Source, Song), String>) -> u64 {
+        let (number, mut request) = self.request("mixLoad", json!({"deck": deck}));
+        let load = Arc::new(());
+        let _ = self.asks.send(Ask::Coming(deck, Arc::downgrade(&load)));
+        request.coming = Some(load);
+        self.library.push_back((request, found));
+        number
+    }
+
+    /// The library has found the oldest ones of what it was asked for.
+    fn find(&mut self, songs: usize) {
+        for (request, found) in self.library.drain(..songs.min(self.library.len())) {
+            let _ = self.asks.send(Ask::Song(request, found));
+        }
+    }
+
     fn load(&mut self, deck: usize, found: Result<(Source, Song), String>) -> u64 {
-        let (number, request) = self.request("mixLoad", json!({"deck": deck}));
-        let _ = self.asks.send(Ask::Song(request, found));
+        let number = self.wish(deck, found);
+        self.find(usize::MAX);
         number
     }
 
@@ -195,7 +215,7 @@ impl Drop for Evening {
 /// Whenever everything is answered, the screen, the last wish and the outputs say the same.
 #[test]
 fn b1_the_last_wish_is_on_the_screen_and_in_the_speaker() {
-    let (mut loads, mut replaced, mut refused, mut plays) = (0, 0, 0, 0);
+    let (mut loads, mut replaced, mut refused, mut plays, mut stolen) = (0, 0, 0, 0, 0);
     let shelf = Shelf::new(&[60.0, 90.0, 45.0, 70.0, 50.0, 120.0]);
     for seed in 0..seeds(4) {
         let mut dice = Dice(500 + seed);
@@ -208,7 +228,7 @@ fn b1_the_last_wish_is_on_the_screen_and_in_the_speaker() {
                 let one = match dice.next(10) {
                     0..=4 => {
                         let song = dice.next(6);
-                        (deck, evening.load(deck, shelf.found(song)), Some(song))
+                        (deck, evening.wish(deck, shelf.found(song)), Some(song))
                     }
                     5..=6 => (deck, evening.press(deck, "play"), None),
                     7 => (deck, evening.press(deck, "cueDown"), None),
@@ -216,13 +236,22 @@ fn b1_the_last_wish_is_on_the_screen_and_in_the_speaker() {
                     _ => (deck, evening.ask("mixPress", json!({"deck": deck, "press": "seek", "value": 10.0})), None),
                 };
                 asked.push(one);
+                if dice.next(2) == 0 {
+                    evening.find(1);
+                }
                 if dice.next(4) == 0 {
                     evening.rack.pass(0.002);
                 }
             }
+            evening.find(usize::MAX);
+            // Both decks stand still when a round begins. So a load that comes before every Play and Cue has a free deck.
+            let mut hands = [false; 2];
             for (deck, number, song) in asked {
                 let answer = evening.answer(number);
-                let Some(song) = song else { continue };
+                let Some(song) = song else {
+                    hands[deck] = true;
+                    continue;
+                };
                 loads += 1;
                 match answer {
                     Ok(Value::Bool(true)) => on[deck] = Some(song),
@@ -230,6 +259,7 @@ fn b1_the_last_wish_is_on_the_screen_and_in_the_speaker() {
                     Err(why) => {
                         assert!(why.contains("is playing"), "{why}");
                         refused += 1;
+                        stolen += u64::from(!hands[deck]);
                     }
                 }
             }
@@ -263,12 +293,12 @@ fn b1_the_last_wish_is_on_the_screen_and_in_the_speaker() {
         }
     }
     println!("{loads} loads: {replaced} replaced by a newer one, {refused} refused by a playing deck, {plays} heard");
+    println!("{stolen} of them were refused although Play came after them (b7)");
     assert!(replaced > 20 && refused > 5 && plays > 50, "{replaced} {refused} {plays}");
 }
 
 /// Load, and Play before the file is open. A hand needs 200 ms for that, and a disk that has to wake up needs seconds.
 #[test]
-#[ignore = "open: Play right after a load starts the old song in the room, and the new one is refused"]
 fn b2_play_right_after_a_load_never_starts_the_old_song() {
     let mut t = Trial::new(&[SPEAKERS]);
     t.load(0, level("old", 5.0, 9000), grid(120.0, 0.25));
@@ -279,6 +309,42 @@ fn b2_play_right_after_a_load_never_starts_the_old_song() {
     let heard = loudest(&t.run(0.2)[0]);
     let loaded = t.desk.load(0, wish, Ok(new));
     assert!(heard == 0.0 && loaded == Ok(true), "{heard} of the old song, and then the load says {loaded:?}");
+}
+
+/// The old song waits on deck A. Two loads right after each other, because the first was the wrong row, and then Play. The
+/// library has only found the first one, and that one opens.
+#[test]
+#[ignore = "open: with two loads after each other, the first song takes the Play that was meant for the second"]
+fn b7_play_after_two_loads_starts_the_second_song() {
+    let mut t = Trial::new(&[SPEAKERS]);
+    let (wrong, right) = (level("wrong", 5.0, 9000), level("right", 5.0, 3000));
+    let loads = [Arc::new(()), Arc::new(())];
+    t.desk.coming(0, Arc::downgrade(&loads[0]));
+    let first = t.desk.wish(0, Some(&wrong.0)).unwrap();
+    t.desk.coming(0, Arc::downgrade(&loads[1]));
+    t.press(0, "play", Value::Null);
+    t.desk.load(0, first, Ok(wrong)).unwrap();
+    let heard = loudest(&t.run(0.2)[0]);
+    let second = t.desk.wish(0, Some(&right.0));
+    assert!(heard == 0.0 && second.is_ok(), "{heard} of the wrong song, and then the right one gets {second:?}");
+}
+
+/// A disk that has to wake up. Play, and nothing happens for more than a second. So Play again, and then the song is there.
+#[test]
+#[ignore = "open: the second Play during a slow load takes the first one back, though that one doesn't count any more"]
+fn b8_a_second_play_after_more_than_a_second_counts() {
+    for (pause, starts) in [(0.3, false), (1.3, true)] {
+        let mut t = Trial::new(&[SPEAKERS]);
+        let new = level("new", 5.0, 3000);
+        let wish = t.desk.wish(0, Some(&new.0)).unwrap();
+        t.press(0, "play", Value::Null);
+        t.run(pause);
+        t.press(0, "play", Value::Null);
+        t.run(0.2);
+        t.desk.load(0, wish, Ok(new)).unwrap();
+        let heard = loudest(&t.run(0.2)[0]);
+        assert_eq!(heard > 0.0, starts, "the second Play came {pause} s after the first one");
+    }
 }
 
 /// Somebody runs down the list with their headphones on, while deck A plays into the room. Only the last song may stay in
@@ -377,7 +443,6 @@ fn b3_a_song_that_is_deleted_or_replaced_while_it_loads_plays_to_its_end() {
 }
 
 #[test]
-#[ignore = "open: a file that another program writes into while it loads plays what was written, and nobody says so"]
 fn b4_a_song_that_is_overwritten_while_it_loads_is_not_played_as_if_it_were_fine() {
     let (heard, deck) = meddle(|path| {
         let mut file = fs::OpenOptions::new().write(true).open(path).unwrap();

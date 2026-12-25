@@ -186,7 +186,6 @@ fn a2_the_measurement_sees_a_leak() {
 /// Two equal sound cards, or two equal headphones. The question "do only your headphones play this output?" is about a
 /// name, and both have the same.
 #[test]
-#[ignore = "open: two outputs with one name look the same in the list, so a yes can be about the speakers"]
 fn a3_two_outputs_with_one_name_can_be_told_apart() {
     let twin = |id| Socket { name: "USB Audio", ..socket(id, 2, 48_000) };
     let rack = Rack::new(&[twin("twin 1"), twin("twin 2")], 0, Arc::new(|_, _| {}));

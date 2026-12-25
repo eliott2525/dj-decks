@@ -1,7 +1,7 @@
 """Attacks on the sound of the real program, over the pipes that the window uses, with pretend sound cards.
 
 Each song has a loudness of its own, so an output tells which one it plays. The hands come from a seed: SEED=7 does other
-things. Run `cargo build --locked` first. What is still wrong is in OPEN: it is measured and told, and doesn't fail the run.
+things. Run `cargo build --locked` first.
 """
 import array
 import json
@@ -21,7 +21,6 @@ APP = Path(__file__).resolve().parents[1]
 PROGRAM = os.getenv('DECKS_PROGRAM', APP / 'target/debug/decks-prep')
 RATE = 44100
 SEED = int(os.getenv('SEED', '1'))
-OPEN = []
 
 
 def song(path, seconds, loud, bpm=120):
@@ -110,33 +109,30 @@ def which(level, loud):
 
 
 def load_then_play(p, ids, loud):
-    """A song is chosen and Play is pressed right after it, as somebody does who is late."""
-    times, wrong = [], []
-    for turn, (old, new) in enumerate([('one', 'five'), ('five', 'long'), ('two', 'long'), ('one', 'three')] * 2):
+    """A song is chosen and Play is pressed right after it, as somebody does who is late. Only that song may start."""
+    times = []
+    for turn, (old, new) in enumerate([('one', 'five'), ('five', 'long'), ('two', 'long'), ('one', 'three')] * 3):
         p.ask('mixLoad', deck=0, id=ids[old])
         time.sleep(.1)
         p.ask('mixTest')
+        # The last ones choose a wrong row first.
+        wrong = p.send('mixLoad', deck=0, id=ids['two' if new == 'three' else 'three']) if turn > 7 else None
         sent = time.monotonic()
         load = p.send('mixLoad', deck=0, id=ids[new])
         # The first ones at once, the others after 30 ms: the fastest hand on two keys.
-        time.sleep(.03 * (turn > 3))
+        time.sleep(.03 * (3 < turn < 8))
         play = p.send('mixPress', deck=0, press='play')
-        times.append((p.reply(load)[0] - sent) * 1000)
+        there, answer = p.reply(load)
+        times.append((there - sent) * 1000)
+        assert answer.get('result') is True, f'turn {turn}: {answer}'
+        assert wrong is None or p.reply(wrong)[1].get('result') is False, f'turn {turn}: the wrong row came too'
         p.reply(play)
-        level = p.heard()[0]
-        on = p.deck(0)
-        name = which(level, loud)
-        if name == old or 'error' in p.reply(load)[1]:
-            wrong.append(f'{old} is heard and {new} was chosen' if name == old else p.reply(load)[1]['error'])
-        elif name:
-            assert name == new and on['id'] == ids[new], (name, new)
-        if on['state'] == 'playing':
-            p.ask('mixPress', deck=0, press='play')
+        name, on = which(p.heard()[0], loud), p.deck(0)
+        assert (name, on['id'], on['state']) == (new, ids[new], 'playing'), f'turn {turn}: {old}, {new}, {name}, {on}'
+        p.ask('mixPress', deck=0, press='play')
         time.sleep(.15)
-    print(f'load, then Play: the file is open after {statistics.median(times):.0f} ms, {max(times):.0f} at most.',
-          f'{len(wrong)} of 8 times the old song: {wrong[:2]}')
-    if wrong:
-        OPEN.append('Play right after a load starts the old song')
+    print(f'load, then Play: the file is open after {statistics.median(times):.0f} ms, {max(times):.0f} at most,',
+          f'and {len(times)} of {len(times)} times the new song starts, 4 of them after a wrong row')
 
 
 def files_that_change(p, source, ids, loud):
@@ -402,7 +398,7 @@ def main():
             p.close()
         finally:
             p.child.kill()
-    print(f'{time.monotonic() - start:.0f} s. Open: {OPEN or "nothing"}')
+    print(f'{time.monotonic() - start:.0f} s')
 
 
 if __name__ == '__main__':
