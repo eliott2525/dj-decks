@@ -88,9 +88,9 @@ def record(page, ms, act='() => {}'):
     }""" % act, ms)
 
 
-def goes_on(pictures, name, back=(), most=None):
-    """The picture never goes back, but for the lap of a loop or a jump of one of these lengths. Gives the most uneven step
-    in milliseconds, against the time that has passed."""
+def goes_on(pictures, name, back=()):
+    """The picture never goes back, but for the lap of a loop or a jump of one of these lengths. And each step
+    is as long as the time that has passed."""
     worst = 0
     for a, b in zip(pictures, pictures[1:]):
         step, time = b['shown'][0] - a['shown'][0], (b['at'] - a['at']) / 1000
@@ -100,7 +100,8 @@ def goes_on(pictures, name, back=(), most=None):
             worst = max(worst, abs(step - time) * 1000)
     assert len(pictures) > 10
     print(f'        {name}: {len(pictures)} pictures, the most uneven step is off by {worst:.1f} ms')
-    return worst
+    # Half a picture can be seen.
+    assert worst < 8, name
 
 
 def big(page, name='a'):
