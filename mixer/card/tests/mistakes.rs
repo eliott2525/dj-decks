@@ -131,3 +131,10 @@ fn after_the_first_no_nothing_is_played_any_more() {
     assert_eq!(it.report.results.len(), 6);
     assert!(matches!(it.asked.last(), Some(Does::TurnMix)), "it asked for more: {:?}", it.asked.last());
 }
+
+#[test]
+fn the_table_for_a_person_says_the_same() {
+    let page = include_str!("../README.md");
+    let lines: Vec<_> = ALL.iter().map(Mistake::line).collect();
+    assert!(page.contains(&lines.join("\n")), "README.md should have:\n{}", lines.join("\n"));
+}

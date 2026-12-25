@@ -68,7 +68,48 @@ Each mistake was made on the pretended card, with each check on its own and a pe
 
 | Mistake | Found by |
 |---|---|
-MISTAKES
+| The card is dead | 1, 2, 3, 4, 5, 6, mixer, 7, 8, 9, 10 |
+| The card was away for a moment | 1, 2, 3, 4, 5, 6, mixer, 7, 8, 9, 10 |
+| The driver reports a gap | 1, 2, 3, 4, 5, 6, mixer, 7, 8, 9, 10 |
+| The card stood still for 60 ms, and nobody said so | 1, 2, 3, 4, 5, 6, mixer, 7, 8, 9, 10 |
+| INPUT 1 hums | 2, 3, 4, 5, 6, mixer, 7, 8, 9, 10 |
+| INPUT 1 hisses | 2, 3, 4, 5, 6, mixer, 7, 8, 9, 10 |
+| MONITOR on A | 5, 6, mixer, and by eye in 1 |
+| MIX clearly away from its end | 4, and by eye in 1 |
+| MIX a little away from its end, 30 dB get through | 4, and by eye in 1 |
+| MIX almost at its end, 45 dB get through | **No program.** Only by eye in 1 |
+| MIX also reaches the sockets of the room | 6 |
+| MONO pressed | 4, and by eye in 1 |
+| Left and right changed over at player A | 7 |
+| Left and right changed over at player B | 8 |
+| Cable 1 isn't in, or is broken | 3, 4, 5, 6, mixer, 7, 9, 10 |
+| Cable 2 isn't in, or PHONES gives nothing | 4, 5, 6, mixer, 8, 9, 10 |
+| Cable 1 in PLAYBACK OUTPUTS B in place of A | 3, 6, mixer |
+| Cable 2 in PLAYBACK OUTPUTS B in place of PHONES | 4 |
+| INST on one input | 3, 7, and by eye in 1 |
+| INST on all four | 3, 7, 8, and by eye in 1 |
+| PAD pressed on one input | 3, and by eye in 1 |
+| One GAIN knob turned up | 3, and by eye in 1 |
+| Two GAIN knobs so high that both sides are cut | 3, 7, and by eye in 1 |
+| All sides cut before the numbers are full | 3, 7, 8, and by eye in 1 |
+| PAD pressed on all four | **No program.** Only by eye in 1 |
+| +48 V on | **No program.** Only by eye in 1 |
+| One charger for both players | **No program.** Only by eye in 1 |
+| A player whose own volume can still go up | **No program.** Only by eye in 7 |
+| The wire to INPUT 1 is broken | 3, 4, 5, 6, mixer, 7, 9, 10 |
+| The wire to INPUT 2 is broken | 3, 4, 5, 6, mixer, 7, 9, 10 |
+| The wire to INPUT 3 is broken | 3, 4, 5, 6, mixer, 8, 9, 10 |
+| The wire to INPUT 4 is broken | 3, 4, 5, 6, mixer, 8, 9, 10 |
+| The plugs of INPUT 1 and 2 changed over | 3, 4, 5, 6, 7 |
+| The plugs of INPUT 3 and 4 changed over | 3, 4, 5, 6, 8 |
+| The plugs of INPUT 1 and 3 changed over | 3, 4, 6, mixer, 7, 8, 9, 10 |
+| The plugs of INPUT 2 and 4 changed over | 3, 4, 6, mixer, 7, 8, 9, 10 |
+| The plugs of INPUT 1 and 4 changed over | 3, 4, 5, 6, mixer, 7, 8, 9, 10 |
+| The plugs of INPUT 2 and 3 changed over | 3, 4, 5, 6, mixer, 7, 8, 9, 10 |
+| The card gives its inputs shifted by one | 3, 4, 5, 6, mixer, 7, 8, 9, 10 |
+| The card has outputs 1, 2 and 3, 4 changed over | 3, 4, 5, 6, mixer |
+| The card comes back with two outputs | 10 |
+| The volume controls of Linux move while the card is away | 10 |
 
 **What no program can find:** the ones marked in the table, a cable to the speakers, and how loud anything is for an ear. Checks 1 and 7 ask a person to look, and write the answer into the log.
 

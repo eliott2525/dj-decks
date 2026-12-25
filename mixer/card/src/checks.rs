@@ -1469,7 +1469,8 @@ impl<'a> Bench<'a> {
                 "Another program of this computer sets them. Switch it off",
             );
         }
-        if back != &self.first {
+        // Linux may give it another short name. The USB number is what counts.
+        if (Facts { name: self.first.name.clone(), ..back.clone() }) != self.first {
             return no(format!("The card came back as something else: {back}"), "Pull it out and put it back");
         }
         Ok(())

@@ -119,6 +119,7 @@ name = "mixer-card"
 version = "0.0.0"
 dependencies = [
  "alsa",
+ "deck-bench",
  "libc",
  "mixer-core",
  "mixer-live",

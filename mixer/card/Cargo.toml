@@ -23,5 +23,9 @@ mixer-live = { path = "../live" }
 alsa = { version = "0.11", optional = true }
 libc = { version = "0.2", optional = true }
 
+[dev-dependencies]
+# The counter of reserved memory.
+deck-bench = { path = "../../engine/bench" }
+
 [lints]
 workspace = true

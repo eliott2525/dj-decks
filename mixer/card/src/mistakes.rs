@@ -137,3 +137,17 @@ pub const ALL: &[Mistake] = &[
         s.volumes_later = vec!["Master 40%".into()];
     }),
 ];
+
+impl Mistake {
+    /// Its line in the table of `README.md`.
+    pub fn line(&self) -> String {
+        let found = self.found.iter().map(|id| id.name()).collect::<Vec<_>>().join(", ");
+        let eyes = self.seen.map(|id| format!("by eye in {}", id.name()));
+        let by = match (self.found.is_empty(), eyes) {
+            (true, eyes) => format!("**No program.** Only {}", eyes.unwrap_or_default()),
+            (false, Some(eyes)) => format!("{found}, and {eyes}"),
+            (false, None) => found,
+        };
+        format!("| {} | {by} |", self.name)
+    }
+}
