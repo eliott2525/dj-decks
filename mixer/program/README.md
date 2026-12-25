@@ -59,7 +59,7 @@ The rules are [139 to 143](../SPEC.md#exact-rules-the-board-and-the-program). In
 | The cable comes out | The music goes on as it was |
 | It is in again, and a slider was closed meanwhile | After 0.1 to 0.4 s it closes at once. One that was opened gets louder over a second |
 | The program stood still for more than 0.1 s | Silence, until the board has said where the knobs stand now |
-| The same, and the board isn't there | Silence for 1 s, at most 3. Then the music goes on with the last places |
+| The same, and the board isn't there | Silence for 1 s, at most 3. Then the music goes on with the last places, also those of a script |
 | The board hangs, or its converter doesn't answer | The music goes on. No knob does anything until it answers again. The buttons go on when only the converter is gone |
 | The program ends while your hand is on a button | It ends at once. The lights of the buttons blink from half a second later on |
 | A script turns the same controls | The last word counts. The program says which knobs aren't where the mixer has them |

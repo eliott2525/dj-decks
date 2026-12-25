@@ -139,6 +139,7 @@ impl Link {
             Some(at) if at > asked => at,
             // An old message, from while the mixer stood still. The slider can be closed by now.
             Some(_) => return,
+            // Nobody sees a knob, so the last places are the ones that the mixer has, also those of a script. They stay.
             None => {
                 // The music went on when the cable came out. After a standstill it does so too, but not at once.
                 let since = self.opened.clamp(asked, asked + (AT_MOST - NO_BOARD));
@@ -150,10 +151,12 @@ impl Link {
                 asked + 1
             }
         };
-        // The card is closed until it has the answer. So every control goes to its knob at once, and all of them before the
-        // answer. A control that was still on its way would let a closed slider through.
-        self.panel.silent();
-        self.tick(now);
+        if sees.is_some() {
+            // The card is closed until it has the answer. So every control goes to its knob at once, and all of them before
+            // the answer. A control that was still on its way would let a closed slider through.
+            self.panel.silent();
+            self.tick(now);
+        }
         self.known.set_by_board(at);
     }
 }

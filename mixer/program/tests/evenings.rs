@@ -447,6 +447,35 @@ fn a_program_that_was_frozen_without_a_board_waits_a_second_for_it() {
     }
 }
 
+/// Nobody sees the knobs, so what a script did last still counts after a standstill.
+#[test]
+fn a_track_that_a_script_closed_without_a_board_stays_closed_after_a_freeze() {
+    for seed in SEEDS {
+        for blind in [false, true] {
+            let mut world = World::playing(seed);
+            let shared = world.desk.mixer.shared();
+            if blind {
+                world.board.converter(false);
+            } else {
+                world.pull();
+            }
+            world.run(500);
+            shared.turn(SLIDER, 0.0);
+            shared.turn(CUE, 1.0);
+            world.run(500);
+            for frozen in [150, 3000] {
+                world.freeze(frozen);
+                world.is_silent(3000, "a script closed the slider");
+                assert!(world.heard, "the mixer is open, and only the slider keeps it silent");
+                assert_eq!((world.opened_with, world.at(CUE)), (Some(0.0), 1.0));
+            }
+            // And the script can open it again.
+            shared.turn(SLIDER, 0.5);
+            world.until_heard(100);
+        }
+    }
+}
+
 /// It waits for a board, and is frozen again. The time in which it was frozen is no waiting.
 #[test]
 fn a_program_that_is_frozen_while_it_waits_begins_to_wait_again() {
