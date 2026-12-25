@@ -1,5 +1,6 @@
 """The strip of each deck, the effects, the volumes, the headphones and the outputs. What each output channel really gets
 is measured in tests/outputs.py, with the real program."""
+import math
 from hand import asked, drag, expect, load, opens, picture, run, until, work
 
 BOTH = """pretend => {
@@ -9,6 +10,9 @@ BOTH = """pretend => {
   desk.decks = [song(11), song(22)]
 }"""
 SHOWN = 'app.ready && app.state?.output'
+POP = '#sound .pop'
+BLEND = 'In the headphones: the next song, or the room'
+QUESTION = 'Do only your headphones play this output?'
 
 
 def named(page, label):
@@ -61,10 +65,10 @@ def test_each_knob_turns_its_own_deck(page):
 @opens(begins=SHOWN)
 def test_a_click_moves_no_volume(page):
     sent(page)
-    for label in ['Volume, deck A', 'Volume, deck B', 'Main volume', 'Headphones volume']:
+    for label in ['Volume, deck A', 'Volume, deck B', 'Main volume']:
         box = named(page, label).bounding_box()
         for part in [.1, .5, .95]:
-            page.mouse.click(box['x'] + box['width'] / 2, box['y'] + box['height'] * part)
+            page.mouse.click(box['x'] + box['width'] * (part if label == 'Main volume' else .5), box['y'] + box['height'] * part)
         named(page, label).dblclick()
     assert not sent(page)
 
@@ -126,7 +130,7 @@ def test_the_keys_and_small_steps(page):
     low = named(page, name)
     low.focus()
     for key, there in [('ArrowUp', .04), ('Shift+ArrowUp', .044), ('ArrowDown', .004), ('ArrowDown', 0), ('ArrowDown', -.04),
-                       ('End', 1), ('Home', -1), ('Enter', 0)]:
+                       ('End', 1), ('Alt+ArrowDown', .996), ('Home', -1), ('Enter', 0), ('Home', -1), ('Backspace', 0)]:
         page.keyboard.press(key)
         assert abs(value(page, name) - there) < 1e-9, (key, value(page, name))
         if key == 'Home':
@@ -164,10 +168,62 @@ def test_a_late_answer_moves_nothing(page):
 
 
 @opens(begins=SHOWN)
+def test_the_volumes_of_the_top_bar(page):
+    sent(page)
+    turn(page, 'Main volume', -30, 0)
+    turns = sent(page)
+    assert turns and {one['control'] for one in turns} == {'main'} and .2 < turns[-1]['value'] < .8, turns
+    # They have no middle, so a double-click can't make them loud.
+    named(page, 'Main volume').dblclick()
+    named(page, 'Main volume').press('Backspace')
+    # The headphones hear what the room hears, so theirs are switched off, for the mouse and for the keys.
+    for name in ['Headphones volume', BLEND]:
+        expect(named(page, name)).to_have_attribute('aria-disabled', 'true')
+        turn(page, name, 30, 0)
+        named(page, name).dblclick()
+        named(page, name).press('End')
+        page.mouse.wheel(0, 20)
+    assert not sent(page)
+    page.evaluate("() => { pretend.desk.output.alone = true; pretend.desk.listen = 'phones' }")
+    expect(named(page, BLEND)).to_have_attribute('aria-disabled', 'false')
+    turn(page, 'Headphones volume', 10, 0)
+    turn(page, BLEND, 20, 0)
+    assert {one['control'] for one in sent(page)} == {'phones', 'blend'}
+    named(page, BLEND).dblclick()
+    assert sent(page)[-1] == {'control': 'blend', 'value': .5}
+    # The output changes while a hand is on it. It lets go.
+    x, y = middle(named(page, 'Headphones volume'))
+    page.mouse.move(x, y)
+    page.mouse.down()
+    page.evaluate("() => { pretend.desk.listen = 'room' }")
+    expect(named(page, 'Headphones volume')).to_have_attribute('aria-disabled', 'true')
+    page.mouse.move(x - 40, y, steps=4)
+    page.mouse.up()
+    assert not sent(page)
+
+
+@opens(begins=SHOWN)
+def test_a_knob_says_what_it_does(page):
+    low, gain = page.locator('.chan.a .turns .turn').nth(2), page.locator('.chan.a .knob').first
+    expect(low).to_contain_text('Low')
+    expect(gain.locator('text')).to_have_text('A')
+    turn(page, 'Low, deck A', 0, -65)
+    turn(page, 'Gain, deck A', 0, 26)
+    expect(low.locator('small')).to_have_text('Off')
+    expect(gain.locator('text')).to_have_text('+40%')
+    # A band that is off is black. So is a filter that is on.
+    expect(named(page, 'Low, deck A')).to_have_class('knob on')
+    turn(page, 'Filter, deck A', 0, 40)
+    expect(named(page, 'Filter, deck A')).to_have_class('knob on')
+    expect(low.locator('small')).to_have_text('Low')
+    expect(gain.locator('text')).to_have_text('A')
+
+
+@opens(begins=SHOWN)
 def test_the_headphones_button(page):
     sent(page)
     page.evaluate('() => { app.active = 0 }')
-    hear, sheet = named(page, 'Headphones, deck B'), page.locator('.sheet.out')
+    hear, sheet = named(page, 'Headphones, deck B'), page.locator(POP)
     hear.click()
     expect(hear).to_have_attribute('aria-pressed', 'true')
     assert sent(page) == [{'control': 'cue', 'deck': 1, 'value': 1}]
@@ -201,6 +257,12 @@ def test_whom_space_belongs_to(page):
 @opens(begins=SHOWN)
 def test_effects(page):
     sent(page)
+    fx, line = page.get_by_role('button', name='Effects', exact=True), page.locator('#effects')
+    expect(line).to_be_hidden()
+    decks = page.locator('#decks').bounding_box()['y']
+    fx.click()
+    expect(line).to_be_visible()
+    assert page.locator('#decks').bounding_box()['y'] == decks + 44
     # The first press is heard. A hand that turned the amount down is left alone.
     named(page, 'Echo, deck A').click()
     assert sent(page) == [{'control': 'echo', 'deck': 0, 'value': 1}, {'control': 'echoAmount', 'value': .5}]
@@ -209,31 +271,72 @@ def test_effects(page):
     named(page, 'Echo, deck A').click()
     sent(page)
     assert desk(page, 'echoAmount') == 0
-    # At the upper edge of the screen there is no room to go up, so the way to the right counts too.
-    turn(page, 'Echo amount', 40, 25)
+    turn(page, 'Echo amount', 35, 0)
     assert .45 < value(page, 'Echo amount') < .55
-    opener = page.locator('.effects .time').first
-    opener.click()
-    named(page, 'An echo each 3/4 beat').click()
-    turn(page, 'Length of the reverb', 60, 0)
-    until(page, 'pretend.desk.controls.echoBeats === .75 && pretend.desk.controls.reverbLength > .6')
-    assert desk(page, 'reverb') == [0, 0]
+    turn(page, 'Length of the reverb', 30, 0)
+    assert desk(page, 'reverbLength') > .6 and desk(page, 'reverb') == [0, 0]
+    # The time of the echo goes from one step to the next, and stops at both ends.
+    time = line.locator('[role=status]')
+    expect(time).to_have_text('½ beat')
+    seen = []
+    for name, times in [('Longer', 6), ('Shorter', 9)]:
+        for _ in range(times):
+            named(page, name).click()
+            seen.append(time.text_content())
+    assert seen == ['¾ beat', '1 beat', '2 beats', '4 beats', '4 beats', '4 beats', '2 beats', '1 beat', '¾ beat', '½ beat',
+                    '¼ beat', '⅛ beat', '1/16 beat', '1/16 beat', '1/16 beat'], seen
+    until(page, 'pretend.desk.controls.echoBeats === 1 / 16')
     picture(page, 'effects')
-    opener.click()
-    expect(page.locator('.sheet.times')).to_be_hidden()
+
+
+@opens(before=BOTH, begins=SHOWN)
+def test_the_line_of_the_effects_stays_until_it_is_closed(page):
+    fx, line = page.locator('[aria-controls=effects]'), page.locator('#effects')
+    fx.click()
+    named(page, 'Echo, deck A').click()
+    named(page, 'Reverb, deck A').click()
+    named(page, 'Reverb, deck B').click()
+    page.keyboard.press('Escape')
+    turn(page, 'Volume, deck A', 0, -30)
+    for view in ['one', 'music', 'two']:
+        page.evaluate('view => app.show(view)', view)
+        expect(line).to_be_visible()
+    expect(fx).to_have_text('Effects')
+    named(page, 'Close effects').focus()
+    page.keyboard.press('Enter')
+    expect(line).to_be_hidden()
+    # What is on stays on, and the button says so. The keys are on it, and not nowhere.
+    expect(fx).to_have_text('Echo A, Reverb A+B')
+    expect(fx).to_have_attribute('aria-pressed', 'true')
+    expect(fx).to_be_focused()
+    assert desk(page, 'echo') == [1, 0] and desk(page, 'reverb') == [1, 1]
+    picture(page, 'effects-closed')
+    page.keyboard.press('Enter')
+    expect(line).to_be_visible()
+    expect(fx).to_have_attribute('aria-pressed', 'false')
+
+
+@opens(before='() => { window.decksEffects = true }', begins=SHOWN)
+def test_the_mac_keeps_the_line_for_the_next_start(page):
+    page.evaluate('() => { window.told = []; webkit.messageHandlers.window = { postMessage: words => { told.push(words) } } }')
+    expect(page.locator('#effects')).to_be_visible()
+    for _ in range(2):
+        page.locator('[aria-controls=effects]').click()
+    assert [one for one in page.evaluate('told') if 'effects' in one] == ['no effects', 'effects']
 
 
 @opens(begins=SHOWN)
 def test_the_question_before_the_headphones_mix(page):
     sent(page)
-    goes, sure = page.locator('.goes'), page.locator('.sure')
+    output, sure = page.locator('#output'), page.locator('.sure')
     phones = page.locator('.plays [data-to=phones]')
-    goes.click()
+    output.click()
     # A double-click asks the question and doesn't answer it. Neither does Enter, twice.
     phones.dblclick()
-    expect(sure).to_contain_text('Do only your headphones play')
+    expect(sure).to_contain_text(QUESTION)
+    expect(page.locator('.plays')).to_be_hidden()
     picture(page, 'question')
-    sure.get_by_text('No, keep the room').click()
+    sure.get_by_text('Cancel').click()
     expect(sure).to_be_hidden()
     phones.focus()
     page.keyboard.press('Enter')
@@ -243,42 +346,82 @@ def test_the_question_before_the_headphones_mix(page):
     assert not sent(page, 'mixListen') and page.evaluate('pretend.desk.listen') == 'room'
     phones.click()
     opened = page.evaluate('pretend.desk.output.opened')
-    sure.get_by_text('Yes, only my headphones').click()
-    expect(goes).to_contain_text('Phones, silent')
+    sure.get_by_text('Only my headphones').click()
+    expect(output).to_contain_text('Headphones mix')
+    expect(output).to_have_class('opens loud')
+    expect(page.locator('.rule')).to_contain_text('It is silent')
     assert sent(page, 'mixListen') == [{'to': 'phones', 'alone': opened}]
     picture(page, 'headphones')
     # It is asked once for each output.
     page.locator('.plays [data-to=split]').click()
     expect(sure).to_be_hidden()
-    expect(goes).to_contain_text('Split: cue, room')
+    expect(output).to_contain_text('Split')
+    # The room again: only the name of the output is there.
+    page.locator('.plays [data-to=room]').click()
+    expect(output).to_have_class('opens')
+    expect(output).to_have_text('Headphones')
+
+
+@opens(begins=SHOWN)
+def test_the_choices_with_the_keys(page):
+    """The arrows look at every choice. Only Space or Enter takes one, because another output is heard by everyone."""
+    sent(page)
+    named(page, 'Sound output: Headphones, Room only').focus()
+    page.keyboard.press('Enter')
+    places = page.locator('.places button')
+    expect(places).to_have_count(2)
+    places.first.focus()
+    page.keyboard.press('ArrowDown')
+    expect(places.nth(1)).to_be_focused()
+    page.wait_for_timeout(100)
+    assert not sent(page, 'mixOutput')
+    page.keyboard.press('Space')
+    expect(page.locator('#output')).to_have_text('Sound card')
+    assert sent(page, 'mixOutput') == [{'id': 'card'}] and not sent(page, 'mixPress')
+    # It has four channels, so the headphones have a way of their own, and the choices for one way are gone.
+    expect(places.nth(1)).to_be_focused()
+    expect(page.locator('.plays button:visible')).to_have_count(2)
+    page.locator('.plays [data-to=separate]').click()
+    expect(named(page, 'Sound output: Sound card, Room and headphones apart')).to_have_count(1)
+    expect(named(page, 'Headphones volume')).to_have_attribute('aria-disabled', 'false')
+    picture(page, 'apart')
+    page.keyboard.press('Escape')
+    expect(page.locator(POP)).to_be_hidden()
+
+
+@opens(begins=SHOWN)
+def test_a_loudspeaker_says_once_why(page):
+    page.evaluate("""() => { const why = 'Mac speakers is a loudspeaker. Connect headphones to hear Cue.'
+        Object.assign(pretend.desk.output, { name: 'Mac speakers', never: { room: null, phones: why, split: why, separate: why } }) }""")
+    page.locator('#output').click()
+    expect(page.locator('.never')).to_have_text('Mac speakers is a loudspeaker. Connect headphones to hear Cue.')
+    expect(page.locator('.plays button:visible')).to_have_count(1)
+    picture(page, 'speakers')
 
 
 @opens(begins=SHOWN)
 def test_a_question_about_an_output_from_before(page):
     sent(page)
-    page.locator('.goes').click()
+    page.locator('#output').click()
     page.locator('.plays [data-to=split]').click()
     expect(page.locator('.sure')).to_be_visible()
     page.evaluate('() => { pretend.desk.output.opened += 1 }')
     expect(page.locator('.sure')).to_be_hidden()
-    expect(page.locator('.news')).to_have_text('The output has changed. Choose again what it plays.')
+    expect(page.locator('.news b')).to_have_text('The output has changed. Choose again what your headphones hear.')
     assert not sent(page, 'mixListen')
 
 
 @opens(begins=SHOWN)
-def test_a_sheet_closes_and_the_press_still_counts(page):
-    goes, sheet = page.locator('.goes'), page.locator('.sheet.out')
-    goes.click()
-    expect(sheet).to_be_visible()
-    goes.click()
-    expect(sheet).to_be_hidden()
-    page.locator('.effects .time').first.click()
-    goes.click()
-    expect(page.locator('.sheet.times')).to_be_hidden()
-    expect(sheet).to_be_visible()
+def test_a_press_elsewhere_closes_it_and_still_counts(page):
+    output, pop = page.locator('#output'), page.locator(POP)
+    output.click()
+    expect(pop).to_be_visible()
+    output.click()
+    expect(pop).to_be_hidden()
+    output.click()
     before = value(page, 'Volume, deck A')
-    turn(page, 'Volume, deck A', 0, -60)
-    expect(sheet).to_be_hidden()
+    turn(page, 'Volume, deck A', 0, -30)
+    expect(pop).to_be_hidden()
     assert value(page, 'Volume, deck A') < before
 
 
@@ -293,11 +436,13 @@ def test_a_lost_output(page):
         for (const deck of desk.decks) Object.assign(deck, { state: 'paused', busy: false, speed: 0 })
     }""")
     sent(page)
-    sheet = page.locator('.sheet.out')
+    sheet = page.locator(POP)
     expect(sheet).to_be_visible()
-    expect(page.locator('.goes')).to_contain_text('No sound')
-    expect(page.locator('.news')).to_have_text(
-        'Headphones was disconnected or changed. Both decks are paused. Choose where the sound goes.')
+    expect(page.locator('#output')).to_have_text('Choose an output')
+    expect(page.locator('#output')).to_have_class('opens loud')
+    expect(page.locator('.news b')).to_have_text('Headphones was disconnected or changed.')
+    expect(page.locator('.news p')).to_have_text(
+        'Both decks are paused at their place. Choose where the sound goes. What you connect appears here.')
     expect(page.locator('.plays')).to_be_hidden()
     picture(page, 'lost')
     # One that is plugged in appears, and nothing chooses it.
@@ -309,29 +454,51 @@ def test_a_lost_output(page):
     expect(page.locator('.places')).to_have_text('No output is connected. Connect one, and it appears here.')
 
 
+FULL = """() => { const { desk } = pretend; desk.late = 1234; desk.output.name = 'Sound card with a long name'; desk.output.alone = true
+  desk.listen = 'phones'; desk.meters.roomHeld = desk.meters.phonesHeld = .5; Object.assign(desk.controls, { echo: [1, 1], reverb: [1, 1] }) }"""
+
+
 @opens(before=BOTH, begins=SHOWN)
 def test_the_top_bar_has_room_for_everything(page):
-    page.evaluate('() => { pretend.desk.late = 1234 }')
-    for view in ['one', 'music', 'two']:
-        page.evaluate('view => app.show(view)', view)
-        for width in range(960, 1800, 60):
-            page.set_viewport_size({'width': width, 'height': 560})
-            page.wait_for_timeout(40)
-            over = page.evaluate("""() => {
-                const box = element => element.getBoundingClientRect()
-                const parts = [...document.querySelector('.sound').children, document.getElementById('screens')].filter(one => box(one).width)
-                return Math.max(...parts.slice(1).map((one, n) => box(parts[n]).right - box(one).left))
-            }""")
-            assert over <= 0, (view, width, over)
-            if view != 'music':
-                assert named(page, 'Volume, deck A').bounding_box()['height'] >= 80, (view, width)
+    """Everything that can stand there at once, with the line of the effects closed and open."""
+    page.evaluate(FULL)
+    expect(page.locator('#late')).to_have_text('999+ late')
+    fx = page.locator('[aria-controls=effects]')
+    for effects in ['closed', 'open']:
+        if effects == 'open':
+            fx.click()
+        for view in ['one', 'music', 'two']:
+            page.evaluate('view => app.show(view)', view)
+            for width in range(960, 1800, 60):
+                page.set_viewport_size({'width': width, 'height': 680})
+                page.wait_for_timeout(40)
+                wrong = page.evaluate("""() => {
+                    const box = element => element.getBoundingClientRect(), wrong = []
+                    const bar = [...document.querySelectorAll('#sound > .way, #sound > button, #sound > .spot, #screens')].filter(one => box(one).width)
+                    for (const row of [bar, ...document.querySelectorAll('#effects, #effects .fx')]) {
+                        const all = Array.isArray(row) ? row : [...row.children].filter(one => box(one).width)
+                        all.sort((a, b) => box(a).left - box(b).left).slice(1).forEach((one, n) => {
+                            if (box(all[n]).right > box(one).left + .5) wrong.push(all[n].outerHTML.slice(0, 90) + ' lies on ' + one.outerHTML.slice(0, 90))
+                        })
+                    }
+                    if (box(document.getElementById('screens')).right > innerWidth) wrong.push('The screens leave the window')
+                    // What the output plays must be read in full.
+                    const how = document.querySelector('#output em'), output = box(document.getElementById('output'))
+                    if (how.scrollWidth > how.clientWidth || box(how).right > output.right || box(how).left < output.left) wrong.push('What the output plays is cut')
+                    return wrong
+                }""")
+                assert not wrong, (effects, view, width, wrong)
+            for width in [1180, 1440]:
+                page.set_viewport_size({'width': width, 'height': 760 if width == 1180 else 900})
+                page.wait_for_timeout(40)
+                picture(page, f'full-{effects}-{view}-{width}')
 
 
 @opens(before=BOTH, begins=SHOWN)
 def test_nothing_in_a_strip_lies_on_something_else(page):
     page.evaluate("""() => Object.assign(pretend.desk.controls, { echo: [1, 0], echoAmount: .5, low: [-1, 0], filter: [0, .4],
         fader: [.7, .6], gain: [.2, 0], blend: .4, cue: [0, 1] })""")
-    for width, height in [(960, 560), (1180, 760), (1440, 900), (1728, 1080)]:
+    for width, height in [(960, 560), (1180, 680), (1180, 760), (1440, 900), (1728, 1080)]:
         page.set_viewport_size({'width': width, 'height': height})
         for view in ['two', 'one', 'music']:
             page.evaluate('view => app.show(view)', view)
@@ -342,7 +509,7 @@ def test_nothing_in_a_strip_lies_on_something_else(page):
                 for (const strip of document.querySelectorAll('.chan')) {
                     const all = strip.getBoundingClientRect()
                     if (!all.width) continue
-                    const parts = [...strip.querySelectorAll('.gain svg, .turns svg, .turns small, .fader, .hear, .level')].map(one => [one, one.getBoundingClientRect()])
+                    const parts = [...strip.querySelectorAll('.knob, .turns small, .fader, .ear, .level')].map(one => [one, one.getBoundingClientRect()])
                     for (const [n, [one, a]] of parts.entries()) {
                         if (a.top < all.top - 1 || a.bottom > all.bottom + 1) wrong.push(one.outerHTML.slice(0, 60) + ' leaves the strip')
                         for (const [other, b] of parts.slice(n + 1))
@@ -353,35 +520,29 @@ def test_nothing_in_a_strip_lies_on_something_else(page):
                 return wrong
             }""")
             assert not over, (width, height, view, over)
+            if view != 'music':
+                way = named(page, 'Volume, deck A').bounding_box()['height']
+                assert way >= 75, f'At {width} by {height} the volume has only {way} pixels in the screen {view}'
 
 
 @opens(size=(960, 560), before=BOTH, begins=SHOWN)
-def test_what_the_output_plays_is_never_cut(page):
-    page.evaluate('() => { pretend.desk.late = 1234 }')
-    below = page.locator('.goes small')
-    for view in ['one', 'music', 'two']:
-        page.evaluate('view => app.show(view)', view)
-        for listen, words in [('room', 'Room'), ('separate', 'Room and phones'), ('split', 'Split: cue, room'), ('phones', 'Phones, silent')]:
-            page.evaluate('listen => { pretend.desk.listen = listen }', listen)
-            expect(below).to_have_text(words)
-            assert below.evaluate('one => one.scrollWidth <= one.clientWidth'), (view, words)
-    page.evaluate('() => { pretend.desk.controls.cue[0] = 1 }')
-    expect(below).to_have_text('Phones, no room')
-    assert below.evaluate('one => one.scrollWidth <= one.clientWidth')
-    page.evaluate('() => { pretend.desk.output = null; pretend.desk.trouble = "Headphones was disconnected or changed." }')
-    expect(below).to_have_text('Choose an output')
-    assert below.evaluate('one => one.scrollWidth <= one.clientWidth')
-    # Everything of the sheet can be reached in the lowest window.
-    expect(page.locator('.sheet.out')).to_be_visible()
-    picture(page, 'lost-small')
-    box = page.locator('.sheet.out').bounding_box()
-    assert box['x'] >= 0 and box['y'] + box['height'] <= 560
+def test_everything_can_be_reached_in_a_low_window(page):
+    page.locator('#output').click()
+    page.locator('.plays [data-to=phones]').click()
+    for state in ['question', 'lost']:
+        if state == 'lost':
+            page.evaluate('() => { pretend.desk.output = null; pretend.desk.trouble = "Headphones was disconnected or changed." }')
+            expect(page.locator('.news')).to_be_visible()
+        picture(page, 'low-' + state)
+        box = page.locator(POP).bounding_box()
+        assert box['x'] >= 0 and box['x'] + box['width'] <= 960 and box['y'] + box['height'] <= 560, box
 
 
 @opens(before=BOTH, begins=SHOWN)
 def test_another_screen_sends_nothing(page):
     named(page, 'Headphones, deck B').click()
-    turn(page, 'Main volume', 0, -30)
+    page.keyboard.press('Escape')
+    turn(page, 'Main volume', -30, 0)
     sent(page)
     out = 'JSON.stringify(pretend.desk.controls) + pretend.desk.listen'
     before = page.evaluate(out)
@@ -397,7 +558,8 @@ def test_another_screen_sends_nothing(page):
     page.wait_for_timeout(60)
     assert not [op for op, _ in asked(page) if op in ('mixTurn', 'mixListen', 'mixOutput', 'mixPress')], asked(page)
     assert before == page.evaluate(out)
-    # The headphones buttons are in the top bar now.
+    # The headphones buttons are at the output now.
+    page.locator('#output').click()
     expect(named(page, 'Headphones, deck B')).to_have_attribute('aria-pressed', 'true')
 
 
@@ -405,27 +567,53 @@ def test_another_screen_sends_nothing(page):
 def test_what_the_program_does_not_have_is_not_shown(page):
     expect(named(page, 'Low, deck A')).to_have_count(1)
     expect(named(page, 'Filter, deck A')).to_have_count(0)
-    expect(page.locator('.effects')).to_be_hidden()
-    # The rest stays beside the buttons of the screens.
-    goes, screens = page.locator('.goes').bounding_box(), page.locator('#screens').bounding_box()
-    assert 0 <= screens['x'] - goes['x'] - goes['width'] < 30, (goes, screens)
+    expect(page.locator('[aria-controls=effects]')).to_be_hidden()
+    expect(page.locator('#effects')).to_be_hidden()
 
 
 @opens(before=BOTH, begins=SHOWN)
 def test_late_blocks_the_limiter_and_silence(page):
-    expect(page.locator('#late')).to_be_hidden()
+    late, limits, output = page.locator('#late'), page.locator('.limits'), page.locator('#output')
+    expect(late).to_be_hidden()
+    expect(limits.first).to_be_hidden()
     page.evaluate('() => { pretend.desk.late = 3 }')
-    expect(page.locator('#late')).to_have_text('3 late')
-    page.locator('.goes').click()
-    expect(page.locator('.sheet.out')).to_contain_text('3 blocks of sound came too late')
+    expect(late).to_have_text('3 late')
+    late.click()
+    expect(page.locator(POP)).to_contain_text('Late blocks3')
+    page.keyboard.press('Escape')
+    before = named(page, 'Main volume').bounding_box()
     page.evaluate('() => { pretend.desk.meters.roomHeld = .6 }')
-    expect(page.locator('.room small')).to_have_text('Limiter')
-    page.evaluate('() => { pretend.desk.meters.roomHeld = 1 }')
-    expect(page.locator('.room small')).to_have_text('Main')
+    expect(limits.first).to_be_visible()
+    expect(limits.last).to_be_hidden()
+    # Nothing moves under the hand.
+    assert named(page, 'Main volume').bounding_box() == before
+    page.evaluate('() => { pretend.desk.meters.roomHeld = 1; pretend.desk.meters.phonesHeld = .6 }')
+    expect(limits.last).to_be_visible()
+    expect(limits.first).to_be_hidden()
     page.evaluate('() => { window.good = pretend.answers.mixState; pretend.answers.mixState = () => new Promise(done => { window.late = done }) }')
-    expect(page.locator('.goes')).to_contain_text('No answer')
+    expect(output).to_have_text('No answer')
     page.evaluate('() => { pretend.answers.mixState = good; late(good()) }')
-    expect(page.locator('.goes')).not_to_contain_text('No answer')
+    expect(output).to_have_text('Headphones')
+
+
+@opens(before=BOTH, begins=SHOWN)
+def test_the_levels(page):
+    """Half as loud is 6 dB less. What is over 0 dB is black, and stays so for a moment."""
+    page.evaluate("""() => { window.at = [.5, 1]; const state = pretend.answers.mixState
+        pretend.answers.mixState = () => { const is = state(); is.meters.channels = at; return is } }""")
+    level = 'n => +document.querySelectorAll(".chan .level")[n].style.getPropertyValue("--is")'
+    until(page, f'({level})(1) > .87')
+    assert abs(page.evaluate(level, 0) - (42 + 20 * math.log10(.5)) / 48) < .003 and abs(page.evaluate(level, 1) - 42 / 48) < .003
+    a = page.locator('.chan.a .level')
+    expect(a).to_have_class('level')
+    page.evaluate('() => { at = [1.4, 1] }')
+    expect(a).to_have_class('level hot')
+    page.evaluate('() => { at = [.1, 1] }')
+    page.wait_for_timeout(300)
+    expect(a).to_have_class('level hot')
+    expect(a).to_have_class('level')
+    page.evaluate('() => { pretend.desk.output = null }')
+    until(page, f'({level})(0) === 0 && ({level})(1) === 0')
 
 
 @opens(before=BOTH, begins=SHOWN)
