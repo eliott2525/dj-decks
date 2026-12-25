@@ -63,7 +63,8 @@ pub enum Fault {
     TooLate {
         key: Key,
     },
-    /// The converter doesn't answer any more, so all knobs and sliders stay where they were.
+    /// The converter doesn't answer any more, so all knobs and sliders stay where they were. When it does again, every one of
+    /// them is told by [`News::Moved`].
     NoKnobs,
     /// The board hears nothing from the mixer any more, so its lights don't show what the mixer does.
     NoLights,

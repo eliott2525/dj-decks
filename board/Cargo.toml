@@ -1,8 +1,8 @@
 [workspace]
 resolver = "3"
-members = ["message", "watch", "tapes", "cable"]
-# The program for the board itself is built for another processor, with its own versions.
-exclude = ["firmware"]
+members = ["message", "watch", "mixer-watch", "tapes", "cable"]
+# The programs for the boards themselves are built for another processor, with their own versions.
+exclude = ["firmware", "mixer-firmware"]
 
 [workspace.package]
 version = "0.1.0"

@@ -37,6 +37,17 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3ded4057c258ba199e2d26386d3af3780957ecaee6c4ef4041c6b4b8b97c0b06"
 
 [[package]]
+name = "board-cable"
+version = "0.1.0"
+dependencies = [
+ "libc",
+]
+
+[[package]]
+name = "board-message"
+version = "0.1.0"
+
+[[package]]
 name = "bytemuck"
 version = "1.25.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -139,11 +150,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "mixer-panel"
+version = "0.0.0"
+dependencies = [
+ "board-message",
+ "deck-bench",
+ "mixer-bench",
+ "mixer-core",
+ "mixer-live",
+]
+
+[[package]]
 name = "mixer-program"
 version = "0.0.0"
 dependencies = [
+ "board-cable",
+ "board-message",
+ "libc",
  "mixer-core",
  "mixer-live",
+ "mixer-panel",
 ]
 
 [[package]]
