@@ -69,6 +69,27 @@ def words(kind, who):
     return text[0].upper() + text[1:]
 
 
+# What the mixer may say about a player, and the state in which that is true.
+ABOUT = {"sends nothing any more": "stopped", "is coming": "coming", "has a gap": "a gap", "hasn't come yet": "not yet"}
+
+
+def _untrue(look):
+    """The sentences of the mixer that don't fit what it counts in the same answer."""
+    states, found = dict(zip("AB", (player["state"] for player in look["players"]))), []
+    for line in look["says"]:
+        about = re.match(r"Player ([AB]) (.*?)\.", line)
+        if about and about[2] in ABOUT:
+            true = states[about[1]] == ABOUT[about[2]]
+        elif line.startswith("Neither player sends"):
+            true = set(states.values()) == {"stopped"}
+        elif line.startswith("The sound card of the mixer is gone"):
+            true = look["card"] != "running"
+        else:
+            true = not (line.startswith("The outputs are closed") and look["open"])
+        found += [] if true else [line]
+    return found
+
+
 class Failure:
     """One failure of the plan, as it really was. It happened between `begins` and `sure`. It was `over` when it was repaired,
     or when the program was started again. Each of them is None when that never came."""
@@ -492,6 +513,9 @@ def judge(plan, events, samples=None, reports=None):
     # Yes only when it was asked, or when there was nothing to say.
     check("The mixer says what is missing", _worst(mute) if mute or heard or not could else None,
           _some(mute) if mute else f"after {slowest:.2f} s at most, {heard} of {could} failures. The others were too short, or not alone" if could else "nothing failed that it has to say")
+
+    untrue = [(at["at"], line, None) for at in evening.seen for line in _untrue(at["look"])]
+    check("What the mixer says is true", not untrue, _some(untrue) if untrue else f"looked at {len(evening.seen):,} answers")
 
     slow = []
     for one in evening.failures:

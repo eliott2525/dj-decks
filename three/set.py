@@ -602,6 +602,12 @@ def main():
         os.makedirs(options.keep, 0o700)
     for one in (signal.SIGTERM, signal.SIGHUP):
         signal.signal(one, lambda number, _: sys.exit(128 + number))
+    if options.events:
+        # Now, and not after two hours, it says when this folder is there already.
+        os.makedirs(options.events)
+    if options.json:
+        with open(options.json, "w"):
+            pass
     guard = Guard(options.keep)
     try:
         folder, sticks = guard.folder, options.sticks or guard.folder
@@ -640,7 +646,6 @@ def main():
                 json.dump({"checks": [check._asdict() for check in checks], "table": verdict.table(failures).splitlines()}, file, indent=1)
     finally:
         if options.events:
-            os.makedirs(options.events)
             for name in ("plan.json", "events.jsonl", "samples.jsonl", "reports.json"):
                 if os.path.exists(path := os.path.join(guard.folder, name)):
                     shutil.copy(path, options.events)

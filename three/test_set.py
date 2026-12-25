@@ -125,6 +125,15 @@ class Verdicts(unittest.TestCase):
             found = wrong(plan, events)
             self.assertEqual(found["After each repair, everything is there again"].right, right, found)
 
+    def test_the_mixer_says_something_untrue(self):
+        plan = small.plan(SONGS, 60)
+        for line in ("Player A sends nothing any more. Player B isn't touched by it.", "Player B is coming.", "The outputs are closed until the controls",
+                     "Neither player sends anything any more.", "The sound card of the mixer is gone. Neither player can be heard until it is back."):
+            events = evening(plan)
+            for event in self.seen(events, 20, 20.1):
+                event["look"]["says"] = [line]
+            self.assertIn(line, self.assertWrong("What the mixer says is true", events, plan=plan))
+
     def test_a_player_that_needs_too_long_to_begin(self):
         plan = small.plan(SONGS, 60)
         events = evening(plan)
@@ -475,6 +484,14 @@ class Looks(unittest.TestCase):
 @unittest.skipUnless(os.path.exists(SETS), "needs `set.py --build`")
 class Sets(unittest.TestCase):
     """The real programs."""
+
+    def test_a_folder_for_the_events_that_is_there_already(self):
+        begun = time.monotonic()
+        command = [sys.executable, os.path.join(HERE, "set.py"), "--no-build", "--events", self.guard.folder, "seed=3", "minutes=120"]
+        run = subprocess.run(command, capture_output=True, text=True, timeout=20)
+        self.assertIn("FileExistsError", run.stderr)
+        self.assertNotEqual(run.returncode, 0)
+        self.assertLess(time.monotonic() - begun, 5)
 
     @classmethod
     def setUpClass(cls):
