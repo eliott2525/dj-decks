@@ -115,6 +115,17 @@ def listen(page):
     return errors
 
 
+def settle(page):
+    """After a new size WebKit gives the new height at once, and the widths of the rules for narrow windows only with the
+    next picture. Nobody sees the time between them, but a test could measure in it. So a new size waits for the picture."""
+    size = page.set_viewport_size
+
+    def resize(viewport):
+        size(viewport)
+        page.evaluate('new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)))')
+    page.set_viewport_size = resize
+
+
 def begin(kind):
     if Path(kind.executable_path).exists() or os.getenv('CI'):
         return kind.launch()
@@ -145,6 +156,7 @@ def run(tests, names=sys.argv[1:]):
                 songs, (width, height), before, begins = getattr(test, 'opens', STANDARD)
                 page = browser.new_page(viewport={'width': width, 'height': height})
                 page.set_default_timeout(5000)
+                settle(page)
                 errors, start = listen(page), time.monotonic()
                 watch = threading.Timer(30, hangs, (kind, test))
                 watch.start()
