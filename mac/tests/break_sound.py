@@ -181,6 +181,8 @@ def load_then_play(p, ids, loud):
 
 def a_disk_that_sleeps(p, ids, loud):
     """One song is on a disk that has to wake up. Deck B plays all the time and must not notice it."""
+    # The songs are some seconds old by now. The library trusts them after another look, and only the deck opens the file.
+    p.ask('resume')
     before = p.ask('mixState')
     p.ask('mixListen', to='separate')
     for control, value in [('cue', 1), ('phones', 1), ('fader', 0)]:
