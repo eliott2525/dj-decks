@@ -401,8 +401,6 @@ const app = (() => {
       progress: news => app.tell('progress', news),
       song: takeSong,
       listening: news => app.tell('listening', news),
-      sticks: list => app.tell('sticks', list),
-      copying: news => app.tell('copying', news),
     })
     decks.player.onTime(({ id, time, playing }) => {
       app.hearing = playing ? { id, time } : null

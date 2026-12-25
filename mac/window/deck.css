@@ -49,10 +49,10 @@
 .pace p { display: flex; align-items: center; gap: 8px } .pace p + p { margin-top: 10px }
 .pace b { font-size: 18px; font-weight: 600; letter-spacing: -.02em; min-width: 68px } .pace span { color: var(--soft) } .pace [data-do=zero] { margin-left: auto }
 .pace [data-do=less], .pace [data-do=more] { width: 32px; padding: 0 } .pace p:last-child button { flex: 1 }
-.slide { position: relative; flex: 1; height: 32px; cursor: ew-resize; touch-action: none; border-radius: 9px }
-.slide::before { content: ""; position: absolute; left: 4px; right: 4px; top: 14px; height: 4px; background: var(--up); border-radius: 2px }
-.slide u { position: absolute; left: calc(50% - 1px); top: 9px; width: 2px; height: 14px; border-radius: 1px; background: #d0d0d5 }
-.slide i { position: absolute; top: 2px; width: 16px; height: 28px; border-radius: 6px; background: #29292c } .slide i::after { content: ""; position: absolute; top: 6px; bottom: 6px; left: 7px; width: 2px; background: #fff; border-radius: 1px }
+.pace .slide { position: relative; flex: 1; height: 32px; cursor: ew-resize; touch-action: none; border-radius: 9px }
+.pace .slide::before { content: ""; position: absolute; left: 4px; right: 4px; top: 14px; height: 4px; background: var(--up); border-radius: 2px }
+.pace .slide u { position: absolute; left: calc(50% - 1px); top: 9px; width: 2px; height: 14px; border-radius: 1px; background: #d0d0d5 }
+.pace .slide i { position: absolute; top: 2px; width: 16px; height: 28px; border-radius: 6px; background: #29292c } .pace .slide i::after { content: ""; position: absolute; top: 6px; bottom: 6px; left: 7px; width: 2px; background: #fff; border-radius: 1px }
 
 /* A narrow window: the tools stand on two lines, and the repair of the beat lines takes the place of the facts. In a very
    narrow one the title is worth more than the key and the cover. */

@@ -51,8 +51,8 @@
 .sound .way { position: relative; flex: 0 1 158px; min-width: 104px }
 .sound .goes { position: relative; width: 100%; height: 36px; border-radius: 10px; padding: 0 12px; display: grid; grid-template-columns: minmax(0, 1fr); align-content: center; gap: 2px; text-align: left }
 /* Where both don't fit, the count of late blocks wraps out of sight. What the output plays is never cut for it. */
-.goes .line { background: none; display: flex; flex-wrap: wrap; justify-content: space-between; column-gap: 6px; height: 14px; overflow: hidden }
-.sound .goes b { font-weight: 600; line-height: 1.2 } .sound .goes.unread b { padding-right: 6px } .goes .line > * { font-size: 11px; line-height: 14px; max-width: 100% } #late { color: var(--soft) } #late.fresh { color: inherit; font-weight: 600 } .goes.loud #late { color: inherit } .sound .goes.loud { background: var(--on); color: #fff } .sound .goes.loud small { color: #fffc }
+.sound .goes .line { background: none; display: flex; flex-wrap: wrap; justify-content: space-between; column-gap: 6px; height: 14px; overflow: hidden }
+.sound .goes b { font-weight: 600; line-height: 1.2 } .sound .goes.unread b { padding-right: 6px } .sound .goes .line > * { font-size: 11px; line-height: 14px; max-width: 100% } #late { color: var(--soft) } #late.fresh { color: inherit; font-weight: 600 } .sound .goes.loud #late { color: inherit } .sound .goes.loud { background: var(--on); color: #fff } .sound .goes.loud small { color: #fffc }
 .sound .goes.unread::after { content: ""; position: absolute; right: 7px; top: 7px; width: 6px; height: 6px; border-radius: 50%; background: currentColor }
 
 .sound .sheet { position: absolute; top: 44px; right: 0; width: 344px; max-height: calc(100vh - 60px); overflow: auto; padding: 14px; background: var(--float); border: 1px solid var(--line); border-radius: 14px; box-shadow: 0 16px 40px #0003; color: var(--ink) }

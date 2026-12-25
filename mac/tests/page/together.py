@@ -19,8 +19,9 @@ def test_no_part_dresses_the_pieces_of_another(page):
     rules = {file.name: selectors(file) for file in WINDOW.glob('*.css') if file.name != 'window.css'}
     begins = {name: {found[1] for one in all if (found := re.match(r'\.([\w-]+)', one))} for name, all in rules.items()}
     named = {name: set(re.findall(r'\.([a-zA-Z][\w-]*)', ' '.join(all))) for name, all in rules.items()}
+    screens = {'one', 'two', 'music'}  # On the body, for everybody
     clashes = [f'.{one} of {name} also means something in {other}' for name in rules for other in rules
-               if name not in (other, 'base.css') for one in begins[name] & (begins if other == 'base.css' else named)[other]]
+               if name not in (other, 'base.css') for one in begins[name] - screens & (begins if other == 'base.css' else named)[other]]
     assert not clashes, clashes
 
 
