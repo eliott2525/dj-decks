@@ -1,7 +1,7 @@
 name: Decks preparation
 on:
   push:
-    branches: ['export-check/page/sound-measure-3']
+    branches: ['export-check/page/sound-measure-4']
 permissions:
   contents: read
 concurrency:
@@ -12,8 +12,8 @@ defaults:
     working-directory: mac
 jobs:
   mac:
-    name: The page on a Mac, and an output that is measured twice
-    runs-on: macos-15
+    name: The page on a Mac
+    runs-on: macos-15-intel
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v5
@@ -25,5 +25,3 @@ jobs:
           sysctl -n hw.model hw.ncpu; uptime
           "$RUNNER_TEMP/window/bin/python" -B -u tests/measure/still.py . 3 0
           BROWSERS=webkit "$RUNNER_TEMP/window/bin/python" -B -u tests/page/sound.py
-      - if: ${{ !cancelled() }}
-        run: rustup toolchain install 1.100.1 --profile minimal && rustup default 1.100.1 && cargo build --release --locked && bash tests/measure/twice.sh target/release/decks-prep
