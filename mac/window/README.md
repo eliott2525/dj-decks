@@ -14,6 +14,8 @@ bash tests/try.sh /tmp/decks-window
 
 Then open `/tmp/decks-window/index.html`. [A pretend program](../tests/pretend.js) answers, with 5,000 invented songs and no sound. Songs 4 to 9 are the awkward ones: no beats, no key, a very long title, a missing file, and two that aren't prepared yet. `?songs=0` starts empty. In a test, `pretend.asks` has every message that the window sent, `pretend.slow` makes the answers late, and `pretend.desk` is the state of the decks.
 
+The tests of each part are one file in [tests/page](../tests/page/hand.py), which belongs to the same owner as the part: `songs.py`, `decks.py` and so on. Push a commit to `export-check/page/<part>`, and GitHub runs all of them in Chromium and WebKit, without Rust.
+
 ## Parts
 
 | Part | Files |
