@@ -77,7 +77,7 @@ mod program {
     use std::os::unix::net::UnixListener;
     use std::path::{Path, PathBuf};
     use std::sync::Arc;
-    use std::sync::atomic::AtomicU64;
+    use std::sync::atomic::{AtomicU64, Ordering};
     use std::time::Duration;
 
     #[derive(Debug, PartialEq)]
@@ -227,7 +227,8 @@ mod program {
         std::thread::spawn(move || {
             let (mut watch, mut said) = (Watch::default(), Vec::new());
             loop {
-                let says = says(&shared.look(&mut watch, clock.now()), &told);
+                let open = told.open.load(Ordering::Relaxed);
+                let says = says(&shared.look(&mut watch, clock.now()), open);
                 for line in says.iter().filter(|line| !said.contains(*line)) {
                     say(line);
                 }
