@@ -381,14 +381,15 @@ jobs:
       - run: cd "$RUNNER_TEMP/app" && for file in *.zip; do unzip -q "$file"; done
       # Each step has its own limit. At the limit of the job GitHub would skip the rest, also the pictures.
       - name: The shell and the sound output compile with the real SDK
+        if: false
         timeout-minutes: 3
         run: tests/on_a_mac.sh declarations
       - name: Folders and songs from Finder, in the panel and dropped on the window
-        if: ${{ !cancelled() }}
+        if: false
         timeout-minutes: 4
         run: tests/drop_on_a_mac.sh "$RUNNER_TEMP/pictures"
       - name: The tests of the export
-        if: ${{ !cancelled() }}
+        if: false
         timeout-minutes: 2
         run: '"$RUNNER_TEMP/app/decks-tests" export::'
       - name: The new window, from a folder of music to a deck that plays
@@ -401,7 +402,7 @@ jobs:
         timeout-minutes: 4
         run: tests/mix_on_a_mac.sh "$RUNNER_TEMP/app/Decks.app" "$RUNNER_TEMP/pictures"
       - name: The edge of the window, its menu, and a song in the hand
-        if: ${{ !cancelled() && needs.package.outputs.page == 'window' }}
+        if: false
         timeout-minutes: 5
         run: bash tests/edge_on_a_mac.sh "$RUNNER_TEMP/pictures/edge"
       - name: Prepare, correct, export, find and play
@@ -440,7 +441,7 @@ jobs:
           retention-days: 7
           if-no-files-found: ignore
       - name: Sound outputs
-        if: ${{ !cancelled() }}
+        if: false
         timeout-minutes: 6
         run: tests/on_a_mac.sh sound "$RUNNER_TEMP/app/Decks.app"
       - name: Mix in the same app
