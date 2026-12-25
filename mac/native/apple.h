@@ -16,7 +16,7 @@ enum {
     NSWindowStyleMaskMiniaturizable = 4, NSWindowStyleMaskResizable = 8,
     NSBackingStoreBuffered = 2, NSApplicationActivationPolicyRegular = 0, NSModalResponseOK = 1,
     WKNavigationActionPolicyAllow = 1, WKNavigationActionPolicyCancel = 0,
-    NSWindowStyleMaskFullSizeContentView = 1 << 15, NSWindowTitleHidden = 1, NSWindowToolbarStyleUnifiedCompact = 4,
+    NSWindowStyleMaskFullSizeContentView = 1 << 15, NSWindowTitleHidden = 1, NSWindowToolbarStyleUnified = 3,
     NSEventMaskLeftMouseDown = 1 << 1,
     NSEventModifierFlagControl = 1 << 18, NSEventModifierFlagOption = 1 << 19, NSEventModifierFlagCommand = 1 << 20,
     WKUserScriptInjectionTimeAtDocumentStart = 0
