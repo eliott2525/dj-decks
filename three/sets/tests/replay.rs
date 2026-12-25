@@ -333,6 +333,22 @@ fn one_bit_in_what_the_card_got_is_found() {
     assert_eq!((first.block, first.frame, first.output, report.different, report.odd), (block, 17, 3, 1, 0));
 }
 
+/// What `three/set.py --tapes` keeps has no file `out`. It is played again, but nobody may think that it was compared.
+#[test]
+fn without_what_the_card_got_it_is_played_again_and_not_compared() {
+    let tapes = calm();
+    let folder = Folder::new();
+    tapes.write(&folder.0);
+    std::fs::remove_file(folder.0.join("out")).unwrap();
+    let report = alone(&folder.0, Setup::default(), Follow::No).unwrap();
+    let whole = tapes.replay();
+    assert!(report.without_out && !whole.without_out);
+    assert_eq!(Report { without_out: false, ..report }, whole);
+    // The words and the end of the program say it too.
+    let folder = folder.0.to_str().unwrap();
+    assert_eq!(deck_sets::replay::word(&[folder.into()]), Ok(None));
+}
+
 #[test]
 fn a_piece_that_is_there_twice_or_not_at_all_is_found() {
     let calm = calm();
@@ -440,7 +456,7 @@ fn files_that_grow_are_followed_and_given_back() {
             }
         }
     });
-    let found = deck_sets::replay::life::Life::open(&folder.0, Setup::default(), true).unwrap();
+    let found = deck_sets::replay::life::Life::open(&folder.0, Setup::default(), Follow::AndGive).unwrap();
     let mut life = found.expect("the files are there");
     let mut over = false;
     loop {
