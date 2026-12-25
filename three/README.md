@@ -24,6 +24,29 @@ Type `a play` and `b play`, then `crash a`, `look`, `start a` and `quit`. `freez
 
 However you leave it, nothing stays behind. [`guard.py`](guard.py) is a small process that notices when the trial has ended, also when its terminal is closed or somebody kills it. It ends the three programs, also a frozen one, and removes the folder. [`test_end.py`](test_end.py) closes and kills it at different moments.
 
+## A whole set
+
+```sh
+python3 three/set.py seed=7 minutes=120 trouble=random:6
+```
+
+This plays a set of two hours in real time, while something fails about every ten minutes. The same words always give the same set. The songs are calculated. `sets plan` in [`sets/`](sets) makes up what the hands do and what fails, and `sets plan seed=7 minutes=120 trouble=random:6` shows it to you before.
+
+- **What fails:** a player or the mixer crashes or freezes, a cable comes out, the sound card is gone or only stops asking, nobody hears the hands, a stick is gone, the disk with the logs is full, or other programs take all processors.
+- **What it looks at:** whether each failure really happened, what the mixer said about it and how soon, how soon everything was there again, and whether anything was missing that nobody had planned. Once a second it writes down the memory, threads, files and time of each program.
+- **`sets replay` plays everything again** that the mixer got, while the set still runs, and compares every number of the card. It gives the room on the disk back at once. The four outputs and both cables need 1.5 MB for each second.
+- **When a program ends or stands still by itself,** the set stops at once, and shows what each program wrote at last.
+- **`?` means that the computer had no time.** One small process on each processor asks to be woken up every millisecond, and says when that came late. A gap at such a moment isn't held against anybody. The program ends with 3 then.
+
+| Option | What it does |
+|---|---|
+| `--mount` | Puts the logs on a small disk of their own, which is really filled. It needs root, or `sudo` without a password. Without it, a program that lives while the disk should be full writes to `/dev/full` |
+| `--keep FOLDER` | Keeps everything: 5.5 GB for each hour. `sets replay` begins when the set is over then |
+| `--json FILE` | Writes the results into a file |
+| `--build`, `--no-build` | Only builds the programs, or takes the ones that are there |
+
+Everything that happens is written into `events.jsonl`. The beginning of [`set.py`](set.py) says what each line means. [`test_set.py`](test_set.py) gives it sets in which a failure never happens, a program ends without a plan, or one is stuck.
+
 ## What it breaks
 
 | What happens | What must be true |
