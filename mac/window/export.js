@@ -251,6 +251,8 @@ app.part('export', () => {
       root.querySelector('.body').scrollTop = 0
       ;(root.querySelector('.where :checked') ?? root).focus()
       look(true)
+      // Finder can have filled one since it came.
+      app.call('sticks').then(takeSticks, () => {})
     }
 
     function shut() {
