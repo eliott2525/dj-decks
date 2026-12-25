@@ -168,7 +168,12 @@ impl Judge {
         found.first.extend(self.old_hands.first.iter().take(3).cloned());
         checks.push(found.check(check::HANDS, format!("within 0.25 s, and {reason} times later with a reason")));
 
-        let failures: Vec<Recovery> = self.failures.iter().map(|failure| self.recovery(failure)).collect();
+        let mut failures: Vec<Recovery> = self.failures.iter().map(|failure| self.recovery(failure)).collect();
+        for gap in self.gaps.iter().filter(|gap| gap.channel.is_none()) {
+            if let Some(place) = self.whose(gap) {
+                failures[place].lost += self.long(gap);
+            }
+        }
         let slow: Vec<&Recovery> = failures.iter().filter(|one| one.back.is_some_and(|back| back > BACK)).collect();
         let slowest = failures.iter().filter_map(|one| one.back).fold(0.0, f64::max);
         checks.push(Check {
@@ -184,6 +189,25 @@ impl Judge {
         });
         checks.extend(self.look_at_memory());
         Verdict { checks, failures }
+    }
+
+    /// The failure to which a silence belongs: of all that explain it, the last one that had begun by then.
+    fn whose(&self, gap: &Gap) -> Option<usize> {
+        let explains = |failure: &Failure| {
+            explains(failure.what, Of::Silence(gap.channel))
+                && seconds(gap.to) >= failure.at - BEFORE
+                && seconds(gap.from) <= failure.at + failure.lasts + AFTER
+        };
+        let begun = |failure: &Failure| failure.at <= seconds(gap.from) + BEFORE;
+        let these = self.failures.iter().enumerate().filter(|(_, failure)| explains(failure));
+        let later = |(_, one): &(usize, &Failure), (_, two): &(usize, &Failure)| {
+            begun(one).cmp(&begun(two)).then(if begun(one) {
+                one.at.total_cmp(&two.at)
+            } else {
+                two.at.total_cmp(&one.at)
+            })
+        };
+        these.max_by(later).map(|(place, _)| place)
     }
 
     fn long(&self, gap: &Gap) -> f64 {
@@ -327,6 +351,7 @@ impl Judge {
             said,
             back: back.filter(|_| alone),
             gap,
+            lost: 0.0,
             delay: self.delay_moved(failure, player),
         }
     }

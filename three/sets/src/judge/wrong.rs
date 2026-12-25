@@ -43,7 +43,7 @@ impl Wrong {
     /// Changes what a mixer has made of `sound`.
     pub fn spoil(&mut self, sound: [&[Frame]; 2], out: &mut [f32]) {
         let [a, b] = sound;
-        for ((out, a), b) in out.chunks_exact_mut(OUTS).zip(a).zip(b) {
+        for ((out, a), b) in out.as_chunks_mut::<OUTS>().0.iter_mut().zip(a).zip(b) {
             // The twins get numbers that aren't numbers too, and a mixer makes silence out of them.
             let clean = |x: f32| if x.is_finite() { x } else { 0.0 };
             let both = [clean(a[0]) + clean(b[0]), clean(a[1]) + clean(b[1])];

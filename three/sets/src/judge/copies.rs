@@ -576,7 +576,7 @@ impl Desk {
         for (i, silent) in [room, phones].into_iter().enumerate() {
             if silent {
                 found.zeros[i] += n;
-                let loud = out.chunks_exact(OUTS).position(|x| x[2 * i] != 0.0 || x[2 * i + 1] != 0.0);
+                let loud = out.as_chunks::<OUTS>().0.iter().position(|x| x[2 * i] != 0.0 || x[2 * i + 1] != 0.0);
                 if let Some(at) = loud {
                     let name = ["the room", "the headphones"][i];
                     found.not_zero.add(head.now, || format!("{name}, frame {at}"));

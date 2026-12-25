@@ -13,6 +13,7 @@ mod cable;
 pub mod chaos;
 mod deck;
 mod hands;
+pub mod table;
 mod time;
 pub mod word;
 
