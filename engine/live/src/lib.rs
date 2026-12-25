@@ -249,7 +249,7 @@ pub fn connect<D: Deck>(deck: D, rate: u32) -> (Remote, Player<D>) {
         min_frame: initial_status.frame,
         last_stamped_at: None,
         last_hand_at: None,
-        last_release: None,
+        last_change: None,
         waiting_until_frame: None,
         waiting_until_time: None,
         hand_waiting_until_frame: None,
@@ -305,8 +305,8 @@ pub struct Player<D> {
     min_frame: u64,
     last_stamped_at: Option<u64>,
     last_hand_at: Option<u64>,
-    /// When the last hand let go, and the frame at which that counts.
-    last_release: Option<(Nanos, u64)>,
+    /// When a hand came down or let go the last time, and the frame at which that counts.
+    last_change: Option<(Nanos, u64)>,
     waiting_until_frame: Option<u64>,
     waiting_until_time: Option<Nanos>,
     hand_waiting_until_frame: Option<u64>,
@@ -621,7 +621,7 @@ impl<D: Deck> Player<D> {
         self.min_frame = status.frame;
         self.last_stamped_at = None;
         self.last_hand_at = None;
-        self.last_release = None;
+        self.last_change = None;
         self.waiting_until_frame = None;
         self.waiting_until_time = None;
         self.hand_waiting_until_frame = None;
@@ -801,10 +801,10 @@ impl<D: Deck> Player<D> {
         } else if stops {
             self.last_hand_at = Some(at);
         } else {
-            self.record_hand_accepted(item.touch, item.on, at, cur, render_time);
-            if !item.on {
-                self.last_release = Some((item.when, at.max(cur)));
+            if !item.on || item.touch != self.last_hand_touch {
+                self.last_change = Some((item.when, at.max(cur)));
             }
+            self.record_hand_accepted(item.touch, item.on, at, cur, render_time);
         }
         accepted
     }
@@ -832,7 +832,7 @@ impl<D: Deck> Player<D> {
             at = prev_at;
         }
         // Rule 55: at the same frame the deck would do the press first, and under a hand it means something else.
-        if let Some((_, frame)) = self.last_release.filter(|(then, frame)| when > *then && at.max(cur) <= *frame) {
+        if let Some((_, frame)) = self.last_change.filter(|(then, frame)| when > *then && at.max(cur) <= *frame) {
             at = frame.saturating_add(1);
             // A hand that comes down after this press stays after it.
             self.last_hand_at = self.last_hand_at.max(Some(at));
