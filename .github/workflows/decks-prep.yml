@@ -72,7 +72,7 @@ jobs:
       # Each one also runs when another one failed. One after the other, because they measure sound as it comes.
       - run: |
           failed=()
-          for file in tests/program/*.py tests/mixer.py; do
+          for file in tests/program/*.py tests/outputs.py; do
               [[ $file == */session.py ]] && continue
               echo "== $file"
               "$RUNNER_TEMP/window/bin/python" -B -u "$file" || failed+=("$file")
