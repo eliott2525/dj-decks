@@ -126,6 +126,12 @@ class Logs:
         if not self.mounted:
             # Each program that lives now has been writing to a full disk all its life.
             return True
+        page = os.sysconf("SC_PAGE_SIZE")
+        for name in os.listdir(self.folder):
+            if name.endswith(".txt"):
+                # Memory is given in pages. A few more lines would still fit into the last page of a log.
+                with open(os.path.join(self.folder, name), "ab", buffering=0) as file:
+                    file.write(b"\n" * (-os.fstat(file.fileno()).st_size % page))
         with open(os.path.join(self.folder, "full"), "ab", buffering=0) as file:
             for size in (1 << 16, 1):
                 try:
