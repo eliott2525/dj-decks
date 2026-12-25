@@ -176,7 +176,7 @@ def test_jump_and_loop(page):
     expect(loop).to_have_text('Loop 8')
     for _ in range(5):
         on(page, 0, 'halve').click()
-    expect(loop).to_have_text('Loop 1/4')
+    expect(loop).to_have_text('Loop ¼')
     loop.click()
     rest(page)
     assert deck(page, 0)['loop'] is None
@@ -248,7 +248,7 @@ def test_the_tempo_goes_in_exact_steps(page):
     bpm.click()
     expect(slide).to_be_focused()
     for key, want in [('ArrowRight', .001), ('ArrowUp', .002), ('Alt+ArrowRight', .0021), ('ArrowRight', .003), ('PageUp', .01),
-                      ('ArrowLeft', .009), ('Home', -.1), ('End', .1)]:
+                      ('ArrowLeft', .009), ('Home', -.1), ('Backspace', 0), ('End', .1)]:
         page.keyboard.press(key)
         rest(page, 60)
         near(deck(page, 0)['tempo'], want)
@@ -276,9 +276,9 @@ def test_the_tempo_goes_in_exact_steps(page):
     page.keyboard.press(' ')
     assert deck(page, 0)['state'] == 'playing'
     picture(page, 'tempo')
-    panel.get_by_role('button', name='Back to 0').click()
+    panel.get_by_role('button', name='Original, 120.0').click()
     panel.get_by_role('button', name='0.1% slower').click()
-    panel.get_by_role('button', name='Quantize').click()
+    panel.get_by_role('switch', name='Quantize').click()
     rest(page)
     near(deck(page, 0)['tempo'], -.001)
     assert deck(page, 0)['quantize'] is False
@@ -309,6 +309,11 @@ def test_the_tempo_slider_stays_open_while_the_decks_are_used(page):
                 bpm.click()
                 expect(panel).to_be_hidden()
         page.set_viewport_size({'width': 1440, 'height': 900})
+    # Never two of them at once.
+    page.locator('.facts.a .bpm').click()
+    page.locator('.facts.b .bpm').click()
+    expect(page.get_by_role('dialog', name='Tempo of deck A')).to_be_hidden()
+    expect(page.get_by_role('dialog', name='Tempo of deck B')).to_be_visible()
 
 
 SLOW = """() => {
@@ -343,6 +348,9 @@ def test_a_deck_says_at_once_that_a_song_comes(page):
 @hands
 def test_a_song_that_does_not_come(page):
     # First on an empty deck.
+    expect(line(page, 0)).to_have_text('or press A next to a song')
+    expect(page.locator('.tools.a')).to_be_hidden()
+    expect(page.locator('.facts.a')).to_be_hidden()
     load(page, 0, 27)
     expect(line(page, 0)).to_contain_text('The file of this track is missing.')
     expect(page.locator('.name.a b')).to_have_text('Drop a song here')

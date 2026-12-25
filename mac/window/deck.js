@@ -25,6 +25,8 @@ app.part('deck', () => {
   const MOST = .16, USUAL = .1
   // How much slower or faster a deck goes while − or + is held.
   const BEND = .04
+  // How wide the black piece of a slider is, in base.css.
+  const THUMB = 13
   // How long the deck shows what went wrong, and what was saved.
   const READ = 6000
 
@@ -32,7 +34,9 @@ app.part('deck', () => {
   const text = (element, value) => { if (element.textContent !== value) element.textContent = value }
   const mark = (element, name, value) => { if (element.getAttribute(name) !== String(value)) element.setAttribute(name, value) }
   const percent = value => (value > 0 ? '+' : '−') + Math.abs(value * 100).toFixed(2) + '%'
-  const beats = n => n >= 1 ? String(+n.toFixed(2)) : '1/' + Math.round(1 / n)
+  // The button of the loop keeps its width, so nothing beside it moves under the hand.
+  const LOOPS = { .5: 'Loop ½', .25: 'Loop ¼', .125: 'Loop ⅛', .0625: '1/16', .03125: '1/32' }
+  const loopOf = n => LOOPS[n] ?? 'Loop ' + +n.toFixed(2)
   const short = title => title.length > 30 ? title.slice(0, 29).trimEnd() + '…' : title
   const typing = element => !!element?.closest?.('input:not([type=range], [type=checkbox], [type=radio]), textarea, select, [contenteditable]')
 
@@ -116,35 +120,40 @@ app.part('deck', () => {
     const hands = piece('hands', `
       ${button('cue', 'Cue', 'Hold: plays from the cue point. On a paused deck that stands elsewhere, the cue point comes here. (C)', 'CUE', 'class="round cue"')}
       ${button('play', 'Play', 'Play and pause (Space)', '<svg class="go" viewBox="0 0 22 22" aria-hidden="true"><path d="M6 4l13 7-13 7z"/></svg><svg class="rest" viewBox="0 0 22 22" aria-hidden="true"><path d="M5 4h4v14H5zM13 4h4v14h-4z"/></svg>', 'class="round play"')}`)
-    const art = piece('art', `<svg viewBox="0 0 22 22" aria-hidden="true"><path d="M8 16V5l10-2v11M8 16a2.6 2.6 0 1 1-5 0 2.6 2.6 0 0 1 5 0ZM18 14a2.6 2.6 0 1 1-5 0 2.6 2.6 0 0 1 5 0Z"/></svg><img class="cover" alt="" hidden>`)
+    const art = piece('art', `<svg class="icon" viewBox="0 0 22 22" aria-hidden="true"><path d="M8 16V5l10-2v11M8 16a2.6 2.6 0 1 1-5 0 2.6 2.6 0 0 1 5 0ZM18 14a2.6 2.6 0 1 1-5 0 2.6 2.6 0 0 1 5 0Z"/></svg><img class="cover" alt="" hidden>`)
     const who = piece('name', '<b class="cut"></b><span role="status"></span>')
     const tools = piece('tools', `
       <div class="kit usual" role="group" aria-label="Jump, loop and tempo, deck ${name}">
         <span class="set">${button('back', '4 beats back', '4 beats back (B)', '◂ 4')}${button('on', '4 beats on', '4 beats on (N)', '4 ▸')}</span>
         <span class="set">${button('halve', 'Half the loop', 'Half the loop (H)', '½')}${button('loop', 'Loop 4 beats', '', 'Loop 4')}${button('double', 'Double the loop', 'Double the loop (D)', '×2')}</span>
-        <span class="set pair">${button('slower', 'A little slower', 'A little slower while you hold it (−)', '−')}${button('match', 'Match tempo', '', 'Match tempo')}${button('faster', 'A little faster', 'A little faster while you hold it (+)', '+')}</span>
+        <span class="set pair">${button('slower', 'A little slower', 'A little slower while you hold it (−)', '−')}${button('match', 'Match tempo', '', 'Match<span class="wide"> tempo</span>')}${button('faster', 'A little faster', 'A little faster while you hold it (+)', '+')}</span>
         ${button('grid', 'Grid', 'Repair the beat lines (G)', 'Grid', 'aria-pressed="false"')}
       </div>
       <div class="kit repair" role="group" aria-label="Beat lines, deck ${name}" hidden>
-        ${button('here', 'The first beat of a bar is here', 'The blue line stands on the first beat of a bar', 'First beat here')}
+        ${button('here', 'The first beat of a bar is here', 'The blue line stands on the first beat of a bar', 'First beat is here')}
         <span class="set">${button('beatBack', 'First beat 1 beat earlier', 'The bar begins 1 beat earlier', '◂ beat')}${button('beatOn', 'First beat 1 beat later', 'The bar begins 1 beat later', 'beat ▸')}</span>
         ${button('undo', 'Undo the last repair', 'Undo the last repair', 'Undo')}
-        ${button('reset', 'Back to the beats that Decks found', 'Back to the beats that Decks found', 'Reset')}
+        ${button('reset', 'Back to what Decks found', 'Back to what Decks found', 'Reset')}
         ${button('done', 'Close Grid', 'Back to jump, loop and tempo (G)', 'Grid', 'aria-pressed="true"')}
         <span class="set">${button('ms-10', 'Beat lines 10 milliseconds earlier', 'All lines 10 ms earlier', '−10')}${button('ms-1', 'Beat lines 1 millisecond earlier', 'All lines 1 ms earlier', '−1')}<em>ms</em>${button('ms1', 'Beat lines 1 millisecond later', 'All lines 1 ms later', '+1')}${button('ms10', 'Beat lines 10 milliseconds later', 'All lines 10 ms later', '+10')}</span>
         <span class="set">${button('bpmHalf', 'Half the BPM', 'Half as many lines', '½')}<input inputmode="decimal" maxlength="7" autocomplete="off" spellcheck="false" aria-label="BPM of the song, deck ${name}" title="Type the BPM and press Enter">${button('bpmTwice', 'Twice the BPM', 'Twice as many lines', '×2')}</span>
         ${button('right', 'These beats are right', 'These beats are right', 'Right')}
       </div>`)
     const facts = piece('facts', `
-      <button class="bpm" aria-expanded="false" title="Tempo (T)"><b></b><small>BPM</small></button>
-      <button class="key" aria-pressed="false" aria-label="Key lock, deck ${name}"><b></b><small>key</small></button>
+      <button class="fact bpm" aria-haspopup="dialog" aria-expanded="false" title="Tempo (T)"><b></b><small>BPM</small></button>
+      <button class="fact key" aria-pressed="false" aria-label="Key lock, deck ${name}"><b></b><small><svg class="icon small" viewBox="0 0 22 22" aria-hidden="true" hidden><path d="M5.5 10.5h11v8h-11zM8 10.5v-3a3 3 0 0 1 6 0v3"/></svg>key</small></button>
       <div class="time"><b></b><small></small></div>`)
-    const panel = app.element(`<div class="pace" role="dialog" aria-label="Tempo of deck ${name}" hidden>
-      <p><b></b><span></span><button data-do="zero" title="Double-click on the slider does the same">Back to 0</button></p>
-      <p><button data-do="less" aria-label="0.1% slower" title="0.1% slower. With ⌥ 0.01%">−</button>
-        <span class="slide" role="slider" tabindex="0" aria-label="Tempo of deck ${name}" aria-valuemin="-16" aria-valuemax="16" title="Drag, or use the arrow keys. With ⌥ in small steps. Double-click for 0"><u></u><i></i></span>
-        <button data-do="more" aria-label="0.1% faster" title="0.1% faster. With ⌥ 0.01%">+</button></p>
-      <p>${button('lock', 'Key lock', 'The key stays when the tempo changes (K)', 'Key lock', 'aria-pressed="false"')}${button('quantize', 'Quantize', 'Cue points and loops go to the nearest beat (Q)', 'Quantize', 'aria-pressed="true"')}</p>
+    const choose = (what, label, words) => `<div class="entry"><div class="grow">${label}<p>${words}</p></div>
+      <button class="switch" data-do="${what}" role="switch" aria-checked="false" aria-label="${label}, deck ${name}"></button></div>`
+    const panel = app.element(`<div class="pop pace" role="dialog" aria-label="Tempo of deck ${name}" hidden>
+      <div class="entry"><h2>Tempo</h2><span class="far"></span><b></b></div>
+      <div class="entry"><button data-do="less" aria-label="0.1% slower" title="0.1% slower. With ⌥ 0.01%">−</button>
+        <div class="slide middle" role="slider" tabindex="0" aria-label="Tempo of deck ${name}" title="Drag, or use the arrow keys. Double-click for the original tempo"><i></i></div>
+        <button data-do="more" aria-label="0.1% faster" title="0.1% faster. With ⌥ 0.01%">+</button></div>
+      <div class="entry ends"><small></small><small class="far"></small></div>
+      <div class="entry"><button data-do="zero" title="The tempo of the song"></button><small class="far">⌥ for small steps</small></div><hr>
+      ${choose('quantize', 'Quantize', 'Cue and loops land on the beat lines (Q)')}
+      ${choose('lock', 'Key lock', 'The key stays when the tempo changes (K)')}
     </div>`, document.body)
     panel.addEventListener('mousedown', keep)
     panel.addEventListener('pointerdown', finish, true)
@@ -155,7 +164,8 @@ app.part('deck', () => {
     const [title, line] = who.children, picture = art.lastElementChild
     const [usual, repairs] = tools.children, typed = repairs.querySelector('input')
     const [bpm, tone, time] = facts.children
-    const slide = panel.querySelector('.slide'), [ratio, exact] = panel.firstElementChild.children
+    const slide = panel.querySelector('.slide'), [, exact, ratio] = panel.firstElementChild.children
+    const [least, most] = panel.querySelector('.ends').children
 
     // What went wrong, until when to show that, the song on the deck, and the picture that is shown.
     let wrong = '', until = 0, id = null, source = '', wanted = null
@@ -309,13 +319,18 @@ app.part('deck', () => {
       if (!way) return
       // Every step counts from the last one, so ⌥ can come and go on the way.
       grip.x = event.clientX
-      grip.value = clamp(grip.value + way / (slide.clientWidth - 16) * 2 * grip.reach * (event.altKey ? .1 : 1), -grip.reach, grip.reach)
+      grip.value = clamp(grip.value + way / (slide.clientWidth - THUMB) * 2 * grip.reach * (event.altKey ? .1 : 1), -grip.reach, grip.reach)
       setTempo(Math.round(grip.value / size) * size)
     }
     slide.onpointerup = slide.onpointercancel = slide.onlostpointercapture = drop
     slide.ondblclick = () => { if (can('tempo')) setTempo(0) }
     slide.onkeydown = event => {
       if (event.metaKey || event.ctrlKey || event.shiftKey) return
+      if (event.key === 'Backspace') {
+        event.preventDefault()
+        if (can('tempo')) setTempo(0)
+        return
+      }
       const way = { ArrowRight: 1, ArrowUp: 1, ArrowLeft: -1, ArrowDown: -1, PageUp: 10, PageDown: -10 }[event.key]
       if (way) step(way, .001 * Math.abs(way) * (event.altKey ? .1 : 1))
       else if (event.key === 'Home' || event.key === 'End') { if (can('tempo')) setTempo(event.key === 'Home' ? -reach() : reach()) }
@@ -336,6 +351,7 @@ app.part('deck', () => {
     }
     function openPace(open) {
       if (open !== panel.hidden) return
+      if (open) sides[1 - deck].openPace(false)
       const inside = panel.contains(document.activeElement)
       if (open) before = document.activeElement
       drop()
@@ -440,7 +456,7 @@ app.part('deck', () => {
       if (what === 'reset') return song.gridEdited ? '' : 'These are the beats that Decks found.'
       if (what === 'here') return ''
       if (!grid) return 'Type the BPM first.'
-      if (what === 'right' && song.gridEdited && grid.bar) return 'You have set these beats already.'
+      if (what === 'right' && song.gridEdited && grid.bar) return 'You have corrected these beats already.'
       if (what === 'bpmHalf' && grid.bpm < 2 || what === 'bpmTwice' && grid.bpm > 500) return 'A tempo goes from 1 to 1000 BPM.'
       return ''
     }
@@ -480,9 +496,9 @@ app.part('deck', () => {
       if (first !== null) return 'The first beat is marked. Type the BPM and press Enter.'
       if (document.activeElement === typed && typed.value.trim() !== shownBpm()) return 'Enter saves it. Escape leaves it as it was.'
       if (!grid) return 'Pause on the first kick, type the BPM and press Enter.'
-      if (song.gridEdited) return 'You have set these beats.'
+      if (song.gridEdited) return 'Corrected by you.'
       if (!grid.bar) return 'The first beat of the bar isn’t known yet.'
-      return song.issues.find(issue => /beat|timing/i.test(issue)) ?? 'Put a first beat under the blue line, then press First beat here.'
+      return song.issues.find(issue => /beat|timing/i.test(issue)) ?? 'Do the lines miss the kicks? Put a first beat under the blue line.'
     }
 
     /* ---------- loading ---------- */
@@ -528,11 +544,13 @@ app.part('deck', () => {
 
     function draw() {
       const on = app.decks[deck], soon = coming(), song = app.songs.get(soon ?? on?.id), grid = on?.grid
-      const said = words(), heading = (soon ? song?.title : on?.title) ?? 'Drop a song here', artist = on && !soon ? on.artist : ''
+      const said = words(), heading = (soon ? song?.title : on?.title) ?? 'Drop a song here', artist = soon ? '' : on ? on.artist : `or press ${name} next to a song`
       text(title, heading)
       text(line, said || artist)
+      for (const box of [tools, facts]) box.classList.toggle('away', !on && !soon)
+      art.firstElementChild.toggleAttribute('hidden', !on && !soon)
       mark(who, 'title', on || soon ? [heading, artist, said].filter(Boolean).join('\n') : '')
-      for (const [style, is] of [['said', !!said], ['empty', !on && !soon], ['active', app.active === deck && app.view !== 'one']]) who.classList.toggle(style, is)
+      for (const [style, is] of [['said', !!said], ['active', app.active === deck && app.view !== 'one']]) who.classList.toggle(style, is)
       for (const box of [hands, usual, facts]) box.classList.toggle('waits', !!soon)
 
       const image = app.covers.get(soon ?? on?.id)?.data ?? ''
@@ -548,8 +566,7 @@ app.part('deck', () => {
       key.faster.classList.toggle('held', bends.includes(BEND))
       for (const what of ['play', 'cue', 'back', 'on', 'halve', 'loop', 'double', 'match', 'grid']) mark(key[what], 'aria-disabled', !!against(what))
       for (const what of ['slower', 'faster']) mark(key[what], 'aria-disabled', !!against('bend'))
-      const size = looping && on?.loop?.beats ? beats(on.loop.beats) : '4'
-      text(key.loop, 'Loop ' + size)
+      text(key.loop, loopOf(looping && on?.loop?.beats || 4))
       mark(key.loop, 'aria-pressed', looping)
       mark(key.loop, 'title', looping ? 'Leave the loop (L)' : 'Repeat 4 beats from here (L)')
       mark(key.match, 'title', (on && against('match')) || `Take the tempo of deck ${far} (M)`)
@@ -569,18 +586,24 @@ app.part('deck', () => {
       text(bpm.lastElementChild, on && changed ? percent(pace) : 'BPM')
       mark(bpm, 'aria-label', `Tempo of deck ${name}` + (played ? `, ${played.toFixed(1)} BPM` : '') + (changed ? ', ' + percent(pace) : ''))
       text(tone.firstElementChild, on ? app.songs.get(on.id)?.key ?? '–' : '')
-      text(tone.lastElementChild, locked && on ? 'locked' : 'key')
+      tone.querySelector('.icon').toggleAttribute('hidden', !locked)
       mark(tone, 'title', locked ? 'Key lock is on: the key stays when the tempo changes (K)' : 'Key lock is off: the key moves with the tempo (K)')
       for (const one of [bpm, tone]) mark(one, 'aria-disabled', !on || !!soon)
-      for (const one of [tone, key.lock]) mark(one, 'aria-pressed', locked)
-      mark(key.quantize, 'aria-pressed', quantized)
+      mark(tone, 'aria-pressed', locked)
 
       if (!panel.hidden) {
-        const at = clamp(pace / reach() / 2 + .5, 0, 1)
-        slide.lastElementChild.style.left = `calc(${(at * 100).toFixed(3)}% - ${(at * 16).toFixed(2)}px)`
+        const far = reach()
+        slide.style.setProperty('--is', clamp(pace / far / 2 + .5, 0, 1).toFixed(4))
         text(ratio, changed ? percent(pace) : '0%')
         text(exact, played ? played.toFixed(2) + ' BPM' : '')
+        text(least, `−${far * 100}%`)
+        text(most, `+${far * 100}%`)
+        text(key.zero, 'Original' + (grid ? ', ' + grid.bpm.toFixed(1) : ''))
         key.zero.disabled = !changed
+        mark(key.lock, 'aria-checked', locked)
+        mark(key.quantize, 'aria-checked', quantized)
+        mark(slide, 'aria-valuemin', -far * 100)
+        mark(slide, 'aria-valuemax', far * 100)
         mark(slide, 'aria-valuenow', +(pace * 100).toFixed(2))
         mark(slide, 'aria-valuetext', (changed ? percent(pace) : '0%') + (played ? `, ${played.toFixed(2)} BPM` : ''))
       }
