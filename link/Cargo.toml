@@ -1,0 +1,37 @@
+# One player lends its stick to another one: a trial for chapter 11, in a workspace of its own. It only reads `../engine`,
+# `../library` and `../screen`, and none of them needs it.
+[workspace]
+resolver = "3"
+members = ["wire", "pair"]
+
+[workspace.package]
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.95"
+license = "MIT"
+publish = false
+
+[workspace.dependencies]
+deck-wire = { path = "wire" }
+deck-core = { path = "../engine/core" }
+deck-bench = { path = "../engine/bench" }
+deck-load = { path = "../engine/load" }
+decks-types = { path = "../library/types" }
+decks-store = { path = "../library/store" }
+decks-wave = { path = "../library/wave" }
+deck-catalogue = { path = "../screen/catalogue" }
+deck-controls = { path = "../screen/controls" }
+deck-face = { path = "../screen/face" }
+deck-shelf = { path = "../screen/shelf" }
+deck-screen = { path = "../screen/program" }
+
+[workspace.lints.rust]
+unused_must_use = "deny"
+unsafe_code = "deny"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+
+# Drawing and decoding are too slow without it, also in tests.
+[profile.dev]
+opt-level = 2

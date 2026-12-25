@@ -1,0 +1,48 @@
+name: Link
+on:
+  push:
+    # link/github-test.sh makes the branches link-check/... and deletes them. link-check/linux/... leaves ARM out.
+    branches: ['link-check/**']
+permissions:
+  contents: read
+concurrency:
+  group: link-${{ github.ref }}
+  cancel-in-progress: true
+defaults:
+  run:
+    working-directory: link
+jobs:
+  test:
+    name: ${{ matrix.name }}
+    strategy:
+      fail-fast: false
+      matrix:
+        # The Raspberry Pi 5 has the same kind of processor as Linux ARM.
+        include: ${{ fromJSON(startsWith(github.ref_name, 'link-check/linux/') && '[{"name":"Linux","machine":"ubuntu-24.04"}]' || '[{"name":"Linux","machine":"ubuntu-24.04"},{"name":"Linux ARM","machine":"ubuntu-24.04-arm"}]') }}
+    runs-on: ${{ matrix.machine }}
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v5
+      - run: rustup toolchain install 1.100.1 --profile minimal --component rustfmt --component clippy && rustup default 1.100.1
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+        with:
+          workspaces: link
+          key: ${{ runner.arch }}
+          cache-on-failure: true
+      - run: cargo fmt --check
+        if: ${{ !cancelled() }}
+      - run: cargo clippy --locked --workspace --all-targets -- -D warnings
+        if: ${{ !cancelled() }}
+      - run: timeout 300 cargo test --locked -p deck-wire
+        if: ${{ !cancelled() }}
+      # On the real clock, and each test has two players. Four at once leave room for them.
+      - run: cargo test --locked -p deck-pair --no-fail-fast -- --nocapture --test-threads 4
+        if: ${{ !cancelled() }}
+        env:
+          EVIDENCE: ${{ github.workspace }}/evidence
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: Evidence-${{ runner.arch }}
+          path: evidence
+          if-no-files-found: ignore

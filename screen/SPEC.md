@@ -18,6 +18,7 @@ This is the plan for the "We do" part of chapter 4 of the [roadmap](../ROADMAP.m
 | `browse/` | The lists, the search and the question | The same |
 | `face/` | Goes from one screen to the other | The same |
 | `board/` | Turns what the [button board](../board/SPEC.md) says into what a hand does: a press, a tempo, a hand on the record, a nudge. Holds the numbers of the wheel and the slider (`Feel`), and finds the board on Linux (`port`) | Start threads, look at a clock, know the engine's state |
+| `wheel/` | `wheel-check`: [measures a real wheel](wheel/README.md) with the reader of the board and the rules of `board/`. A program of its own, that runs in place of the player | Have rules of its own about the wheel, or say how it should feel |
 | `shelf/` | Reads the stick or the folder: songs, covers, small waveforms, and the track that is being loaded. Has its own threads | Be waited for |
 | `program/` | `deck-screen`: joins the engine, the sound card, the window or the panel, the keys, and the robot for tests | Hold rules of its own |
 | `../library/cover/` | Reads the cover out of a music file that nobody can trust | Open anything else |

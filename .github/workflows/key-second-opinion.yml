@@ -1,0 +1,22 @@
+# Tests the program that compares two key finders. It has no music and no answers about real music.
+name: Second key finder
+on:
+  push:
+    branches: ['key-compare/**']
+  pull_request:
+    paths: [research/key-second-opinion/**, .github/workflows/key-second-opinion.yml]
+permissions:
+  contents: read
+concurrency:
+  group: key-second-opinion-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  test:
+    name: Linux
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v5
+      - run: python3 -m venv "$RUNNER_TEMP/py" && "$RUNNER_TEMP/py/bin/pip" install --quiet numpy==2.5.5
+      - run: OPENBLAS_NUM_THREADS=2 "$RUNNER_TEMP/py/bin/python" -m unittest -v
+        working-directory: research/key-second-opinion

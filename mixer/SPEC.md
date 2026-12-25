@@ -140,6 +140,21 @@ It is one filter whose memory never depends on the knobs. Only the way its resul
 82. 0 dB is the loudest peak of one track with everything in the middle. The limiter starts at +5 dB.
 83. A light goes up at once and falls by 20 dB in 1.7 s. It goes out completely at -120 dB.
 
+### Exact rules: the outputs of the sound card
+
+The mixer makes two sounds, one for the room and one for the headphones. These rules say on which outputs of a sound card they go. All of them are a proposal: the owner hasn't decided them.
+
+90. **Four outputs or more.** 1 and 2 are the room, always. 3 and 4 are the headphones, or silent. The headphones mix can't be sent to 1 and 2, whatever the program asks for. The others are silent.
+91. **Fewer than four.** Everybody who is connected hears the same thing, so there is one choice for all: the room, the headphones mix, or the split with the headphones mix on the left and the room on the right. It starts with the room.
+92. **A closed way adds nothing.** Not one bit of the headphones mix is in the room, also when it holds numbers that aren't numbers.
+93. **A switch** takes 10 ms, and so does the start. The sound of a card that was just opened rises from silence.
+94. **After a change** the program can close all ways at once, without a fall. What comes next has only what it is asked for then.
+95. **Something that doesn't fit** the number of outputs becomes the room alone, from the first number on. A card that suddenly asks for fewer outputs never gets the headphones mix on 1 and 2.
+
+These rules end at the numbers that go to the card. Which socket plays which number, and what is plugged into it, only a listening test with the real card can show.
+
+What a program does when a card is lost is not the job of the mixer. [What the Mac app does](../mac/README.md#when-an-output-changes).
+
 ## What a leak is, and what isn't
 
 **The rule: the room never gets a sound that came into a channel while its slider was closed.**
@@ -174,7 +189,49 @@ The mixer gets sound and no tracks, so it doesn't know the tempo. It takes a num
 
 [Pro DJ Link](https://djl-analysis.deepsymmetry.org/djl-analysis/beats.html) works in the first way: one message for each beat, over a network cable, with the tempo in it. [Ableton Link](https://github.com/Ableton/link) is under the GPL or a paid licence, so we can't use its code in this project as it is. Our advice: the player sends its tempo with the sound, and a tap button is there for guests. It is decided in chapter 10, with the cables.
 
-A second open question goes with it: each player has its own clock, and the mixer has a third one. After a minute they are some frames apart. With analogue cables this solves itself. With digital ones, the input must adapt. That is outside this program: it takes frames at its own rate.
+A second open question goes with it: each player has its own clock, and the mixer has a third one. After a minute they are some frames apart. With analogue cables this solves itself. With digital ones, the input must adapt. The mix itself takes frames at its own rate, so [the part in front of it](#live-sounds) does that. Which cables it will be is decided in chapter 10.
+
+## Live sounds
+
+On a table, the two sounds don't come out of files. They come from two players that start late, stop and come back. `live` is the part between them and the mix. It works for both kinds of cables, because chapter 10 hasn't chosen yet. All of these rules are a proposal, and all of them were tested with pretend players and a pretend card only. For rules 105, 109, 114 and 116 to 118, [the players were the real program](../three/README.md), with a pretend card.
+
+A **piece** is what a player sends in one go. A **block** is what the mixer's card asks for in one go.
+
+100. **The numbers.** Player A comes in on inputs 1 and 2, player B on 3 and 4. The room goes out on 1 and 2, the headphones on 3 and 4. Left is always the first one.
+
+### Exact rules: a player with a clock of its own
+
+It comes over a network, from another card or from another program.
+
+101. **The reserve.** Some of its sound waits before it is played: one piece, one block, 24 frames for rule 104, 2 ms for the fade of rule 106, and 1 ms for a piece that comes late. With 128 and 128 that is 424 frames, 8.8 ms. When the card asks for a longer block than somebody promised, the reserve grows once, with one short gap.
+102. **The clock.** The mixer reads a player up to 1 part in 1,000 faster or slower, so that the reserve stays as full as it should be. That is less than 2 hundredths of a semitone. With clocks that differ by up to 300 millionths, the reserve never runs empty. After the card stood still for some milliseconds, no player gets quieter later on.
+103. **The delay is the reserve and the limiter** (rule 70), and it is the same after each return. When late pieces come one after the other, it may be up to 3 ms too long for about 2 seconds.
+104. **Between two frames** the wave is calculated from the 48 frames around the place. The error is below -95 dB up to 10 kHz, and below -90 dB at 18 kHz.
+
+### Exact rules: a player goes and comes back
+
+105. **The mixer waits for nobody.** Whatever one player does, the other one keeps every bit on its way to its channel, and in headphones that play only that one. In the room both share one limiter (rule 70), as on every mixer. While it holds the sound back, a player that goes also lets the other one come up again.
+106. **A player with a connection of its own fades out** in the last 2 ms that it sent. When it comes back, its reserve fills first, and then it rises in 10 ms.
+107. **A piece that comes too late** is a short gap with the same fade. Afterwards the delay is again what it was (rule 103).
+108. **Two connections never mix.** When a player starts again at once, the old sound ends before the new one begins.
+109. **After 100 ms without a piece** the player counts as stopped, also when nobody said so. Until then the program only speaks of a gap. A player that sends at another rate is refused, and the program names both rates.
+
+### Exact rules: the card of the mixer
+
+110. **Four levels,** one for each input. They show what goes into the mix, and fall as rule 83 says. Numbers at full volume are counted. For a player on the card's own inputs they mean that the card has probably cut the wave.
+111. **A factor for each input,** from 0 to 4, makes left and right equal. At 1 it changes no bit.
+112. **A player on an input of this card has the clock of the card.** Nothing is corrected and nothing waits. But the card can't tell a pulled cable from a pause: both are silence. After 5 s below -60 dB, the program says which inputs are silent, one or both, and names the possible reasons. A cable that comes out is a hard cut, and nothing can fade it.
+113. **The card itself goes.** Then nothing can come in or out. The program says that the card is gone, and not that the players are. It shows no levels. Without a word from the driver, it notices after 200 ms. It counts how often that happened. A card that runs and brings nothing in is something else, and has its own sentence.
+114. **The card is back.** For 40 ms its outputs stay closed. In that time every control gets to where the hand has put it meanwhile. Then the sound rises. No old piece of a player comes out. An echo or a reverb that was ringing goes on where it was. Whether that needs a press is a question for the program around it.
+115. **Too few inputs or outputs.** What is missing is silent, and nothing takes its place. With fewer than four outputs there are no headphones.
+116. **Closed is closed.** With both sliders closed and no Cue, all outputs are exactly 0, whatever the players and the card do.
+
+### Exact rules: the mixer as a program of its own
+
+117. **Nothing is heard before the hands are known.** After its start, all outputs are exactly 0 until the controls have said where they are. After the program stood still for more than 100 ms, they are 0 again, and the program asks the controls once more. An answer to an older question doesn't count. Then rule 114 follows. Without this, a slider that was closed during a short standstill would still be open for the first blocks. The answer has to name each control that a hand has ever moved. One that it leaves out stays where the mixer last had it: at the start, both sliders and all volumes are at 0. When somebody else takes over the controls, only the newest one counts.
+118. **A player is let in again without a question,** as often as it comes, and the other one notices nothing (rule 105). An input has one connection at a time.
+
+**What no program can know:** which socket plays which number, and how the switches and knobs on a sound card stand. A wrong one can send the next track into the room, past the mixer, and every number in here is still right. Only a test tone and an ear find that. [The list](live/README.md#what-the-program-cant-know).
 
 ## How it is built
 
@@ -184,6 +241,8 @@ A Rust workspace of its own, in `mixer/`. Nothing in `engine/` changes, and noth
 |---|---|---|
 | `core` | The sound: two inputs, all controls, two outputs | Uses no other library. The five [rules for code that makes sound](../engine/SPEC.md#rules-for-the-code-that-makes-sound) count here too |
 | `bench` | Measures `core` against this file, in blocks of any size | May use the engine's own measures, by path |
+| `live` | [Two live players](#live-sounds) into `core`, and both of its sounds to one card. It opens no card itself | Never waits. One thread writes into a reserve, one reads. The same five rules |
+| `program` | [`deck-mixer`](../three/README.md): `live` as a program of its own, with a socket for each player and one for the controls. Its card is a pretend one | The thread of the card waits only for its clock. The others may wait |
 | `listen` | A web page to try it by ear, with the same `core` inside | A test bench for the ear. It says nothing about how the mixer will look |
 
 - **The same bits everywhere.** `core` uses only plus, minus, times, divide and square root, which give the same result on every processor. So the page plays what the tests measured.
@@ -200,6 +259,7 @@ Test sounds are single notes, noise and single impulses. They are made to be mea
 | Unchanged in the middle | Noise through one channel, everything in the middle. The output against the input, bit for bit | Exactly the input times one half, 1.5 ms later (rule 52) |
 | Leaks into the room | The twin tests and the silent test [above](#what-a-leak-is-and-what-isnt) | Not one bit |
 | Leaks between headphones and room | The same, the other way round | Not one bit |
+| Outputs of the card | Twins with other headphones, on cards with 1 to 16 outputs, from every choice to every other one. In `core`, not in the bench | Rules 90 to 95, in every bit |
 | Curve of the EQ | An impulse for each place of the knobs, and its spectrum | Within 0.5 dB of the calculated curve of a digital filter at this rate, from 20 Hz to 20 kHz at 96 kHz and more, and up to 8 kHz at 44.1 and 48 kHz. Rules 22 to 27 |
 | Curve of the filter | The same | Edge within 3% of rule 31, slope and lift within 0.5 dB |
 | Clicks | Notes of 50 and 100 Hz at full volume, while one control jumps from end to end, and while a hand moves it. What appears above 3 kHz was made by the mixer. The engine's own measure. 0 dB is one track at full volume in the room, so what comes out is doubled first | Below -80 dB with one hand that needs at least 50 ms from end to end. Two controls at once can add up. The filter may be louder, but at most 3 dB louder than a perfect filter with the same hand. A jump in no time, which only a computer can do, is measured and shown |
@@ -214,8 +274,9 @@ Test sounds are single notes, noise and single impulses. They are made to be mea
 | Random hands | Thousands of scripts that move all controls, repeatable from a seed | All rules above, in each of them |
 | Memory | Everything reserved, and that nothing is reserved while it plays | Below 20 MB. Nothing |
 | Time | The slowest block of 64 and of 256 frames, everything on. The same sound plays five times, and each block counts with its best time, because other programs disturb other blocks each time. The slowest single block is shown too. Measured on one quiet machine, never on GitHub's | Below 10% of the time that the block lasts. On a Raspberry Pi: chapter 10 |
+| Live sounds | Pretend players and a pretend card in calculated time, so an hour takes seconds. Each run is compared with one in which the player never came. In `live`, not in the bench | Rules 100 to 116 |
 
-A measure must be able to fail. For each row there is a mixer with a known fault, and the bench must catch it.
+A measure must be able to fail. For each row of the bench there is a mixer with a known fault, and the bench must catch it.
 
 ## What this doesn't decide
 
