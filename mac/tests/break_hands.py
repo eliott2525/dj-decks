@@ -1403,9 +1403,16 @@ async def copying(run, case):
             return
         since = await w.mark()
         if case == 'a double-click on Copy':
-            # At its left end, where another button can be a moment later.
+            # At its left end. The page looks at all of its place: what comes there within half a second gets the second click.
+            await w.js("([x, y, w]) => { const until = performance.now() + 500, own = document.elementFromPoint(x, y)?.closest('button'); window.under = [];"
+                       " const look = () => { for (const part of [-.45, -.2, 0, .2, .45]) { const at = document.elementFromPoint(x + w * part, y)?.closest('button');"
+                       " if (at && at !== own && !at.disabled) window.under.push(at.textContent.trim()) }"
+                       " if (performance.now() < until) requestAnimationFrame(look) }; look() }", [at['x'], at['y'], at['w']])
             await w.mouse.dblclick(at['x'] - at['w'] * .4, at['y'])
             n = await w.counted(since, 'exportStart', 1)
+            await asyncio.sleep(.5)
+            if under := sorted(set(await w.js('window.under'))):
+                fault('lost press', f'{", ".join(under)} comes to where Copy was within half a second, so a second click presses that')
             if n != 1:
                 fault('lost press' if not n else 'doubled', f'a double-click on Copy starts {n} copies')
             if stopped := await w.sent(since, 'cancel'):
@@ -1691,33 +1698,40 @@ async def keyboard(run):
 
 
 async def letters(run):
-    """Words that are typed while a deck plays."""
+    """Words that are typed while a deck plays. A word goes to the decks or to the search, never half to each."""
     w = await Window(run, 'typed letters').open(songs=300)
+
+    async def typing(words, where, way):
+        """What the decks heard of a word, and what stands in the search."""
+        await w.until('hands.truth().decks[0]?.state === "playing"', 200) or await w.press('button', '^(play|pause), deck a$', True)
+        if not await w.until('hands.truth().decks[0]?.state === "playing"', 1500):
+            w.fault('stopped', 'deck A doesn’t play, so nothing was tried', 'Breaker of hands', words)
+            return
+        await w.js('app.active = 0')
+        await w.open_list('All music')
+        row = (await w.rows(3))[2]
+        await w.mouse.click(row['x'], row['y'])
+        if way:
+            await w.keys.press(way)
+        since = await w.mark()
+        await w.keys.type(words, delay=20)
+        await asyncio.sleep(.1)
+        touched = [f"{one['args']['press']} on deck {'AB'[one['args']['deck']]}" for one in await w.sent(since, 'mixPress')]
+        typed = await w.js("document.querySelector('[type=search]')?.value ?? ''")
+        if touched and (typed or way) or way and typed != words:
+            w.fault('typed words', f'typing “{words}” in {where} sends {", ".join(touched) or "nothing"} while that deck plays, and the search has “{typed}”', 'Songs' if way else 'Decks', f'a deck plays, a song is chosen in the list, {way + ", " if way else ""}type {words}')
+        else:
+            w.held('words typed in the search that no deck heard' if way else 'words typed in the list that went whole to the decks or whole to the search')
+        await w.press('searchbox', '^search', True)
+        await w.keys.press('Control+a')
+        await w.keys.press('Backspace')
+
     try:
-        # Somebody looks for the next song by its name while a deck plays for the room. No letter may touch that deck.
         await w.put(0, 1)
         await w.put(1, 2)
         for words in ['late', 'nights', 'black', 'quiet', 'home', 'glow', 'dance', 'midnight', 'cold', 'take']:
-            await w.until('hands.truth().decks[0]?.state === "playing"', 200) or await w.press('button', '^(play|pause), deck a$', True)
-            if not await w.until('hands.truth().decks[0]?.state === "playing"', 1500):
-                w.fault('stopped', 'deck A doesn’t play, so nothing was tried', 'Breaker of hands', words)
-                break
-            await w.js('app.active = 0')
-            await w.open_list('All music')
-            row = (await w.rows(3))[2]
-            await w.mouse.click(row['x'], row['y'])
-            since = await w.mark()
-            await w.keys.type(words, delay=20)
-            await asyncio.sleep(.1)
-            touched = [f"{one['args']['press']} on deck {'AB'[one['args']['deck']]}" for one in await w.sent(since, 'mixPress')]
-            if touched:
-                typed = await w.js("document.querySelector('[type=search]')?.value")
-                w.fault('typed words', f'typing “{words}” in the list of songs sends {", ".join(touched)} while that deck plays, and the search has “{typed}”', 'Decks', f'a deck plays, a song is chosen in the list, type {words}')
-            else:
-                w.held('words typed in the list that no deck heard')
-            await w.press('searchbox', '^search', True)
-            await w.keys.press('Control+a')
-            await w.keys.press('Backspace')
+            await typing(words, 'the list of songs', None)
+            await typing(words, 'the search', 'Control+f')
         await w.settle()
     except Error as error:
         w.fault('stopped', str(error)[:160], 'Shared')
