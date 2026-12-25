@@ -117,6 +117,16 @@ impl Second {
     }
 }
 
+/// Rule 57a: what is still to be heard of a hand, when a touch with another device has taken over.
+struct Leaving {
+    gap: f64,
+    rest: f64,
+    smooth: f64,
+    changes: Vec<(f64, f64, f64)>,
+    /// How much less than all its reports was heard when `changes` began.
+    behind: f64,
+}
+
 /// Rules 56, 57 and 60 as changes of speed: when, how much, and how long that change takes to be heard.
 /// Places are in seconds of music, and times in output frames.
 struct Way {
@@ -130,8 +140,9 @@ struct Way {
     base: f64,
     touch: u64,
     on: bool,
-    /// Other settings, for the next moment at which everything rests.
+    /// Other settings, for the next moment at which everything rests, or for the next touch (rule 57a).
     next: Option<Wheel>,
+    old: Option<Leaving>,
     card: f64,
 }
 
@@ -150,6 +161,7 @@ impl Way {
             touch: 0,
             on: false,
             next: None,
+            old: None,
             card: f64::from(card),
         }
     }
@@ -160,11 +172,41 @@ impl Way {
         }
         if let Some(wheel) = self.next.take() {
             self.stand(n);
-            self.last = None;
-            let frames = |ms: f64| ms * self.card / 1000.0;
-            (self.gap, self.smooth) = (frames(wheel.gap), frames(wheel.smooth));
-            self.rest = frames(wheel.smooth.max(20.0));
+            self.set(wheel);
         }
+    }
+
+    fn set(&mut self, wheel: Wheel) {
+        self.last = None;
+        let frames = |ms: f64| ms * self.card / 1000.0;
+        (self.gap, self.smooth) = (frames(wheel.gap), frames(wheel.smooth));
+        self.rest = frames(wheel.smooth.max(20.0));
+    }
+
+    /// Rule 57a: a touch with other settings begins. What the hand before it did is heard with the settings that it had, and
+    /// the way of the new one begins where all those reports end. The place is the sum of both.
+    fn hand_over(&mut self, n: u64) {
+        // A third device waits while the first one still goes to its rest.
+        let waits = !self.old_rests(n);
+        let same =
+            |wheel: &Wheel| [wheel.gap, wheel.smooth].map(|ms| ms * self.card / 1000.0) == [self.gap, self.smooth];
+        let Some(wheel) = self.next.take_if(|wheel| !waits && !same(wheel)) else { return };
+        // An old one that is over counts with its last place.
+        self.settled += self.old.take().map_or(0.0, |old| old.heard(n as f64));
+        let (gap, smooth, rest) = (self.gap, self.smooth, self.rest);
+        let behind = self.settled - self.total;
+        self.old = Some(Leaving { gap, smooth, rest, changes: std::mem::take(&mut self.changes), behind });
+        self.settled = self.total;
+        self.set(wheel);
+    }
+
+    /// Whether something is heard without a `smooth`.
+    fn is_raw(&self) -> bool {
+        self.smooth == 0.0 || self.old.as_ref().is_some_and(|old| old.smooth == 0.0)
+    }
+
+    fn old_rests(&self, n: u64) -> bool {
+        self.old.as_ref().is_none_or(|old| all_over(&old.changes, old.gap, n))
     }
 
     /// Where the hand is at `t`, and its speed.
@@ -175,41 +217,47 @@ impl Way {
 
     fn heard(&self, n: u64) -> f64 {
         let end = n as f64 - self.gap;
-        self.settled + self.changes.iter().map(|c| c.1 * gone_soft(end - c.0, c.2)).sum::<f64>()
+        let old = self.old.as_ref().map_or(0.0, |old| old.heard(n as f64));
+        self.settled + old + self.changes.iter().map(|c| c.1 * gone_soft(end - c.0, c.2)).sum::<f64>()
     }
 
     /// The place of the hand after its last report, with the glides of the releases before it.
     fn hand_place(&self, n: u64) -> f64 {
-        let end = n as f64 - self.gap;
-        let further = |c: &(f64, f64, f64)| {
-            if c.2 == self.rest {
-                c.1 * (gone_soft(end - c.0, self.rest) - gone_soft(end - c.0, self.smooth))
-            } else {
-                0.0
-            }
+        let further = |changes: &[(f64, f64, f64)], end: f64, smooth: f64, rest: f64| {
+            let glides = changes.iter().filter(|c| c.2 == rest);
+            glides.map(|c| c.1 * (gone_soft(end - c.0, rest) - gone_soft(end - c.0, smooth))).sum::<f64>()
         };
-        self.total + self.changes.iter().map(further).sum::<f64>()
+        let old = self.old.as_ref().map_or(0.0, |o| further(&o.changes, n as f64 - o.gap, o.smooth, o.rest));
+        self.total + old + further(&self.changes, n as f64 - self.gap, self.smooth, self.rest)
     }
 
     fn rests(&self, n: u64) -> bool {
-        // A rounding error isn't a movement.
-        self.changes.iter().all(|c| c.1.abs() < 1e-13 || n as f64 + 1e-6 >= c.0 + self.gap + c.2)
+        all_over(&self.changes, self.gap, n) && self.old_rests(n)
     }
 
     /// Rule 59, for a hand that lets go at `n`: the speed that is heard `gap` later, and how long it takes to go.
     fn let_go(&self, n: u64) -> (f64, f64) {
-        let t = n as f64;
-        let there = |c: &(f64, f64, f64)| match t - c.0 {
+        let there = |c: &(f64, f64, f64), t: f64| match t - c.0 {
             since if since <= 0.0 => 0.0,
             since if since < c.2 => c.1 * deck_core::soft(since / c.2),
             _ => c.1,
         };
-        let speed = self.changes.iter().map(there).sum::<f64>();
         // This hand or an earlier one let go while it moved, and that still goes on.
-        let glides = |c: &(f64, f64, f64)| c.2 == self.rest && c.1.abs() > 1e-13 && t < c.0 + c.2;
+        let glides = |c: &(f64, f64, f64), t: f64, rest: f64| c.2 == rest && c.1.abs() > 1e-13 && t < c.0 + c.2;
+        let t = n as f64;
+        let mut speed = self.changes.iter().map(|c| there(c, t)).sum::<f64>();
+        let mut on_its_way = self.changes.iter().any(|c| glides(c, t, self.rest));
+        if let Some(old) = &self.old {
+            // The moment is the same: a `gap` of the new device after the release.
+            let t = t + self.gap - old.gap;
+            let its = old.changes.iter().map(|c| there(c, t)).sum::<f64>();
+            speed += its;
+            // Rule 57a: that one counts like a glide as long as it moves, also when it never let go.
+            on_its_way |= its.abs() > 1e-13;
+        }
         // A rounding error isn't a movement.
         let speed = if speed.abs() < 1e-13 { 0.0 } else { speed * self.card };
-        (speed, if self.changes.iter().any(glides) { self.rest } else { self.smooth })
+        (speed, if on_its_way { self.rest } else { self.smooth })
     }
 
     fn stand(&mut self, n: u64) {
@@ -217,6 +265,7 @@ impl Way {
         self.total = self.settled;
         self.base = self.settled;
         self.changes.clear();
+        self.old = None;
     }
 
     /// The reports of one frame. Says whether one of them counted.
@@ -229,8 +278,13 @@ impl Way {
                 continue;
             }
             counted = true;
+            if hand.touch > self.touch && hand.on && self.next.is_some() {
+                // What came before it at this frame belongs to the hand that leaves.
+                self.line_to(line.take());
+                self.hand_over(hand.at);
+            }
             if hand.touch > self.touch && self.on {
-                self.base = self.total;
+                self.base = line.map_or(self.total, |(_, to)| to);
             }
             let t = hand.at as f64;
             let to = self.base + hand.gone;
@@ -250,16 +304,33 @@ impl Way {
                 line = Some((t, to));
             }
         }
-        if let Some((t, to)) = line {
-            let from = self.last.unwrap_or(f64::MIN).max(t - self.gap);
-            if to != self.total {
-                let speed = (to - self.total) / (t - from);
-                self.changes.extend([(from, speed, self.smooth), (t, -speed, self.smooth)]);
-            }
-            (self.last, self.total) = (Some(t), to);
-        }
+        self.line_to(line);
         counted
     }
+
+    /// Rule 56: a straight line to the last report of a frame.
+    fn line_to(&mut self, line: Option<(f64, f64)>) {
+        let Some((t, to)) = line else { return };
+        let from = self.last.unwrap_or(f64::MIN).max(t - self.gap);
+        if to != self.total {
+            let speed = (to - self.total) / (t - from);
+            self.changes.extend([(from, speed, self.smooth), (t, -speed, self.smooth)]);
+        }
+        (self.last, self.total) = (Some(t), to);
+    }
+}
+
+impl Leaving {
+    /// How much further than its reports the track is at `t` because of this hand: less than nothing, until all is heard.
+    fn heard(&self, t: f64) -> f64 {
+        self.behind + self.changes.iter().map(|c| c.1 * gone_soft(t - self.gap - c.0, c.2)).sum::<f64>()
+    }
+}
+
+/// Whether everything that these changes do has been heard at `n`.
+fn all_over(changes: &[(f64, f64, f64)], gap: f64, n: u64) -> bool {
+    // A rounding error isn't a movement.
+    changes.iter().all(|c| c.1.abs() < 1e-13 || n as f64 + 1e-6 >= c.0 + gap + c.2)
 }
 
 /// What was heard at one frame: the place, the loop and the lap.
@@ -1166,7 +1237,7 @@ impl Room {
                 take.real.push(model.real(n));
                 take.under.push(model.under);
                 // Without `smooth` the volume jumps, and the model only knows it between two frames.
-                take.busy[i] |= model.under && model.way.smooth == 0.0;
+                take.busy[i] |= model.under && model.way.is_raw();
                 if !model.plays() && !model.under {
                     take.busy[i] = true;
                 }

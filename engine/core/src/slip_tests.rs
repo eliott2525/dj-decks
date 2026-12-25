@@ -504,3 +504,31 @@ fn a_sound_that_falls_keeps_the_hand_of_another_device() {
         assert!((two[1] - two[0]).abs() < 0.05, "from {} to {} at {n}", two[0], two[1]);
     }
 }
+
+/// Rules 57a and 59: a hand taps the wheel while the way of another device still goes to its rest, and that way is at the speed of
+/// the deck. The deck's own speed comes back while the other one goes, however short the times of the second device are.
+#[test]
+fn a_tap_after_another_device_brings_no_jump_of_the_speed() {
+    let track = Track::from_frames(RATE, &note(200_000));
+    for first in [SLOW, FAST] {
+        for second in [Wheel { gap: 0.5, smooth: 0.0 }, FAST, SLOW] {
+            for lets_go in [false, true] {
+                let mut hands = even(1, 10_000, 12_000, 1.0);
+                if lets_go {
+                    hands.push((12_000, 1, 2000.0 / 48_000.0, false));
+                }
+                hands.extend([(12_010, 2, 0.0, true), (12_058, 2, 0.0, false)]);
+                let (_, status) = play_wheels(&track, &[], &hands, &[(0, first), (12_010, second)], 20_000);
+                let places: Vec<f64> = status[12_000..16_000].iter().map(|status| status.position).collect();
+                let speeds: Vec<f64> = places.windows(2).map(|two| two[1] - two[0]).collect();
+                let name = format!("{first:?}, {second:?}, lets go {lets_go}");
+                for (n, two) in speeds.windows(2).enumerate() {
+                    assert!((two[1] - two[0]).abs() < 0.02, "{name}: from {} to {} at {n}", two[0], two[1]);
+                }
+                let most = speeds.iter().fold(0.0, |most: f64, speed| most.max(*speed));
+                println!("{name}: at most {most}");
+                assert_eq!(speeds[speeds.len() - 1], 1.0);
+            }
+        }
+    }
+}

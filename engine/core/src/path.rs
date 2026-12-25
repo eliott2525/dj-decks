@@ -685,7 +685,12 @@ impl Path {
         }
         if let Some(old) = self.old.as_ref().filter(|_| self.old_moves) {
             // Its own window is at the same place in time a `gap` of ours later.
-            speed += old.letting_go(at + self.gap_frames - old.gap_frames).0;
+            let its = old.letting_go(at + self.gap_frames - old.gap_frames).0;
+            speed += its;
+            if its != 0.0 {
+                // It is still on its way, so this release takes as long as after a glide (rule 59).
+                over = self.rests.span;
+            }
         }
         (speed, at + self.gap_frames, over)
     }
