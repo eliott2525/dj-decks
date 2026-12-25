@@ -298,34 +298,76 @@ class Verdicts(unittest.TestCase):
                 event["look"]["players"][0][count] += more
             self.assertEqual(self.GAP not in wrong(plan, events), right, (kind, who, count, more))
 
-    def test_a_block_that_is_lost_once_on_a_restless_computer(self):
-        plan = small.plan(SONGS, 60)
-        # The card misses blocks at these moments. The computer was seen standing still at the first `seen` of them.
-        def restless(moments, seen, count="left_out", more=1):
-            events = evening(plan)
-            for number, at in enumerate(moments):
-                if number < seen:
-                    events.append({"at": at, "what": "stands", "cpu": 0, "late": 0.006})
-                for event in self.seen(events, at, 61):
-                    event["look"][count] += 1 if number < seen else more
-            return sorted(events, key=lambda event: event["at"])
+    def restless(self, plan, stands, unseen, count="left_out", more=1):
+        """The card misses a block at each of these moments. The computer was seen standing still at the first ones only."""
+        events = evening(plan) + [{"at": at, "what": "stands", "cpu": 0, "late": 0.006} for at in stands]
+        for event in events:
+            if event["what"] == "seen":
+                event["look"][count] += sum(at <= event["at"] for at in stands) + more * sum(at <= event["at"] for at in unseen)
+        return sorted(events, key=lambda event: event["at"])
 
-        moments = [2.01 + 2 * number for number in range(verdict.ONE_OF + 1)]
+    def judged(self, plan, events, what, at, lasts):
+        """What the verdict says when the judge has found this in the same evening."""
+        judge = {"what": what, "right": False, "measured": "", "at": at, "lasts": lasts}
+        found = {"lives": [{"folder": "mixer-1", "right": True, "blocks": 1, "different": 0, "odd": 0}], "judge": {"later": 60.0, "checks": [judge]}, "players": []}
+        return verdict.replayed(found, verdict.Evening(plan, events))[-1].right
+
+    def test_a_block_that_is_lost_once_on_a_restless_computer(self):
+        plan = small.plan(SONGS, 60 * verdict.MINUTES)
+        # Once in each of so many minutes.
+        stands, block = [60 * minute + 10.01 for minute in range(verdict.MINUTES)], 128 / 48_000
         for count in ("left_out", "late"):
-            found = self.assertWrong(self.GAP, restless(moments, verdict.ONE_OF, count), None, plan)
+            found = self.assertWrong(self.GAP, self.restless(plan, stands, [42.01], count), None, plan)
             # What nobody can explain is told first.
             self.assertTrue(found.startswith("0:42.0 "), found)
             self.assertIn("stood still all the time", found.split(";")[0])
-        found = self.assertWrong(self.GAP, restless(moments[1:], verdict.ONE_OF - 1), False, plan)
+        found = self.assertWrong(self.GAP, self.restless(plan, stands[1:], [42.01]), False, plan)
         self.assertTrue(found.startswith("0:42.0 ") and "still" not in found.split(";")[0], found)
-        # On a quiet computer, one is enough. Three at once are no short standstill.
-        self.assertWrong(self.GAP, restless(moments[:1], 0), False, plan)
-        self.assertWrong(self.GAP, restless(moments, verdict.ONE_OF, more=3), False, plan)
-        # The judge hears the same block, and only one: 128 frames are 2.7 ms.
-        for seen, lasts, right in [(verdict.ONE_OF, 0.0027, None), (verdict.ONE_OF, 0.0054, False), (verdict.ONE_OF - 1, 0.0027, False)]:
-            judge = {"what": verdict.BLOCKS, "right": False, "measured": "", "at": [moments[-1]], "lasts": [lasts]}
-            found = {"lives": [{"folder": "mixer-1", "right": True, "blocks": 1, "different": 0, "odd": 0}], "judge": {"later": 60.0, "checks": [judge]}, "players": []}
-            self.assertIs(verdict.replayed(found, verdict.Evening(plan, restless(moments, seen)))[-1].right, right, (seen, lasts))
+        for some, unseen, more in [
+            # A quiet computer, many of them within one minute, a second one, and three blocks at once.
+            ([], [42.01], 1), ([10.01 + number / 5 for number in range(100)], [42.01], 1), (stands, [42.01, 52.01], 1), (stands, [42.01], 3),
+        ]:
+            self.assertWrong(self.GAP, self.restless(plan, some, unseen, more=more), False, plan)
+        # The judge has heard the same block, and no other one.
+        events = self.restless(plan, stands, [42.01])
+        for at, lasts, right in [([42.0], block, None), ([42.0], 2 * block, False), ([41.99, 42.0], block, False), ([43.0], block, False), ([70.01, 42.0], block, None)]:
+            self.assertIs(self.judged(plan, events, verdict.BLOCKS, at, [lasts] * len(at)), right, (at, lasts))
+        self.assertIs(self.judged(plan, self.restless(plan, stands[1:], [42.01]), verdict.BLOCKS, [42.0], [block]), False)
+
+    def test_a_standstill_while_nobody_asked_explains_only_its_own_block(self):
+        plan = small.plan(SONGS, 60, small.failure(10, "hands", None, 30))
+        events = self.restless(plan, [11.01], [35.01])
+        for at, right in [(11.0, None), (35.0, False)]:
+            self.assertIs(self.judged(plan, events, verdict.BLOCKS, [at], [128 / 48_000]), right, at)
+        # What is lost after they are back has another reason.
+        self.assertWrong(self.GAP, self.restless(plan, [11.01], [40.51]), False, plan)
+
+    def test_the_mixer_knows_that_it_was_woken_up_too_late(self):
+        plan = small.plan(SONGS, 60)
+        # What the mixer has counted since these moments. Nobody saw the computer stand still.
+        def counted(*news):
+            events = evening(plan)
+            for event in events:
+                if event["what"] == "seen":
+                    event["look"]["overslept"] = 0
+                    for since, counts in news:
+                        for name, more in counts.items():
+                            event["look"][name] += more if event["at"] >= since else 0
+            return events
+
+        one = {"left_out": 1, "overslept": 1}
+        for news, right in [
+            ([(20, one)], None), ([(20, {"late": 1, "overslept": 1})], None), ([(20, {"left_out": 2, "late": 1, "overslept": 3})], None),
+            # The reason can be read one answer earlier, and never later.
+            ([(20, {"overslept": 1}), (20.05, {"left_out": 1})], None),
+            ([(20, {"left_out": 1}), (20.05, {"overslept": 1})], False),
+            # It explains no other block.
+            ([(20, one), (30, {"late": 1})], False), ([(20, {"left_out": 2, "overslept": 1})], False),
+        ]:
+            self.assertWrong(self.GAP, counted(*news), right, plan)
+        # The judge has found the same block, or more than the mixer has counted.
+        for at, lasts, right in [([20.0], 0.0027, None), ([20.0], 0.0054, False), ([19.99, 20.0], 0.0027, False), ([30.0], 0.0027, False)]:
+            self.assertIs(self.judged(plan, counted((20, one)), verdict.BLOCKS, at, [lasts] * len(at)), right, (at, lasts))
 
     def test_a_computer_that_was_busy(self):
         plan = small.plan(SONGS, 20, small.failure(10, "busy", None, 2))
@@ -351,10 +393,11 @@ class Verdicts(unittest.TestCase):
               "memory": {"allocations": 0}, "sound": {"broken": 0}, "card_errors": {"xruns": 0, "other": 0}}
     ENDED = "Each program ended as it should, and no player says that something was wrong"
 
-    def ended(self, plan, *odd, stands=(), mount=None, **said):
+    def ended(self, plan, *odd, stands=(), waits=(), mount=None, **said):
         """An evening in which these ended with another code, (who, life, code), and with a change in what B says at its last end.
         The report of a player that ended with 2 is lost."""
         events = [*evening(plan), *({"at": at, "what": "stands", "cpu": 0, "late": late} for at, late in stands)]
+        events += [{"at": at, "what": "waits", "who": who, "late": late} for at, who, late in waits]
         next(one for one in events if one["what"] == "set")["mount"] = mount
         ends = {(one["who"], one["life"]): one for one in events if one["what"] == "ends"}
         for who, life, code in odd:
@@ -394,6 +437,15 @@ class Verdicts(unittest.TestCase):
         self.assertIsNone(self.ended(plan, code, late=slow, stands=[(30.0, 0.006)])[self.ENDED].right)
         self.assertEqual(self.ended(small.plan(SONGS, 60, small.failure(20, "freeze", "B")), code, late=slow), {})
         self.assertIs(self.ended(small.plan(SONGS, 60, small.failure(20, "freeze", "A")), code, late=slow)[self.ENDED].right, False)
+        # A press alone has 1 ms to spare. A thread of this player has to have waited for that, in the same life.
+        plan = small.plan(SONGS, 60, small.failure(20, "crash", "B"))
+        press = lambda *waits, **stands: self.ended(plan, ("B", 2, 1), late=late(presses=1), waits=waits, **stands)[self.ENDED].right
+        self.assertIsNone(press((21.1, "B", 0.0012)))
+        self.assertIsNone(press(stands=[(21.1, 0.003)]))
+        for waits in [], [(21.1, "B", 0.0009)], [(21.1, "A", 0.0012)], [(19.0, "B", 0.0012)]:
+            self.assertIs(press(*waits), False, waits)
+        self.assertIs(self.ended(plan, ("B", 2, 1), late=slow, waits=[(21.1, "B", 0.0012)])[self.ENDED].right, False)
+        plan = small.plan(SONGS, 60)
         # It counts more late blocks than it lists.
         self.assertIn("7 more late blocks", self.ended(plan, code, late=late(blocks=7))[self.ENDED].measured)
 
@@ -405,6 +457,11 @@ class Verdicts(unittest.TestCase):
         self.assertIs(found[what].right, False)
         self.assertIsNone(self.ended(plan, ("B", 1, 1), late=late(45.0), stands=[(44.9, 0.01)])[what].right)
         self.assertEqual(self.ended(plan, ("B", 1, 1), late=late(10.5)), {})
+        # It was frozen just after a block had begun, which was ready 1 s later. Without that it has no reason.
+        middle = lambda took: {**late(9.9 - 0.004), "events": [{"at": 10.1 - 0.02, "blocks": 1, "took_us": took}]}
+        for took, reasons in [(1_005_000.0, []), (5_000.0, [False])]:
+            found = self.ended(plan, ("B", 1, 1), late=middle(took))
+            self.assertEqual([one.right for name, one in found.items() if name == what], reasons, took)
         # A cable that is out makes nobody late.
         self.assertIs(self.ended(plan, ("B", 1, 1), late=late(20.5))[what].right, False)
 
@@ -427,6 +484,10 @@ class Verdicts(unittest.TestCase):
         self.assertIs(self.replayed().right, True)
         self.assertIs(self.replayed(lives=[{"folder": "mixer-1", "right": False, "blocks": 9, "different": 1, "odd": 0}]).right, False)
         self.assertIs(self.replayed(lives=[]).right, False)
+        # Nobody has kept what the card got, so nothing was compared.
+        found = self.replayed(lives=[{"folder": "mixer-1", "right": True, "compared": False, "blocks": 9, "different": 0, "odd": 0}])
+        self.assertIsNone(found.right)
+        self.assertIn("from mixer-1", found.measured)
         # It can find something that is in none of its checks.
         self.assertIn("has no end", self.replayed(right=False, wrong=["the file 'events.jsonl' has no end"]).measured)
         self.assertIs(self.replayed(right=False, wrong=[]).right, False)
@@ -455,7 +516,7 @@ class Verdicts(unittest.TestCase):
         self.assertIsNone(self.replayed((), {**one(gap), "right": True, "measured": "NOT LOOKED AT, because it was never calm"}).right)
         self.assertIsNone(self.replayed(both, one(gap, at=[25.1, 35.0], lasts=[0.0, 0.0])).right)
         # Its clock is 3 s ahead here, and everybody else tells the time of the set.
-        self.assertTrue(self.replayed(both, one(gap)).measured.startswith("2 times, at 0:25.0 A; at 0:35.0 B"))
+        self.assertTrue(self.replayed(both, one(gap)).measured.startswith("2 times, at 0:25.000 A; at 0:35.000 B"))
         for stands, judge in [
             ([], one(gap)), (both[:1], one(gap)), ([(55.0, 0.5)], one(gap)), ([(25.0, 0.003), (35.0, 0.003)], one(gap)),
             # A wrong number needs no time.
@@ -726,6 +787,7 @@ class Sets(unittest.TestCase):
             self.assertEqual(list(map(json.loads, file)), one.log.events)
         with open(os.path.join(folder, "samples.jsonl")) as file:
             samples = list(map(json.loads, file))
+        self.looks = [event["look"] for event in one.log.events if event["what"] == "seen"]
         failures, checks = verdict.judge(plan, one.log.events, samples, reports(one))
         self.said = verdict.table(failures) + "\n" + "\n".join(map(str, checks))
         # What a busy computer has done isn't a fault of anybody.
@@ -740,6 +802,8 @@ class Sets(unittest.TestCase):
         )  # fmt: skip
         self.assertEqual(found, {}, self.said)
         self.assertEqual(self.said.count("later the mixer says"), 6, self.said)
+        # Twice the mixer was frozen for more than 200 blocks, and at least once while its thread slept. Then it knows the reason.
+        self.assertTrue(any(look["overslept"] > 200 for look in self.looks), self.looks[-1])
 
     def test_a_program_that_ends_without_a_plan(self):
         for who in ("A", "mixer"):
