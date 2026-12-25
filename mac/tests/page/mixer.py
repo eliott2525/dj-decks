@@ -173,7 +173,7 @@ def test_the_headphones_button(page):
     assert sent(page) == [{'control': 'cue', 'deck': 1, 'value': 1}]
     # The output plays only the room. The window says so once.
     expect(sheet).to_be_visible()
-    expect(page.locator('.rule')).to_have_text('Deck B is on for the headphones, but this output plays only the room.')
+    expect(page.locator('.rule[role=status]')).to_have_text('Deck B is on for the headphones, but this output plays only the room.')
     page.keyboard.press('Escape')
     expect(sheet).to_be_hidden()
     hear.click()
@@ -246,6 +246,7 @@ def test_the_question_before_the_headphones_mix(page):
     sure.get_by_text('Yes, only my headphones').click()
     expect(goes).to_contain_text('Phones, silent')
     assert sent(page, 'mixListen') == [{'to': 'phones', 'alone': opened}]
+    picture(page, 'headphones')
     # It is asked once for each output.
     page.locator('.plays [data-to=split]').click()
     expect(sure).to_be_hidden()
@@ -326,6 +327,34 @@ def test_the_top_bar_has_room_for_everything(page):
                 assert named(page, 'Volume, deck A').bounding_box()['height'] >= 80, (view, width)
 
 
+@opens(before=BOTH, begins=SHOWN)
+def test_nothing_in_a_strip_lies_on_something_else(page):
+    page.evaluate("""() => Object.assign(pretend.desk.controls, { echo: [1, 0], echoAmount: .5, low: [-1, 0], filter: [0, .4],
+        fader: [.7, .6], gain: [.2, 0], blend: .4, cue: [0, 1] })""")
+    for width, height in [(960, 560), (1180, 760), (1440, 900), (1728, 1080)]:
+        page.set_viewport_size({'width': width, 'height': height})
+        for view in ['two', 'one', 'music']:
+            page.evaluate('view => app.show(view)', view)
+            page.wait_for_timeout(120)
+            picture(page, f'{width}-{view}')
+            over = page.evaluate("""() => {
+                const wrong = []
+                for (const strip of document.querySelectorAll('.chan')) {
+                    const all = strip.getBoundingClientRect()
+                    if (!all.width) continue
+                    const parts = [...strip.querySelectorAll('.gain svg, .turns svg, .turns small, .fader, .hear, .level')].map(one => [one, one.getBoundingClientRect()])
+                    for (const [n, [one, a]] of parts.entries()) {
+                        if (a.top < all.top - 1 || a.bottom > all.bottom + 1) wrong.push(one.outerHTML.slice(0, 60) + ' leaves the strip')
+                        for (const [other, b] of parts.slice(n + 1))
+                            if (Math.min(a.right, b.right) - Math.max(a.left, b.left) > .5 && Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top) > .5)
+                                wrong.push(one.outerHTML.slice(0, 60) + ' lies on ' + other.outerHTML.slice(0, 60))
+                    }
+                }
+                return wrong
+            }""")
+            assert not over, (width, height, view, over)
+
+
 @opens(size=(960, 560), before=BOTH, begins=SHOWN)
 def test_what_the_output_plays_is_never_cut(page):
     page.evaluate('() => { pretend.desk.late = 1234 }')
@@ -339,10 +368,12 @@ def test_what_the_output_plays_is_never_cut(page):
     page.evaluate('() => { pretend.desk.controls.cue[0] = 1 }')
     expect(below).to_have_text('Phones, no room')
     assert below.evaluate('one => one.scrollWidth <= one.clientWidth')
-    page.evaluate('() => { pretend.desk.output = null }')
+    page.evaluate('() => { pretend.desk.output = null; pretend.desk.trouble = "Headphones was disconnected or changed." }')
     expect(below).to_have_text('Choose an output')
     assert below.evaluate('one => one.scrollWidth <= one.clientWidth')
     # Everything of the sheet can be reached in the lowest window.
+    expect(page.locator('.sheet.out')).to_be_visible()
+    picture(page, 'lost-small')
     box = page.locator('.sheet.out').bounding_box()
     assert box['x'] >= 0 and box['y'] + box['height'] <= 560
 
@@ -375,6 +406,9 @@ def test_what_the_program_does_not_have_is_not_shown(page):
     expect(named(page, 'Low, deck A')).to_have_count(1)
     expect(named(page, 'Filter, deck A')).to_have_count(0)
     expect(page.locator('.effects')).to_be_hidden()
+    # The rest stays beside the buttons of the screens.
+    goes, screens = page.locator('.goes').bounding_box(), page.locator('#screens').bounding_box()
+    assert 0 <= screens['x'] - goes['x'] - goes['width'] < 30, (goes, screens)
 
 
 @opens(before=BOTH, begins=SHOWN)

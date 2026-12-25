@@ -1,4 +1,4 @@
-"""The mixer of the new window with the real program behind it: python tests/outputs.py
+"""The mixer of the new window with the real program behind it: python tests/outputs.py [part]
 
 It measures each channel of the program's pretend sound cards while a hand is on the window. What the window does with a
 pretend program is in tests/page/mixer.py. DECKS_CHROME is the path of a Chrome to use in place of WebKit.
@@ -6,7 +6,9 @@ pretend program is in tests/page/mixer.py. DECKS_CHROME is the path of a Chrome 
 import asyncio
 import os
 from pathlib import Path
+import sys
 import tempfile
+import traceback
 from playwright.async_api import async_playwright, expect
 import mix
 
@@ -45,58 +47,77 @@ async def until(page, expression, seconds=8):
 
 
 class Session(mix.Session):
+    """One program with its window. Deck A has a low, loud note, and deck B a high one that is half as loud."""
+
+    async def begin(self, browser, root):
+        folder = Path(root) / 'source'
+        folder.mkdir()
+        mix.sound(folder / 'Alpha.wav', 90, 120, 110.25, .8)
+        mix.sound(folder / 'Beta.wav', 90, 125, 441, .4)
+        await self.start(browser, root)
+        page = self.page
+        await self.ask('choose')
+        ids = {track['title']: track['id'] for track in (await self.ask('list'))['tracks']}
+        for title, bpm in [('Alpha', 120), ('Beta', 125)]:
+            await self.ask('edit', id=ids[title], field='grid', value={'first': 0, 'bpm': bpm, 'bar': True})
+        await self.open()
+        self.goes, self.sheet, self.sure = page.locator('.goes'), page.locator('.sheet.out'), page.locator('.sure')
+        self.news = page.locator('.news')
+        self.yes = self.sure.get_by_text('Yes, only my headphones')
+        await page.evaluate('ids => app.load(0, ids.Alpha).then(() => app.load(1, ids.Beta))', ids)
+        await expect(self.goes).to_contain_text('Test headphones')
+        await expect(self.goes).to_contain_text('Room')
+        near(await self.heard(), 0, 0, 0, 0)
+        return self
+
     async def open(self):
         self.waiting.clear()
         await self.page.goto((APP / 'window/index.html').as_uri())
         await until(self.page, 'app.ready && app.state')
 
+    def place(self, name):
+        return self.page.locator('.places button', has_text=name)
 
-async def outputs(browser, root):
-    folder = Path(root) / 'source'
-    folder.mkdir()
-    mix.sound(folder / 'Alpha.wav', 90, 120, 110.25, .8)
-    mix.sound(folder / 'Beta.wav', 90, 125, 441, .4)
-    s = await Session().start(browser, root)
-    page = s.page
-    await s.ask('choose')
-    ids = {track['title']: track['id'] for track in (await s.ask('list'))['tracks']}
-    for title, bpm in [('Alpha', 120), ('Beta', 125)]:
-        await s.ask('edit', id=ids[title], field='grid', value={'first': 0, 'bpm': bpm, 'bar': True})
-    await s.open()
+    def plays(self, to):
+        return self.page.locator(f'.plays [data-to={to}]')
 
-    async def play(deck, on=True):
-        state = await page.evaluate('deck => app.ask().then(app.ask).then(() => app.decks[deck].state)', deck)
-        if (state == 'playing') != on:
-            await page.evaluate("deck => app.press(deck, 'play')", deck)
+    async def play(self, deck):
+        """Only if it doesn't play already."""
+        if await self.page.evaluate('deck => app.ask().then(app.ask).then(() => app.decks[deck].state)', deck) != 'playing':
+            await self.page.evaluate("deck => app.press(deck, 'play')", deck)
 
-    async def picture(name):
+    async def cue_b(self):
+        """The next song plays, and only in the headphones. Its volume is closed. The window offers a way for them."""
+        await self.play(1)
+        await named(self.page, 'Headphones, deck B').click()
+        await expect(self.sheet).to_be_visible()
+
+    async def chosen(self, name):
+        """A click on an output, and Play. Whatever was there before, the room hears nothing of B."""
+        await self.place(name).click()
+        await expect(self.goes).to_contain_text(name)
+        await expect(self.goes).to_contain_text('Room')
+        await self.play(1)
+        near(await self.heard(), 0, 0, 0, 0)
+
+    async def picture(self, name):
         if to := os.getenv('DECKS_PICTURES'):
-            await page.screenshot(path=str(Path(to) / f'mixer-{name}.png'))
+            await self.page.screenshot(path=str(Path(to) / f'mixer-{name}.png'))
 
-    goes, sheet, sure = page.locator('.goes'), page.locator('.sheet.out'), page.locator('.sure')
-    place = lambda name: page.locator('.places button', has_text=name)
-    plays = lambda to: page.locator(f'.plays [data-to={to}]')
-    yes = sure.get_by_text('Yes, only my headphones')
 
-    await page.evaluate('ids => app.load(0, ids.Alpha).then(() => app.load(1, ids.Beta))', ids)
-    await expect(goes).to_contain_text('Test headphones')
-    await expect(goes).to_contain_text('Room')
-    near(await s.heard(), 0, 0, 0, 0)
-    await play(0)
+async def headphones_and_room(s):
+    page, sure, plays = s.page, s.sure, s.plays
+    await s.play(0)
     room = await s.heard()
     near(room, .39, .39, 0, 0)
-
-    # The next song in the headphones. In the room, nobody hears it.
-    await play(1)
-    await named(page, 'Headphones, deck B').click()
-    await expect(sheet).to_be_visible()
+    await s.cue_b()
     cued = await s.heard()
     assert max(abs(a - b) for a, b in zip(room, cued)) < 1e-4, (room, cued)
     # A double-click asks the question and doesn't answer it.
     await plays('phones').dblclick()
     await expect(sure).to_contain_text('If a speaker plays Test headphones too, everyone hears your next song.')
     near(await s.heard(), .39, .39, 0, 0)
-    await picture('question')
+    await s.picture('question')
     await sure.get_by_text('No, keep the room').click()
     await expect(sure).to_be_hidden()
     near(await s.heard(), .39, .39, 0, 0)
@@ -109,23 +130,21 @@ async def outputs(browser, root):
     print('One question before the headphones mix. A double-click, No, and Enter twice leave the room as it is')
 
     await plays('phones').click()
-    await yes.click()
-    await expect(goes).to_contain_text('Phones, no room')
+    await s.yes.click()
+    await expect(s.goes).to_contain_text('Phones, no room')
     near(await s.heard(), .127, .127, 0, 0)
-    await picture('headphones')
+    await s.picture('headphones')
     await plays('split').click()
     await expect(sure).to_be_hidden()
     near(await s.heard(), .127, .39, 0, 0)
     for view in ['music', 'one', 'two']:
         await page.evaluate('view => app.show(view)', view)
         near(await s.heard(), .127, .39, 0, 0)
-    await goes.click()
-    await expect(sheet).to_be_visible()
     await plays('room').click()
     near(await s.heard(), .39, .39, 0, 0)
     print('Headphones mix, Split, all three screens, and Room: each output channel has what the window says')
 
-    # The transition: B comes in, its bass is swapped, A goes.
+    # The transition: B comes in, the bass of A goes, and then all of A.
     await page.keyboard.press('Escape')
     await named(page, 'Volume, deck B').press('End')
     both = await s.heard()
@@ -137,85 +156,8 @@ async def outputs(browser, root):
     await drag(page, 'Volume, deck A', 0, -400)
     near(await s.heard(), .2, .2, 0, 0)
     print('A transition with the mouse:', [round(heard[0], 3) for heard in [room, both, swapped]], 'and then only B')
-    await expect(named(page, 'Filter, deck A')).to_have_count(0)
-
-    # Four channels: the headphones have a way of their own.
-    await goes.click()
-    await place('Test interface').click()
-    await expect(goes).to_contain_text('Test interface')
-    for to in ['phones', 'split']:
-        await expect(plays(to)).to_be_disabled()
-    await plays('separate').click()
-    await expect(goes).to_contain_text('Room and phones')
-    near(await s.heard(), .2, .2, .127, .127)
-    await page.keyboard.press('Escape')
-    await named(page, 'Volume, deck B').press('Home')
-    near(await s.heard(), 0, 0, .127, .127)
-    await picture('separate')
-
-    # From here on, B is only in the headphones. Whatever happens to the card, the room must not get it.
-    async def lost(name, **change):
-        await s.ask('mixTest', **change)
-        await expect(sheet).to_be_visible()
-        await expect(goes).to_contain_text('No sound')
-        await expect(page.locator('.news')).to_have_text(f'{name} was disconnected or changed. Both decks are paused. Choose where the sound goes.')
-        await expect(page.locator('.plays')).to_be_hidden()
-        near(await s.heard(1.2), 0, 0, 0, 0)
-
-    async def chosen(name):
-        await place(name).click()
-        await expect(goes).to_contain_text(name)
-        await expect(goes).to_contain_text('Room')
-        await play(1)
-        near(await s.heard(), 0, 0, 0, 0)
-
-    await lost('Test interface', device='interface', channels=2)
-    await picture('lost')
-    await chosen('Test interface')
-    await expect(sheet).to_be_visible()
-    await plays('phones').click()
-    near(await s.heard(), 0, 0, 0, 0)
-    # The cable is pulled while the question is open.
-    await s.ask('mixTest', device='interface', plugged=False)
-    await expect(sure).to_be_hidden()
-    await expect(goes).to_contain_text('No sound')
-    await s.ask('mixTest', device='interface', plugged=True)
-    await expect(place('Test interface')).to_be_visible()
-    near(await s.heard(1.2), 0, 0, 0, 0)
-    await chosen('Test speakers')
-    await goes.click()
-    await expect(plays('phones')).to_be_disabled()
-    await expect(plays('phones')).to_contain_text('is a loudspeaker')
-    await picture('speakers')
-    print('Fewer channels, a pulled cable, and the cable back: silent each time, until an output is chosen. Then the room')
-
-    # Another rate: the headphones mix ends, the deck plays on, and the window keeps saying so.
-    await place('Test headphones').click()
-    await plays('phones').click()
-    await yes.click()
-    near(await s.heard(), .127, .127, 0, 0)
-    await page.keyboard.press('Escape')
-    await s.ask('mixTest', device='ears', rate=48000)
-    await expect(goes).to_have_class('goes unread')
-    near(await s.heard(), 0, 0, 0, 0)
-    await goes.click()
-    await expect(page.locator('.news')).to_contain_text('You hear the room again, without Cue.')
-    await place('Test headset in a call').click()
-    await expect(page.locator('.news')).to_contain_text('16 kHz')
-    await expect(page.locator('.news')).to_contain_text('The sound still goes to Test headphones.')
-    await picture('refused')
-
-    for device in ['speakers', 'interface', 'call', 'ears']:
-        await s.ask('mixTest', device=device, plugged=False)
-    await expect(page.locator('.places')).to_have_text('No output is connected. Connect one, and it appears here.')
-    await s.ask('mixTest', device='ears', plugged=True)
-    near(await s.heard(1.2), 0, 0, 0, 0)
-    await place('Test headphones').click()
-    await named(page, 'Volume, deck B').press('End')
-    near(await s.heard(), 0, 0, 0, 0)
-    await play(1)
-    near(await s.heard(), .2, .2, 0, 0)
-    print('A refused headset, no output at all, and one that comes back: the window says it, and nothing starts by itself')
+    there = await page.evaluate("'filter' in app.state.controls")
+    await expect(named(page, 'Filter, deck A')).to_have_count(int(there))
 
     # WebKit starts its page again. The controls stand where the program has them.
     await s.open()
@@ -223,18 +165,110 @@ async def outputs(browser, root):
     await expect(named(page, 'Low, deck A')).to_have_attribute('aria-valuetext', 'Off')
     await expect(named(page, 'Headphones, deck B')).to_have_attribute('aria-pressed', 'true')
     near(await s.heard(), .2, .2, 0, 0)
-    await s.quit()
     print('A new page finds every control where it was')
 
 
-async def run():
+async def cables(s):
+    """B is only in the headphones. Whatever happens to the sound card, the room must not get it."""
+    page, plays = s.page, s.plays
+    await s.cue_b()
+    await s.place('Test interface').click()
+    await expect(s.goes).to_contain_text('Test interface')
+    for to in ['phones', 'split']:
+        await expect(plays(to)).to_be_disabled()
+    await plays('separate').click()
+    await expect(s.goes).to_contain_text('Room and phones')
+    near(await s.heard(), 0, 0, .127, .127)
+    await page.keyboard.press('Escape')
+    await s.picture('separate')
+    print('Four channels: the headphones have 3 and 4, and the room hears nothing of them')
+
+    await s.ask('mixTest', device='interface', channels=2)
+    await expect(s.sheet).to_be_visible()
+    await expect(s.goes).to_contain_text('No sound')
+    await expect(s.news).to_have_text('Test interface was disconnected or changed. Both decks are paused. Choose where the sound goes.')
+    await expect(page.locator('.plays')).to_be_hidden()
+    near(await s.heard(1.2), 0, 0, 0, 0)
+    await s.picture('lost')
+    await s.chosen('Test interface')
+    # The headphones were in use, so the sheet stays and offers them.
+    await expect(s.sheet).to_be_visible()
+    await expect(s.news).to_have_text('The room plays on Test interface. Press Play to go on.')
+    await plays('phones').click()
+    await expect(s.sure).to_be_visible()
+    near(await s.heard(), 0, 0, 0, 0)
+    # The cable is pulled while the question is open.
+    await s.ask('mixTest', device='interface', plugged=False)
+    await expect(s.sure).to_be_hidden()
+    await expect(s.goes).to_contain_text('No sound')
+    await s.ask('mixTest', device='interface', plugged=True)
+    await expect(s.place('Test interface')).to_be_visible()
+    near(await s.heard(1.2), 0, 0, 0, 0)
+    await s.chosen('Test speakers')
+    await s.goes.click()
+    await expect(plays('phones')).to_be_disabled()
+    await expect(plays('phones')).to_contain_text('is a loudspeaker')
+    await s.picture('speakers')
+    print('Fewer channels, a pulled cable, and the cable back: silent each time, until an output is chosen. Then the room')
+
+
+async def changes(s):
+    page, plays = s.page, s.plays
+    await s.cue_b()
+    # Another rate: the headphones mix ends, the deck plays on, and the window keeps saying so.
+    await plays('phones').click()
+    await s.yes.click()
+    near(await s.heard(), .127, .127, 0, 0)
+    await page.keyboard.press('Escape')
+    await s.ask('mixTest', device='ears', rate=48000)
+    await expect(s.goes).to_have_class('goes unread')
+    near(await s.heard(), 0, 0, 0, 0)
+    await s.goes.click()
+    await expect(s.news).to_contain_text('You hear the room again, without Cue.')
+    await s.place('Test headset in a call').click()
+    await expect(s.news).to_contain_text('16 kHz')
+    await expect(s.news).to_contain_text('The sound still goes to Test headphones.')
+    await s.picture('refused')
+    print('Another rate and a refused headset: the window says it, and the room gets nothing of the headphones')
+
+    for device in ['speakers', 'interface', 'call', 'ears']:
+        await s.ask('mixTest', device=device, plugged=False)
+    await expect(page.locator('.places')).to_have_text('No output is connected. Connect one, and it appears here.')
+    await s.ask('mixTest', device='ears', plugged=True)
+    await expect(s.place('Test headphones')).to_be_visible()
+    near(await s.heard(1.2), 0, 0, 0, 0)
+    await s.place('Test headphones').click()
+    await expect(s.goes).to_contain_text('Room')
+    await named(page, 'Volume, deck B').press('End')
+    near(await s.heard(), 0, 0, 0, 0)
+    await s.play(1)
+    near(await s.heard(), .2, .2, 0, 0)
+    print('No output at all, and one that comes back: nothing starts by itself')
+
+
+async def run(names):
+    """Each part has a program and a window of its own, so they run beside each other."""
+    async def one(browser, part):
+        with tempfile.TemporaryDirectory() as root:
+            s = await Session().begin(browser, root)
+            try:
+                await part(s)
+                await s.quit()
+            except Exception:
+                print(f'FAILED  {part.__name__}\n{traceback.format_exc()}', flush=True)
+                await s.picture('failed-' + part.__name__)
+                return part.__name__
+
     chrome = os.getenv('DECKS_CHROME')
     async with async_playwright() as pw:
         browser = await (pw.chromium.launch(executable_path=chrome) if chrome else pw.webkit.launch())
-        with tempfile.TemporaryDirectory() as root:
-            await outputs(browser, root)
+        parts = [part for part in [headphones_and_room, cables, changes] if not names or part.__name__ in names]
+        failed = [name for name in await asyncio.gather(*(one(browser, part) for part in parts)) if name]
         await browser.close()
+    if failed:
+        sys.exit('Failed: ' + ', '.join(failed))
+    print(f'Nothing failed in {len(parts)} parts')
 
 
 if __name__ == '__main__':
-    asyncio.run(run())
+    asyncio.run(run(sys.argv[1:]))
