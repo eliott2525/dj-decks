@@ -83,6 +83,8 @@ impl Drop for Usb {
 fn run(mut link: Link, mut find: impl FnMut() -> Option<Port>, orders: &Sender<Order>, stop: &AtomicBool) {
     let mut open: Option<(Port, Option<SyncSender<[u8; Orders::SIZE]>>)> = None;
     let mut looked: Option<Nanos> = None;
+    // The board that is open gave a message.
+    let mut spoke = false;
     let mut bytes = [0; SIZE + 1];
     while !stop.load(Ordering::Relaxed) {
         let Some((port, lights)) = &mut open else {
@@ -93,7 +95,7 @@ fn run(mut link: Link, mut find: impl FnMut() -> Option<Port>, orders: &Sender<O
                     log(&format!("found at {}", port.path().display()));
                     link.opened(clock::now());
                     let lights = writer(&port);
-                    open = Some((port, lights));
+                    (open, spoke) = (Some((port, lights)), false);
                     continue;
                 }
             }
@@ -104,7 +106,10 @@ fn run(mut link: Link, mut find: impl FnMut() -> Option<Port>, orders: &Sender<O
         let mut gone = None;
         for _ in 0..MANY {
             match port.read(&mut bytes) {
-                Got::Message(many) => link.message(clock::now(), &bytes[..many]),
+                Got::Message(many) => {
+                    spoke = true;
+                    link.message(clock::now(), &bytes[..many]);
+                }
                 Got::Nothing => {
                     link.quiet(clock::now());
                     break;
@@ -119,7 +124,11 @@ fn run(mut link: Link, mut find: impl FnMut() -> Option<Port>, orders: &Sender<O
             link.closed(clock::now());
             log(&format!("the cable is out: {why}"));
             open = None;
-            looked = None;
+            // A cable that is out for a moment is found again at once. A board that opens and can't be read isn't opened
+            // again before the next look: that would be thousands of times a second.
+            if spoke {
+                looked = None;
+            }
         } else if let Some(to) = lights
             && let Some(bytes) = link.lights(clock::now())
         {
