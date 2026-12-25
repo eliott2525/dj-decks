@@ -192,8 +192,8 @@ impl Judge {
         }
         for c in Channel::ALL {
             let numbers = &self.numbers[index(c)];
-            if numbers.known && over.saturating_sub(numbers.last) > OVER {
-                remember(&mut self.away, (c, numbers.last, over));
+            if numbers.known && over.saturating_sub(numbers.came) > OVER {
+                remember(&mut self.away, (c, numbers.came, over));
             }
         }
         for (numbers, c) in self.numbers.iter().zip(Channel::ALL) {
@@ -749,6 +749,14 @@ mod tests {
         assert_eq!(absent(card(9.0), 50 * S, 100 * S), (false, vec![60.0], vec![40.0]));
     }
 
+    /// In a set without one calm moment nobody looked at the sound or the delay. That is no mistake, and no "yes" either.
+    #[test]
+    fn what_nobody_looked_at_is_no_yes() {
+        let text = Judge::new(48_000, Blocks { piece: 256, card: 128, late: 480 }).finish().to_string();
+        let lines = text.lines().filter(|line| line.contains("NOT LOOKED AT"));
+        assert_eq!(lines.map(|line| assert!(line.starts_with("?  "), "{line}")).count(), 3);
+    }
+
     /// A player that was started and never comes is missed, also when nobody has ever heard it.
     #[test]
     fn a_player_that_never_comes_is_found() {
@@ -769,6 +777,17 @@ mod tests {
             })
         };
         assert!(fails(80.0).right && !fails(8.0).right);
+        // A mixer that doesn't know its hands for long has no room for the pieces, and they have come all the same.
+        let comes = |until: u64| {
+            arrives(&|judge| {
+                starts(judge);
+                judge.piece(Channel::A, 0, &[[0.5; 2]; 256], 20 * S);
+                (200..until).for_each(|i| judge.comes(Channel::A, &[[0.5; 2]; 256], i * S / 10));
+                judge.piece(Channel::A, 256, &[[0.5; 2]; 256], 100 * S);
+            })
+        };
+        assert!(comes(1000).right);
+        assert_eq!(comes(500).at, [49.9]);
     }
 
     /// The mixer looks twenty times a second and says these things at these moments.
