@@ -13,6 +13,10 @@ const BEFORE: f64 = 0.05;
 /// The clock of a player is learned in about ten seconds (rule 102). And when the card stood still for less than the
 /// reserve holds, about 20 ms, the mixer reads a thousandth faster until the delay is right again. That needs 20 s.
 const LEARNS: usize = 30;
+/// What was lost has come back, and so many seconds later the delay is near its line. After so many more it is on it: the
+/// mixer goes some frames too far first.
+const NEAR: f64 = 2.0;
+const SETTLES: f64 = 10.0;
 /// How far the delay may be from its line, in frames: in one block, and on average over a minute of the set.
 const FAR: f32 = 240.0;
 const MEAN: f64 = 3.0;
@@ -406,21 +410,30 @@ impl Judge {
         gap.frames as f64 / f64::from(self.rate)
     }
 
-    /// Whether nothing has moved the delay of this player lately.
-    fn is_calm(&self, c: Channel, second: usize) -> bool {
-        let started = self.says_new(c, second);
-        // The delay comes back by a thousandth, 48 frames in a second. Whether they were lost for a reason isn't asked here.
-        let moment = second as f64;
-        let lost = |from: Nanos, to: Nanos, frames: f64| {
-            // After more than the reserve holds, about 20 ms, the sound starts again with the right delay.
-            let back = seconds(to) + frames.min(1000.0) * 1000.0 / f64::from(self.rate) + 2.0;
-            moment + 1.0 >= seconds(from) && moment <= back
+    /// From when until when the delay of this player comes back, because something was lost. Whether that had a reason isn't
+    /// asked here.
+    fn comes_back(&self, c: Channel) -> Vec<(f64, f64)> {
+        let left_out = self.left_out.iter().map(|(now, frames)| (*now, *now, *frames as f64));
+        let behind = self.waits.iter().filter(|event| event.channel == Some(c));
+        let mut lost: Vec<_> = left_out.chain(behind.map(|event| (event.from, event.now, event.size))).collect();
+        lost.sort_by_key(|(_, now, _)| *now);
+        // The delay comes back by a thousandth, 48 frames in a second. What is lost meanwhile has to wait for that. After more
+        // than the reserve holds, about 20 ms, the sound starts again with the right delay.
+        let needs = |frames: f64| frames * 1000.0 / f64::from(self.rate);
+        let mut back = 0.0_f64;
+        let mut until = |now: f64, frames: f64| {
+            back = (back.max(now) + needs(frames)).min(now + needs(1000.0));
+            back
         };
-        let behind = |event: &Event| event.channel == Some(c) && lost(event.from, event.now, event.size);
-        let left_out = self.left_out.iter().any(|(now, frames)| lost(*now, *now, *frames as f64));
-        let lost = left_out || self.waits.iter().any(behind);
-        !started
-            && !lost
+        lost.into_iter().map(|(from, now, frames)| (seconds(from), until(seconds(now), frames))).collect()
+    }
+
+    /// Whether nothing has moved the delay of this player lately. `back` is what [`Judge::comes_back`] says, and so many
+    /// seconds `later` it counts again.
+    fn is_calm(&self, c: Channel, second: usize, back: &[(f64, f64)], later: f64) -> bool {
+        let moment = second as f64;
+        !self.says_new(c, second)
+            && !back.iter().any(|(from, until)| moment + 1.0 >= *from && moment <= *until + later)
             && !self.failures.iter().any(|failure| {
                 let ends = (failure.at + failure.lasts) as usize + LEARNS;
                 explains(failure.what, Of::Loss(c)) && (failure.at as usize..=ends).contains(&second)
@@ -438,15 +451,18 @@ impl Judge {
         let (mut worst, mut most, mut minutes) = (0.0_f32, 0.0_f64, 0);
         for c in Channel::ALL {
             let all: &[Second] = &self.delays[index(c)];
+            let back = self.comes_back(c);
             for (minute, all) in all.chunks(60).enumerate() {
                 let (mut sum, mut blocks) = (0.0, 0_u64);
                 for (i, second) in all.iter().enumerate() {
                     let place = minute * 60 + i;
-                    if second.blocks == 0 || !self.is_calm(c, place) {
+                    if second.blocks == 0 || !self.is_calm(c, place, &back, NEAR) {
                         continue;
                     }
-                    sum += f64::from(second.sum);
-                    blocks += u64::from(second.blocks);
+                    if self.is_calm(c, place, &back, SETTLES) {
+                        sum += f64::from(second.sum);
+                        blocks += u64::from(second.blocks);
+                    }
                     worst = worst.max(second.worst.abs());
                     if second.worst.abs() > FAR {
                         far.add(place as Nanos * 1_000_000_000, || format!("{c:?} {:.0} frames", second.worst));
@@ -739,6 +755,30 @@ mod tests {
             silent(10 * S, 19 * S)(judge);
         };
         assert!(!wrong(two));
+    }
+
+    /// The delay after five lost blocks, from a real set on a computer that had no time. Each block takes 128 frames, and 48 of
+    /// them come back in a second. A mixer that never gets it right is still found.
+    #[test]
+    fn blocks_that_are_lost_one_after_the_other_need_more_time() {
+        const LOST: [f64; 5] = [40.291, 40.415, 41.965, 42.208, 43.356];
+        const FAR: [f32; 23] = [
+            152.7, 205.5, 382.5, 444.8, 443.8, 395.5, 348.2, 302.9, 256.0, 210.3, 164.0, 116.7, 69.0, 23.6, -3.6, -9.9,
+            -10.5, -10.2, -4.8, -5.5, -2.6, -3.0, -1.0,
+        ];
+        let is_right = |lost: &[f64], stays: f32| {
+            let mut judge = Judge::new(48_000, Blocks { piece: 256, card: 128, late: 480 });
+            judge.left_out = lost.iter().map(|now| ((now * 1e9) as Nanos, 128)).collect();
+            let far = |second: usize| second.checked_sub(40).map_or(0.0, |i| FAR.get(i).copied().unwrap_or(stays));
+            let second = |far: f32| Second { sum: far * 375.0, blocks: 375, worst: far };
+            judge.delays[0] = (0..180).map(|i| second(far(i))).collect();
+            judge.look_at_delays().map(|check| check.right)
+        };
+        assert_eq!(is_right(&LOST, 0.0), [true, true]);
+        assert_eq!(is_right(&LOST, 5.0), [false, true]);
+        assert_eq!(is_right(&LOST, 300.0), [false, false]);
+        assert_eq!(is_right(&LOST[..1], 0.0), [true, false]);
+        assert_eq!(is_right(&[], 0.0), [false, false]);
     }
 
     /// A mixer whose card never asks again looks as if the set were over, when only blocks are counted that came.
