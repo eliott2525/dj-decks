@@ -20,9 +20,9 @@ Check = namedtuple("Check", "what right measured")
 BACK, SAYS = 1.0, 0.5
 # A piece may come 10 ms late, and a block of the card lasts 2.7 ms. When a processor of the computer stood still for longer
 # than that, a gap says nothing about the programs. A piece is missed up to so many seconds later. A block is counted by the
-# mixer, and the hands ask it every 0.02 s.
+# mixer, and the hands ask it every 0.02 s. How long its threads had to wait is looked at as often, and maybe just after that.
 STOOD_PIECE, STOOD_BLOCK = 0.005, watch.LATE
-AROUND, JUST_BEFORE = 0.3, 0.06
+AROUND, JUST_BEFORE, JUST_AFTER = 0.3, 0.06, 0.025
 # A player that lost its place in the mixer is heard again so soon. Whatever is away for longer than that and the standstill
 # together has another reason.
 HEARD_AGAIN = 0.3
@@ -145,6 +145,8 @@ class Evening:
         self.mount = next((one.get("mount") for one in of("set")), None)
         # In a long set there can be a hundred thousand of them.
         self.stands = sorted((one["at"], one["late"]) for one in of("stands"))
+        # The same for the threads of one player, which excuses nobody else.
+        self.waits = {who: sorted((one["at"], one["late"]) for one in of("waits") if one["who"] == who) for who in "AB"}
         self.end = max((event["at"] for event in events), default=0.0)
         self.whole = any(event["whole"] for event in of("end"))
         self.times = [one["at"] for one in self.seen]
@@ -275,7 +277,7 @@ class Evening:
         # While nobody was connected, nobody asked.
         away = [one.begins for one in self.failures if one.kind == "hands" and one.begins is not None and one.begins <= at <= self._until(one) + BACK]
         since = min([at - JUST_BEFORE, *away])
-        return self.planned(at, CARD, since) or ("busy" if self.stood(since, at + 0.005) >= STOOD_BLOCK else None)
+        return self.planned(at, CARD, since) or ("busy" if self.stood(since, at + JUST_AFTER) >= STOOD_BLOCK else None)
 
     def reason(self, at, what):
         """Why this can be missing at this moment: `planned`, `busy` when the computer had no time, or None. `what` is `A`, `B`,
@@ -302,7 +304,9 @@ class Evening:
             slows = one.kind == "busy" or (one.kind, one.who) == ("freeze", who)
             if slows and one.begins is not None and one.begins - 0.01 <= until and self._until(one) + BACK >= since:
                 return "planned"
-        return "busy" if self.stood(since - AROUND, until + AROUND) > STOOD_PIECE else None
+        if self.stood(since - AROUND, until + AROUND) > STOOD_PIECE:
+            return "busy"
+        return "busy" if any(since - AROUND <= at <= until + AROUND and late >= STOOD_BLOCK for at, late in self.waits[who]) else None
 
     def was_full(self, who, life):
         """Whether the disk was full when this life of a player came to its end and wrote its report."""
@@ -591,12 +595,42 @@ def _excused(evening, check, later):
     )
 
 
-def _explained(players):
-    """What the replay had to explain so that the players are right. Somebody should wonder when these numbers are high."""
+def _sent(evening, players):
+    """What the replay says about the sound of each life of a player. It follows from its script alone. So nothing that fails
+    around it may change a number of it, and a computer without time doesn't either: the replay knows itself what that can do."""
+    of = lambda one: f"{one['who']}, life {one['life']}"
+    odd = [of(one) + (f": first {clock(one['first']['at'])}" if one["first"] else "") for one in players if one["right"] is False]
+    text = "; ".join(odd) or f"{sum(one['same'] for one in players):,} frames of {len(players)} lives"
+    # Somebody should wonder when these numbers are high.
     count = lambda name: sum(len(one[name]) if isinstance(one.get(name), list) else one.get(name) or 0 for one in players)
-    told = [(count("holes"), "holes"), (count("moved"), "presses that counted at another moment"),
-            (count("late_hands"), "times a hand on the wheel was read more than 1 ms late")]
-    return "".join(f", {many:,} {what}" for many, what in told if many)
+    latest = lambda name: max((abs(late[2]) for one in players for late in one.get(name) or ()), default=0) * 1000 / 48_000
+    for many, what in [
+        (count("holes"), "holes"), (count("moved"), f"presses that counted at another moment, by {latest('moved'):.1f} ms at most"),
+        (count("late_hands"), f"times a hand on the wheel was read late, by {latest('late_hands_at'):.1f} ms at most"),
+    ]:
+        text += f", {many:,} {what}" if many else ""
+    # Some can't be compared, or not to their end.
+    out, left = [], []
+    for one in players:
+        if one["right"] is None or one.get("unknown") or one.get("gave_up") is not None:
+            since, until = evening.ran.get((one["who"], one["life"]), (0, 0))
+            cable = any((other.kind, other.who) == ("cable", one["who"]) and other.begins is not None and other.begins <= since + BACK
+                        and evening._until(other) >= until - BACK for other in evening.failures)
+            if cable and not one.get("came", True):
+                out.append(of(one))
+            else:
+                left.append(of(one) + (f" from {clock(one['gave_up'])} on" if one.get("gave_up") is not None else "") + (f" ({one['open']})" if one.get("open") else ""))
+    text += f". Its cable was out all the time: {', '.join(out)}" if out else ""
+    text += f". Not compared: {', '.join(left)}" if left else ""
+    right = False if odd else None if left or len(out) == len(players) else True
+    checks = [Check("Each player sent exactly what the calculated one plays", right, text)]
+
+    # A block that a player left out, although nobody has seen that the computer stood still.
+    holes = [(at, f"player {one['who']} left out {frames} frames", evening.slowed(one["who"], at, at)) for one in players for at, frames in one.get("holes_alone") or ()]
+    planned = sum(reason == "planned" for *_, reason in holes)
+    holes = [one for one in holes if one[2] != "planned"]
+    checks.append(Check("No player left out a block without a reason", _worst(holes), _some(holes) if holes else f"{planned} times because of a failure of the plan"))
+    return checks
 
 
 def replayed(found, evening):
@@ -610,17 +644,7 @@ def replayed(found, evening):
         excused = one["right"] is False and _excused(evening, one, judge.get("later", 0))
         checks.append(Check(f"The judge: {one['what']}", None if excused else one["right"], one["measured"] + (", when the computer stood still" if excused else "")))
     if players := found.get("players"):
-        # Its own sound follows from its script alone. So nothing that fails around it may change a number of it, and a computer
-        # without time doesn't either: the replay knows itself what that can do.
-        odd = [one for one in players if not one["right"]]
-        text = "; ".join(f"{one['who']}, life {one['life']}" + (f": first {clock(one['first']['at'])}" if one["first"] else "") for one in odd)
-        # Some can't be compared, or only until the computer was too slow to say what it did.
-        open_ones = [f"{one['who']}, life {one['life']}" + (f" from {clock(one['gave_up'])} on" if one.get("gave_up") is not None else "")
-                     for one in players if one.get("unknown") or one.get("gave_up") is not None]
-        same = f"{sum(one['same'] for one in players):,} frames of {len(players)} lives"
-        left = f". Not compared: {', '.join(open_ones)}" if open_ones else ""
-        checks.append(Check("Each player sent exactly what the calculated one plays", False if odd else None if open_ones else True,
-                            (text or same) + _explained(players) + left))
+        checks += _sent(evening, players)
     # It can find something that belongs to none of these.
     if found.get("wrong") or found.get("right") is False and all(check.right for check in checks):
         checks.append(Check("The replay found nothing else", False, "; ".join(found.get("wrong") or ["it says that something is wrong, and not what"])))

@@ -31,6 +31,7 @@ seconds since the set began. The first line gives that moment on the clock of th
 | `mended` | As soon as it surely is | `failure`. A program that is started again needs some more time after that. `used` for `busy`: how many seconds of all processors the other programs got |
 | `seen` | When the mixer has answered `look`: when something has changed, once a second, and just after each failure and repair | `life`, and its whole answer in `look`: `mixer/program/src/hands.rs`, `json` |
 | `stands` | When a processor of the computer did nothing for a program that wanted to run | `late`: for how many seconds. `at` is when it went on. `cpu` when a small process of our own had to wait there, and null when it was a thread of the mixer |
+| `waits` | The same for a thread of one player, and it excuses nobody else | `who`, `late` |
 | `wrong` | When this program sees that something can't go on | `why`, in words. The set ends early then |
 | `end` | The last line | `whole`: false when the set was stopped early |
 
@@ -77,6 +78,8 @@ MEMORY = {"MALLOC_MMAP_THRESHOLD_": "65536"}
 FROZEN = 4.5
 # With less room than this on the disk of the computer the set ends early, before the tapes of the mixer have filled it.
 ROOM = 1 << 30
+# How often it looks for how long the programs had to wait.
+LOOKS = 0.02
 # How often it says that it still plays.
 SAYS = 600
 # How much room there is for logs, on a disk that is easily filled.
@@ -175,6 +178,7 @@ class Set:
         self.logs = Logs(folder, mount, plan)
         self.programs = {who: Program(who) for who in ("mixer", "A", "B")}
         self.lives = dict.fromkeys(self.programs, 0)
+        self.waits = {}
         # The programs that somebody has started and that haven't ended.
         self.running = set()
         self.frozen = set()
@@ -224,6 +228,7 @@ class Set:
         self.programs[who].process = subprocess.Popen(list(map(str, command)), stdin=given, stdout=out, stderr=out, env={**os.environ, **MEMORY})
         os.close(out)
         self.running.add(who)
+        self.waits[who] = watch.Waits(self.programs[who].process.pid)
         self.repaired = self.log.now()
 
     def start_mixer(self):
@@ -235,7 +240,6 @@ class Set:
         command = [MIXER, "--at", self.at, "--rate", RATE, "--block", BLOCK, "--piece", PIECE, "--late", LATE]
         command += [*(["--drift", self.drift] if self.drift else []), *(["--save", keep] if self.save else [])]
         self._start("mixer", command, self.logs.path(f"{name}.txt", since, until), folder=name)
-        self.waits = watch.Waits(self.programs["mixer"].process.pid)
         self.hands.mixer_starts(self.lives["mixer"])
 
     def start_player(self, who, life):
@@ -421,10 +425,10 @@ class Set:
         self.log = Log(os.path.join(self.folder, "events.jsonl"), zero or now() + BEFORE + 0.5)
         self.log("set", at=0, zero=self.log.zero, seed=plan["seed"], seconds=plan["seconds"], rate=RATE, block=BLOCK,
                  piece=PIECE, late=LATE, drift=self.drift, mount=self.logs.mounted)
-        self.hands = Hands(os.path.join(self.at, "hands"), plan["turns"], self.log, self._waited)
+        self.hands = Hands(os.path.join(self.at, "hands"), plan["turns"], self.log)
         self.moved, self.heard = (None, 0.0), {"A": 0.0, "B": 0.0}
         self.over = threading.Event()
-        threads = [threading.Thread(target=one, daemon=True) for one in (self._samples, self._computer)]
+        threads = [threading.Thread(target=one, daemon=True) for one in (self._samples, self._waiting, self._computer)]
         for one in [self.hands, *threads]:
             one.start()
         try:
@@ -470,13 +474,7 @@ class Set:
             self.ended("mixer", "end")
         return None
 
-    def _waited(self):
-        """Asked by the hands with each answer, about fifty times a second."""
-        late = self.waits.longest()
-        if late > watch.LATE:
-            self.log("stands", cpu=None, late=round(late, 5))
-
-    # Two threads that only look.
+    # Threads that only look.
 
     def _samples(self):
         try:
@@ -502,6 +500,18 @@ class Set:
                     if who != "mixer":
                         more["songs"] = self._songs(who, at)
                     file.write(json.dumps({**more, **seen}) + "\n")
+
+    def _waiting(self):
+        """How long the programs had to wait for a processor. It asks all the time, also when nobody has the hands: Linux only
+        counts all waits together, so after ten seconds many small ones would look like a long one."""
+        while not self.over.wait(LOOKS):
+            for who, waits in list(self.waits.items()):
+                late = waits.longest()
+                if late > watch.LATE:
+                    if who == "mixer":
+                        self.log("stands", cpu=None, late=round(late, 5))
+                    else:
+                        self.log("waits", who=who, late=round(late, 5))
 
     def _computer(self):
         out, into = os.pipe()

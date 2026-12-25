@@ -134,6 +134,11 @@ class Verdicts(unittest.TestCase):
                 event["look"]["says"] = [line]
             self.assertIn(line, self.assertWrong("What the mixer says is true", events, plan=plan))
 
+    def test_a_thread_of_a_player_that_waits_excuses_only_this_player(self):
+        plan = small.plan(SONGS, 60)
+        found = verdict.Evening(plan, [*evening(plan), {"at": 30.0, "what": "waits", "who": "A", "late": 0.009}])
+        self.assertEqual([found.slowed("A", 30, 30), found.slowed("B", 30, 30), found.slowed("A", 40, 40), found.lost_a_block(30.01)], ["busy", None, None, None])
+
     def test_a_player_that_needs_too_long_to_begin(self):
         plan = small.plan(SONGS, 60)
         events = evening(plan)
@@ -341,19 +346,38 @@ class Verdicts(unittest.TestCase):
         self.assertIsNone(self.replayed(both, lost(0.012)).right)
         self.assertIs(self.replayed(both, lost(0.1)).right, False)
 
+    PLAYER = {"who": "A", "life": 1, "right": True, "same": 1000, "first": None, "holes": [[1, 2]], "moved": [], "late_hands": 0, "came": [0.1, 9.0]}
+
     def test_what_the_players_sent(self):
-        player = {"who": "A", "life": 2, "right": True, "same": 1000, "first": None, "holes": [[1, 2]], "moved": [], "late_hands": 0}
-        both = lambda stands=(), **more: self.replayed(stands, players=[player, {**player, **more}])
+        life = {"folder": "mixer-1", "right": True, "blocks": 1000, "different": 0, "odd": 0}
+
+        def both(stands=(), plan=self.PLAN, **more):
+            events = [*evening(plan), *({"at": at, "what": "stands", "cpu": 0, "late": late} for at, late in stands)]
+            found = {"lives": [life], "judge": None, "players": [self.PLAYER, {**self.PLAYER, "life": 2, **more}]}
+            return verdict.replayed(found, verdict.Evening(plan, events))[1]
+
         self.assertEqual(both().measured, "2,000 frames of 2 lives, 2 holes")
         odd = {"right": False, "first": {"frame": 5, "at": 53.0}}
         # Also when the computer stood still: the replay has looked at that already.
         self.assertEqual([both(**odd).right, both([(53.0, 0.1)], **odd).right], [False, False])
         self.assertIn("A, life 2: first 0:53.0", both(**odd).measured)
-        self.assertIsNone(both(gave_up=50.0).right)
-        self.assertIn("Not compared: A, life 2 from 0:50.0 on", both(gave_up=50.0).measured)
-        self.assertIsNone(both(unknown=True).right)
-        self.assertIn("3 times a hand on the wheel", both(late_hands=3).measured)
+        self.assertIsNone(both(right=None, gave_up=50.0).right)
+        self.assertIn("Not compared: A, life 2 from 0:50.0 on (too slow)", both(right=None, gave_up=50.0, open="too slow").measured)
+        self.assertIsNone(both(right=None, unknown=True).right)
+        self.assertIn("3 times a hand on the wheel was read late, by 2.0 ms", both(late_hands=3, late_hands_at=[[9.0, "hand", 96, "stood"]]).measured)
+        # Nothing of a life came. The cable was out from its beginning to its end, or nobody knows why.
+        self.assertIsNone(both(right=None, came=None, open="nothing came").right)
+        plan = small.plan(SONGS, 60, small.failure(10, "crash", "A"), small.failure(10.5, "cable", "A", 49.5))
+        found = both(plan=plan, right=None, came=None, open="nothing came")
+        self.assertIs(found.right, True)
+        self.assertIn("Its cable was out all the time: A, life 2", found.measured)
 
+    def test_blocks_that_a_player_left_out(self):
+        hole = lambda at, stands=(): self.replayed(stands, players=[{**self.PLAYER, "holes_alone": [[at, 256]]}])
+        self.assertIs(hole(25.0).right, False)
+        self.assertIsNone(hole(25.0, [(25.1, 0.006)]).right)
+        # It was frozen then.
+        self.assertIs(hole(40.5).right, True)
 
 class Waits(unittest.TestCase):
     def test_a_program_that_shares_its_processor_waits(self):
@@ -513,7 +537,9 @@ class Sets(unittest.TestCase):
         one.play()
         with open(os.path.join(folder, "events.jsonl")) as file:
             self.assertEqual(list(map(json.loads, file)), one.log.events)
-        failures, checks = verdict.judge(plan, one.log.events, [], reports(one))
+        with open(os.path.join(folder, "samples.jsonl")) as file:
+            samples = list(map(json.loads, file))
+        failures, checks = verdict.judge(plan, one.log.events, samples, reports(one))
         self.said = verdict.table(failures) + "\n" + "\n".join(map(str, checks))
         # What a busy computer has done isn't a fault of anybody.
         return {check.what: check.measured for check in checks if check.right is False}
