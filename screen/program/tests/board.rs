@@ -333,6 +333,9 @@ fn the_cable_comes_out_while_cue_and_the_wheel_are_held() {
     // It comes back with the finger still on Cue: nothing starts until it was pressed again.
     let state = say(&mut robot, "board plug, wait 500, state");
     assert_eq!((&state["deck"]["state"], &state["board"]["is"]), (&"paused".into(), &"here".into()), "{state}");
+    // The words stay until they could be read for 2 seconds.
+    assert_eq!(state["fault"], "The buttons don’t answer");
+    let state = say(&mut robot, "wait 1500, state");
     assert_eq!(state["fault"], Value::Null);
     let state = say(&mut robot, "board up cue, wait 50, board down cue, wait 200, state");
     assert_eq!(state["deck"]["state"], "previewing");
@@ -519,8 +522,8 @@ fn the_recordings_play_the_real_deck() {
         ("eight-unseen", "playing", Value::Null),
         ("nine-unseen", "playing", "Buttons: a press may be lost".into()),
         ("ten-unseen", "paused", "Buttons: a press may be lost".into()),
-        ("long-silence", "paused", "Buttons: a press may be lost".into()),
-        ("cable-out-while-cue", "paused", Value::Null),
+        ("long-silence", "paused", "The buttons don’t answer".into()),
+        ("cable-out-while-cue", "paused", "The buttons don’t answer".into()),
         ("wheel", "paused", Value::Null),
         ("wheel-lost", "playing", "The wheel doesn’t answer".into()),
     ] {
@@ -532,6 +535,12 @@ fn the_recordings_play_the_real_deck() {
         assert_eq!((&told["deck"]["state"], &told["fault"]), (&state.into(), &fault), "{name}: {}", told["board"]);
         assert_eq!(told["board"]["held"], "none", "{name}");
         assert_eq!(told["deck"]["hand"], false, "{name}");
+        // The buttons are back, and that they were gone stays until it could be read. In one of these, a second thing was
+        // wrong, and waits for that.
+        assert_eq!(told["waiting"], u8::from(name == "long-silence"), "{name}");
+        if name == "long-silence" {
+            assert_eq!(say(&mut robot, "wait 2100, state")["fault"], "Buttons: a press may be lost");
+        }
     }
 }
 

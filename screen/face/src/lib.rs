@@ -85,6 +85,15 @@ impl Face {
         std::mem::take(&mut self.wishes)
     }
 
+    pub fn screen(&self) -> Screen {
+        self.on
+    }
+
+    /// A question stands in front of the list.
+    pub fn asks(&self) -> bool {
+        self.browse.asks()
+    }
+
     /// What is on the screen, for a test.
     pub fn seen(&self) -> Seen {
         let mut seen = Seen { screen: self.on, ..Seen::default() };

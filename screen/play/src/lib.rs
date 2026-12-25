@@ -128,7 +128,7 @@ impl Play {
         match news {
             News::Source(source) => {
                 // Songs of another source don't count for this one.
-                if name_of(source) != name_of(&self.source) {
+                if source.named() != self.source.named() {
                     self.songs = 0;
                 }
                 self.source = source.clone();
@@ -268,8 +268,8 @@ impl Play {
     fn nothing(&mut self, scene: &Scene, paint: &mut Paint, at: Area) {
         let says = source_says(&self.source, self.songs);
         let can_open = scene.can_open && says.is_some() && !matches!(self.source, Source::Reading { .. });
-        let (first, second) = says.unwrap_or(("Press Browse and choose a track", String::new()));
-        let lines = [if scene.silent { "No sound card" } else { "" }, first, &second];
+        let (first, second) = says.unwrap_or(("Press Browse and choose a track".into(), String::new()));
+        let lines = [if scene.silent { "No sound card" } else { "" }, &first, &second];
         let lines = lines.iter().filter(|line| !line.is_empty());
         let high = 34.0 * lines.clone().count() as f32 + if can_open { 88.0 } else { 0.0 };
         let mut y = at.y + (at.h - high) / 2.0;
@@ -298,17 +298,6 @@ impl Play {
 fn go_to(scene: &Scene, x: f32, wishes: &mut Vec<Wish>) {
     if scene.deck.on.is_some() && !scene.playing() {
         wishes.push(Wish::Sound(Act::Place(f64::from((x - WHOLE.x) / WHOLE.w).clamp(0.0, 1.0))));
-    }
-}
-
-/// The name of a source and its kind, to tell whether it is another one.
-fn name_of(source: &Source) -> Option<(&str, deck_catalogue::SourceKind)> {
-    match source {
-        Source::None => None,
-        Source::Reading { name, kind, .. }
-        | Source::Ready { name, kind }
-        | Source::Gone { name, kind }
-        | Source::Unreadable { name, kind, .. } => Some((name, *kind)),
     }
 }
 

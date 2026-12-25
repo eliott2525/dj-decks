@@ -258,6 +258,33 @@ fn covers_are_asked_for_once_and_only_near_the_screen() {
 }
 
 #[test]
+fn a_player_that_doesnt_answer_keeps_its_songs_as_a_stick_that_was_pulled_out() {
+    let kind = SourceKind::Player(1);
+    let named = |name: &str| (String::from(name), kind);
+    let (name, _) = named("A");
+    let mut r = Rig::bare();
+    r.browse.tell(News::Source(Source::Ready { name: name.clone(), kind }));
+    r.browse.tell(songs(many(60)));
+    r.open(false);
+    r.turn(20);
+    let title = r.title();
+    r.browse.tell(News::Source(Source::Silent { name: name.clone(), kind }));
+    r.draw();
+    assert!(r.says("Player 1 doesn’t answer") && r.says("USB") && r.says("1"));
+    assert_eq!(r.title(), title);
+    r.push(60);
+    assert!(r.loads().is_empty());
+    // It answers, and has no stick.
+    r.browse.tell(News::Source(Source::Gone { name: name.clone(), kind }));
+    r.draw();
+    assert!(r.says("No stick in player 1") && !r.says("Player 1 doesn’t answer"));
+    r.browse.tell(songs(many(60)));
+    r.browse.tell(News::Source(Source::Ready { name, kind }));
+    r.draw();
+    assert_eq!((r.title(), r.says("No stick in player 1")), (title, false));
+}
+
+#[test]
 fn an_empty_list_takes_every_input() {
     use deck_controls::Button;
     let sources = [

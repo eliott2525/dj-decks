@@ -118,6 +118,64 @@ fn what_was_not_read_yet_is_empty_and_the_whole_track_keeps_its_width() {
     assert!(whole(&h).iter().all(|x| *x));
 }
 
+/// How bright this part of the picture is.
+fn light(h: &Hands, x: std::ops::Range<usize>, y: std::ops::Range<usize>) -> f64 {
+    y.flat_map(|y| x.clone().map(move |x| (x, y))).map(|(x, y)| f64::from(h.pixel(x, y)[1])).sum()
+}
+
+#[test]
+fn a_prepared_song_shows_where_the_part_ends_that_is_there() {
+    let whole = at(&track(), 100.0);
+    let part = with(&whole, |on| on.read = 105 * u64::from(RATE));
+    let (mut a, mut b) = (Hands::new(), Hands::new());
+    a.draw(&whole);
+    b.draw(&part);
+    // In both waveforms, what is there looks as always, and the rest is much darker.
+    let (large, small) = (640 + (5.0 / PIXEL) as usize, 128 + 1022 * 105 / 240);
+    for (edge, right, rows) in [(large, 1280, ROWS), (small, 1150, 611..690)] {
+        let same = |x: usize| rows.clone().all(|y| a.pixel(x, y) == b.pixel(x, y));
+        assert!((128..edge - 3).all(same), "{edge}");
+        let (before, after) = (light(&a, edge + 3..right, rows.clone()), light(&b, edge + 3..right, rows.clone()));
+        assert!(after < before * 0.6 && after > 0.0, "{edge}: {before} {after}");
+        // The edge itself is an upright line.
+        assert!(
+            rows.clone().filter(|y| (edge - 3..edge + 3).any(|x| b.pixel(x, *y)[0] > 150)).count() > rows.len() / 2
+        );
+    }
+    // The line under the whole track ends there too.
+    let line = |h: &Hands, x: usize| (690..705).any(|y| h.pixel(x, y)[0] > 150);
+    assert!(line(&b, small - 10) && !line(&b, small + 10) && line(&a, small + 10));
+    // When all of it is there, nothing is left of that. A file can be a little shorter than it says.
+    b.draw(&with(&whole, |on| on.read = on.frames - u64::from(RATE) / 4));
+    assert!(ROWS.chain(600..710).all(|y| (0..1280).all(|x| a.pixel(x, y) == b.pixel(x, y))));
+}
+
+#[test]
+fn the_end_of_the_part_that_is_there_does_not_flicker() {
+    // It stands still in the track, and moves with it: a picture one pixel further is the same one, moved.
+    let scene = |seconds: f64| with(&at(&track(), seconds), |on| on.read = (105.37 * f64::from(RATE)) as u64);
+    let (mut a, mut b) = (Hands::new(), Hands::new());
+    for i in 0..40 {
+        let seconds = 100.0 + f64::from(i) * 0.0137;
+        a.draw(&scene(seconds));
+        b.draw(&scene(seconds + PIXEL));
+        for y in 182..450 {
+            for x in 660..1275 {
+                let most = a.pixel(x, y).iter().zip(b.pixel(x - 1, y)).map(|(p, q)| p.abs_diff(q)).max().unwrap();
+                assert!(most <= 3, "{x}, {y}, {seconds}");
+            }
+        }
+    }
+    // And while more of it comes, it only goes to the right.
+    let mut last = f64::MIN;
+    for i in 0..60 {
+        a.draw(&with(&at(&track(), 100.0), |on| on.read = 103 * u64::from(RATE) + i * u64::from(RATE) / 30));
+        let now = light(&a, 700..1280, ROWS);
+        assert!(now > last - 1500.0, "{i}: {last} {now}");
+        last = now;
+    }
+}
+
 #[test]
 fn every_fourth_mark_is_red_and_the_others_are_white() {
     let mut h = Hands::new();

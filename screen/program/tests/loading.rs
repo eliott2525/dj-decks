@@ -1,11 +1,13 @@
 //! What happens to the deck when a song is loaded, and when the stick goes (rules D1 to D11 and N4 of `../SPEC.md`). The
 //! test plays the part of the shelf: it says each step by hand.
+use board_message::{Button as Key, Fault};
 use deck_catalogue::{Catalogue, News, Song, SongId, Source, SourceKind};
 use deck_controls::{Act, Button};
 use deck_core::{Beats, CHUNK, Engine, State, Track, TrackWriter};
 use deck_face::{Input, OnDeck, Screen};
 use deck_live::Player;
 use deck_screen::{
+    board::Said,
     clock::{MS, Nanos, SECOND},
     deck::{self, DeckHandle},
     music::Music,
@@ -351,6 +353,231 @@ fn a_file_that_cant_be_opened_leaves_the_old_track_and_says_so_for_four_seconds(
     assert!(test.show.loading().1.is_some());
     test.wait(300);
     assert!(test.show.loading().1.is_none() && !test.says("This file can’t be played"));
+}
+
+const NO: &str = "This file can’t be played";
+const AWAY: &str = "Not loaded: the stick was pulled out";
+
+/// A song was chosen while another one plays, and can't be played.
+fn refused() -> Test {
+    let mut test = playing();
+    let ticket = test.choose();
+    test.feed.step(ticket, Step::Refused { why: "file contains no audio".into() });
+    test.wait(50);
+    test
+}
+
+impl Test {
+    /// For how many tenths of a second these words can still be read.
+    fn read(&mut self, words: &str) -> u64 {
+        let begun = self.now;
+        while self.says(words) && self.now < begun + 10 * SECOND {
+            self.wait(10);
+        }
+        (self.now - begun + 50 * MS) / (100 * MS)
+    }
+
+    fn fault(&mut self, fault: Fault) {
+        self.show.board(Said::Fault(fault));
+    }
+}
+
+#[test]
+fn a_fault_doesnt_hide_a_song_that_cant_be_played() {
+    for first in [true, false] {
+        let mut test = if first { refused() } else { playing() };
+        test.fault(Fault::NoWheel);
+        if !first {
+            let ticket = test.choose();
+            // It stands beside the word that the song is coming.
+            assert!(test.says("Loading") && test.says("The wheel doesn’t answer"));
+            test.feed.step(ticket, Step::Refused { why: "file contains no audio".into() });
+            test.wait(50);
+        }
+        assert!(test.says(NO) && !test.says("The wheel"));
+        assert!((39..=41).contains(&test.read(NO)));
+        // Then the other one has its turn, with all the time that it didn't have yet.
+        test.wait(50);
+        let left = test.read("The wheel doesn’t answer");
+        assert!(if first { (39..=41).contains(&left) } else { (25..=40).contains(&left) }, "{first}: {left}");
+        assert!(test.says("01:00"), "the facts are there again");
+    }
+}
+
+#[test]
+fn two_faults_at_once_can_both_be_read() {
+    let mut test = playing();
+    test.fault(Fault::TooLate { button: Key::Play });
+    test.fault(Fault::NoLights);
+    test.fault(Fault::TooLate { button: Key::Play });
+    test.wait(50);
+    assert!((39..=41).contains(&test.read("Too late: play")));
+    assert!((39..=41).contains(&test.read("The lights of the buttons don’t follow")));
+    assert!(!test.says("Too late"));
+}
+
+#[test]
+fn buttons_that_are_gone_for_a_moment_are_said_long_enough_to_read() {
+    let mut test = playing();
+    test.show.board(Said::Gone);
+    test.wait(100);
+    assert!(test.says("The buttons don’t answer"));
+    test.show.board(Said::Here);
+    assert!((17..=20).contains(&test.read("The buttons don’t answer")));
+    // When they are gone for longer, the words go with it.
+    test.show.board(Said::Gone);
+    test.wait(9000);
+    assert!(test.says("The buttons don’t answer"));
+    test.fault(Fault::NoLights);
+    test.wait(50);
+    assert!(!test.says("The buttons don’t answer") && test.read("The lights of the buttons don’t follow") >= 39);
+    assert!(test.says("The buttons don’t answer"), "it is still true");
+    test.show.board(Said::Here);
+    test.wait(50);
+    assert!(!test.says("The buttons don’t answer"));
+}
+
+#[test]
+fn a_song_that_cant_be_played_is_said_in_the_lists_too_and_waits_for_a_question() {
+    let mut test = refused();
+    test.tap(Button::Browse);
+    test.wait(400);
+    assert!(test.says(NO));
+    // The question stands in front of it.
+    test.button(Button::Knob, true);
+    test.wait(100);
+    test.button(Button::Knob, false);
+    test.wait(100);
+    if test.show.seen().question.is_some() {
+        test.wait(9000);
+        test.tap(Button::Back);
+        test.wait(50);
+        assert!(test.says(NO));
+    }
+    assert!((25..=39).contains(&test.read(NO)));
+}
+
+#[test]
+fn a_stick_that_goes_while_a_song_is_loaded_is_the_reason_and_not_the_file() {
+    // The two news come in any order, and the stick can be back already.
+    for (order, back) in [(0, false), (1, false), (1, true)] {
+        let mut test = playing();
+        let ticket = test.choose();
+        let refuse = Step::Refused { why: "not a supported audio file".into() };
+        if order == 0 {
+            test.feed.step(ticket, refuse);
+            test.wait(300);
+            test.feed.source(gone("A"));
+        } else {
+            test.feed.source(gone("A"));
+            test.wait(300);
+            if back {
+                test.feed.source(ready("A"));
+                test.wait(100);
+            }
+            test.feed.step(ticket, refuse);
+        }
+        test.wait(50);
+        assert!(test.says(AWAY) && !test.says(NO), "{order} {back}");
+        assert!((39..=41).contains(&test.read(AWAY)));
+        assert_eq!(test.heard().unwrap().0, "Old");
+    }
+    // Long after that, the file is to blame again.
+    let mut test = playing();
+    test.feed.source(gone("A"));
+    test.wait(100);
+    test.feed.tell(Told::News(News::Songs(Arc::new(Catalogue::new(vec![song("One")], vec![])))));
+    test.feed.source(ready("A"));
+    test.wait(3000);
+    let ticket = test.choose();
+    test.feed.step(ticket, Step::Refused { why: "not a supported audio file".into() });
+    test.wait(50);
+    assert!(test.says(NO));
+}
+
+#[test]
+fn a_file_that_ends_too_early_is_said_once_and_never_when_the_stick_was_pulled_out() {
+    let words = "Only a part of this file can be read";
+    // 40 seconds of the 60 that it says it has.
+    let part = |pull: bool| {
+        let mut test = Test::new();
+        test.wait(100);
+        let ticket = test.choose();
+        let (writer, track) = partly(40);
+        test.feed.step(ticket, open("Cut", track, Some(beats(40))));
+        test.wait(100);
+        drop(writer);
+        test.feed.step(ticket, Step::End { whole: false });
+        test.wait(2500);
+        assert!(!test.says(words), "nobody knows yet whether the stick is gone");
+        if pull {
+            test.feed.source(gone("A"));
+        }
+        test.wait(700);
+        test
+    };
+    let mut test = part(false);
+    assert!((38..=40).contains(&test.read(words)));
+    test.wait(9000);
+    assert!(!test.says(words));
+    let mut test = part(true);
+    assert!(!test.says(words) && test.says("The stick was pulled out"));
+    test.wait(9000);
+    assert!(!test.says(words));
+}
+
+#[test]
+fn a_stick_that_gives_nothing_is_said_beside_the_word_that_a_song_is_coming_and_over_a_track() {
+    let words = "Nothing comes from the stick";
+    let mut test = playing();
+    let ticket = test.choose();
+    test.wait(1800);
+    assert!(test.says("Loading") && !test.says(words));
+    test.wait(300);
+    assert!(test.says("Loading") && test.says(words));
+    test.wait(9000);
+    assert!(test.says(words), "it is still true");
+    // The first second came, and then nothing for a second.
+    let (mut writer, track) = partly(2);
+    test.feed.step(ticket, open("New", track, None));
+    test.wait(100);
+    assert!(!test.says(words));
+    test.wait(800);
+    assert!(!test.says(words));
+    test.wait(300);
+    assert!(test.says(words));
+    writer.push(&vec![[0.1, 0.1]; RATE as usize]).unwrap();
+    writer.finish();
+    test.feed.step(ticket, Step::End { whole: true });
+    test.wait(50);
+    assert!((17..=20).contains(&test.read(words)), "it goes on, and the words could be read");
+    // A stick that was pulled out says that, and not this.
+    test.feed.source(gone("A"));
+    test.wait(50);
+    assert!(test.says("The stick was pulled out"));
+    test.wait(9000);
+    assert!(!test.says(words));
+}
+
+#[test]
+fn a_source_that_goes_is_said_over_a_track_too() {
+    let mut test = playing();
+    test.feed.source(gone("A"));
+    test.wait(50);
+    assert!((39..=41).contains(&test.read("The stick was pulled out")));
+    assert!(test.says("01:00"), "the facts are there again");
+    let (name, kind) = name("B");
+    test.feed.source(Source::Unreadable { name, kind, why: "Because".into() });
+    test.wait(50);
+    assert!((39..=41).contains(&test.read("This stick can’t be read")));
+    // The list says it for as long as it is true, so that counts as read.
+    test.feed.source(gone("A"));
+    test.tap(Button::Browse);
+    test.wait(5000);
+    assert!(test.says("The stick was pulled out"));
+    test.tap(Button::Browse);
+    test.wait(50);
+    assert!(!test.says("The stick was pulled out"));
 }
 
 #[test]

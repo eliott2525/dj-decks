@@ -133,6 +133,7 @@ impl Visit {
             let read = guarded(|| match self.kind {
                 SourceKind::Prepared => prepared::read(&self),
                 SourceKind::Folder => folder::read(&self),
+                SourceKind::Player(_) => Err("Another player has it.".into()),
             });
             let why = match read {
                 Some(Ok(())) => {

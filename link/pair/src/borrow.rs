@@ -81,10 +81,14 @@ struct Said {
     name: Option<String>,
     /// It has the songs, and can load them.
     ready: bool,
+    /// Why it can't, when that was said: `Silent` or `Gone`.
+    away: Option<Source>,
 }
 
 struct Shared {
     guest: Arc<Guest>,
+    /// The stick is in the player with this number.
+    kind: SourceKind,
     /// A folder of this player for the lists.
     copies: PathBuf,
     state: Mutex<State>,
@@ -92,8 +96,10 @@ struct Shared {
 }
 
 impl Borrow {
-    pub fn new(guest: Arc<Guest>, copies: PathBuf, journal: Journal) -> io::Result<Borrow> {
-        let shared = Arc::new(Shared { guest, copies, state: Mutex::default(), journal });
+    /// `of` is the number of the player that has the stick.
+    pub fn new(guest: Arc<Guest>, of: u8, copies: PathBuf, journal: Journal) -> io::Result<Borrow> {
+        let kind = SourceKind::Player(of);
+        let shared = Arc::new(Shared { guest, kind, copies, state: Mutex::default(), journal });
         let watch = shared.clone();
         thread::Builder::new().name("deck-borrow-watch".into()).spawn(move || watch.watch())?;
         Ok(Borrow { shared, tickets: 0, list: None })
@@ -221,17 +227,20 @@ impl Shared {
                 // It has just noticed a new one. Until it knows more, nothing changes here.
                 Err(Problem::No(No::Reading)) => {}
                 // It said no in the middle, because the stick has just changed. The next look sees what is there.
-                Ok(false) | Err(Problem::Line(_) | Problem::No(No::OtherStick)) => {
-                    if let Some(name) = std::mem::take(&mut shown).name {
-                        self.note("gone".into());
-                        self.news(News::Source(Source::Gone { name, kind: SourceKind::Prepared }));
-                    }
+                Ok(false) | Err(Problem::No(No::OtherStick)) => {
+                    refused.clear();
+                    self.away(&mut shown, false);
+                }
+                Err(Problem::Line(_)) => {
+                    refused.clear();
+                    self.away(&mut shown, true);
                 }
                 Err(problem) => {
                     let why = problem.to_string();
                     if refused != why {
                         self.note(format!("unreadable: {why}"));
-                        let (name, kind) = (std::mem::take(&mut shown).name.unwrap_or_default(), SourceKind::Prepared);
+                        shown = Said { name: shown.name.take(), ..Said::default() };
+                        let (name, kind) = (shown.name.clone().unwrap_or_default(), self.kind);
                         self.news(News::Source(Source::Unreadable { name, kind, why: why.clone() }));
                         refused = why;
                     }
@@ -243,8 +252,20 @@ impl Shared {
         }
     }
 
+    /// Nothing can be loaded now: that player doesn't answer, or it says that no stick is in. Each is told once, also when
+    /// one comes after the other.
+    fn away(&self, shown: &mut Said, silent: bool) {
+        let (name, kind) = (shown.name.clone().unwrap_or_default(), self.kind);
+        let away = if silent { Source::Silent { name, kind } } else { Source::Gone { name, kind } };
+        if shown.away.as_ref() != Some(&away) {
+            self.note(if silent { "silent" } else { "gone" }.into());
+            self.news(News::Source(away.clone()));
+            (shown.ready, shown.away) = (false, Some(away));
+        }
+    }
+
     fn keep(&self, here: &Here, shown: &mut Said) -> Result<(), Problem> {
-        let kind = SourceKind::Prepared;
+        let kind = self.kind;
         let old = lock(&self.state).list.clone();
         let name = here.name.clone();
         let mut told = false;
@@ -252,7 +273,7 @@ impl Shared {
             let same = old.as_ref().is_some_and(|old| old.here.which == here.which);
             if !same {
                 self.news(News::Source(Source::Reading { name: name.clone(), kind, songs: 0 }));
-                *shown = Said { name: Some(name.clone()), ready: false };
+                *shown = Said { name: Some(name.clone()), ..Said::default() };
             }
             let (begun, before) = (Instant::now(), self.guest.plugs());
             let (folder, bytes) = self.copy(here, same)?;
@@ -282,7 +303,7 @@ impl Shared {
             }
             self.note("ready".into());
             self.news(News::Source(Source::Ready { name: name.clone(), kind }));
-            *shown = Said { name: Some(name), ready: true };
+            *shown = Said { name: Some(name), ready: true, away: None };
         }
         Ok(())
     }

@@ -37,6 +37,16 @@ fn a_source_without_songs_says_why() {
     // As soon as there are songs, they are shown and nothing is said. A stick that went away always says so.
     assert_eq!(found(&reading(5), 5), None);
     assert!(source_says(&Source::Gone { name: "X".into(), kind: SourceKind::Prepared }, 5).is_some());
+    // A player that doesn't answer isn't a stick that was pulled out.
+    let first = |source: Source| source_says(&source, 5).unwrap().0;
+    let (name, kind) = (|| String::from("X"), SourceKind::Player(1));
+    assert_eq!(first(Source::Silent { name: name(), kind }), "Player 1 doesn’t answer");
+    assert_eq!(first(Source::Gone { name: name(), kind }), "No stick in player 1");
+    assert_eq!(
+        first(Source::Unreadable { name: name(), kind, why: "Y".into() }),
+        "The stick in player 1 can’t be read"
+    );
+    assert_eq!(source_says(&Source::Ready { name: name(), kind }, 0).unwrap().0, "No music on the stick in player 1");
     assert_eq!([0, 999, 1000, 1_234_567].map(thousands), ["0", "999", "1,000", "1,234,567"]);
 }
 

@@ -114,6 +114,11 @@ fn with_a_broken_file(name: &str) -> String {
     text(&dir)
 }
 
+/// `This file can't be played: ` and then this.
+fn says_why(robot: &mut Robot, why: &str) -> bool {
+    robot.state().texts().iter().any(|text| text.starts_with(NO) && text.ends_with(why))
+}
+
 // D3.
 #[test]
 fn a_file_that_cant_be_opened_leaves_the_old_track_and_says_so_for_four_seconds() {
@@ -122,7 +127,9 @@ fn a_file_that_cant_be_opened_leaves_the_old_track_and_says_so_for_four_seconds(
     robot.wait(300);
     robot.load_chosen();
     robot.say("wait 500");
-    for (steps, name) in [(1, "b broken"), (1, "c empty"), (1, "d noise")] {
+    // The real words of the reader come through as a short reason.
+    let unknown = "unknown kind of file";
+    for (steps, name, why) in [(1, "b broken", unknown), (1, "c empty", unknown), (1, "d noise", unknown)] {
         robot.lists();
         robot.all(&[&format!("turn {steps}"), "wait 100"]);
         assert_eq!(robot.state().text("/list/song/title"), name);
@@ -130,7 +137,7 @@ fn a_file_that_cant_be_opened_leaves_the_old_track_and_says_so_for_four_seconds(
         let mut said = None;
         for _ in 0..30 {
             robot.wait(17);
-            if robot.state().says(NO) {
+            if says_why(&mut robot, why) {
                 said = Some(robot.state().time());
                 break;
             }
@@ -138,10 +145,14 @@ fn a_file_that_cant_be_opened_leaves_the_old_track_and_says_so_for_four_seconds(
         let said = said.unwrap_or_else(|| panic!("{name}: {:?}", robot.state().texts()));
         assert_eq!(robot.state().text("/deck/track/title"), "a good", "the old track stays");
         robot.wait(3900);
-        assert!(robot.state().says(NO), "{name}: gone after {} s", robot.state().time() - said);
+        assert!(says_why(&mut robot, why), "{name}: gone after {} s", robot.state().time() - said);
         robot.wait(150);
         let seen = robot.state();
-        assert!(!seen.says(NO), "{name}: still there after {} s", seen.time() - said);
+        assert!(
+            !seen.texts().iter().any(|text| text.starts_with(NO)),
+            "{name}: still there after {} s",
+            seen.time() - said
+        );
         assert!(seen.says("a good"), "the top shows the old track again: {:?}", seen.texts());
     }
 }
@@ -199,7 +210,10 @@ fn a_file_that_is_cut_plays_as_far_as_it_goes() {
     robot.load_chosen();
     let seen = robot.state();
     assert!((seen.number("/deck/read") - 10.0).abs() < 0.2, "{}", seen.at("/deck"));
-    robot.all(&["tap play", "wait 9500"]);
+    // The waveform is dark from there on (W18), and after a moment the screen says why.
+    robot.all(&["tap play", "wait 4000"]);
+    assert!(robot.state().says("Only a part of this file can be read"), "{:?}", robot.state().texts());
+    robot.wait(5500);
     let deck = robot.deck();
     assert!(deck.plays() && (deck.place() - 9.5).abs() < 0.1, "{}", deck.at("/deck"));
     robot.wait(1500);

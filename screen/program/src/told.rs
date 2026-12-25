@@ -70,7 +70,9 @@ pub fn screen(show: &Show) -> Map<String, Value> {
         seen.question.map_or(Value::Null, |asked| json!({ "song": with_id(asked.song), "load": asked.load })),
     );
     put("said", said.collect());
-    put("fault", json!(show.fault().as_deref()));
+    let (fault, waiting) = show.fault();
+    put("fault", json!(fault.map(|words| &**words)));
+    put("waiting", json!(waiting));
     put("source", source(show.source(), show.songs().songs().len()));
     put("panics", json!(show.panics));
     told
@@ -78,8 +80,12 @@ pub fn screen(show: &Show) -> Map<String, Value> {
 
 fn source(source: &Source, songs: usize) -> Value {
     let of = |is: &str, name: &str, kind: SourceKind| {
-        let kind = if kind == SourceKind::Prepared { "prepared" } else { "folder" };
-        json!({ "is": is, "name": name, "kind": kind, "songs": songs })
+        let (kind, player) = match kind {
+            SourceKind::Prepared => ("prepared", None),
+            SourceKind::Folder => ("folder", None),
+            SourceKind::Player(number) => ("player", Some(number)),
+        };
+        json!({ "is": is, "name": name, "kind": kind, "player": player, "songs": songs })
     };
     match source {
         Source::None => json!({ "is": "none", "songs": songs }),
@@ -90,6 +96,7 @@ fn source(source: &Source, songs: usize) -> Value {
         }
         Source::Ready { name, kind } => of("ready", name, *kind),
         Source::Gone { name, kind } => of("gone", name, *kind),
+        Source::Silent { name, kind } => of("silent", name, *kind),
         Source::Unreadable { name, kind, why } => {
             let mut value = of("unreadable", name, *kind);
             value["why"] = json!(why);
@@ -148,11 +155,17 @@ pub fn deck(deck: &Deck, report: &Report, tempo_put: f64) -> Map<String, Value> 
     told
 }
 
-/// What only the screen knows about the deck: the song that is coming, and the one that was refused.
+/// What only the screen knows about the deck: the song that is coming, and the one that was refused, with the words that
+/// say why.
 pub fn loading(show: &Show) -> Map<String, Value> {
     let (coming, refused) = show.loading();
     let mut told = Map::new();
     told.insert("coming".into(), json!(coming.map(|coming| song(coming, None))));
-    told.insert("refused".into(), json!(refused.map(|refused| song(refused, None))));
+    let refused = refused.map(|(refused, words)| {
+        let mut value = song(refused, None);
+        value["why"] = json!(&**words);
+        value
+    });
+    told.insert("refused".into(), json!(refused));
     told
 }

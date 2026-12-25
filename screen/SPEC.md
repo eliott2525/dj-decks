@@ -72,7 +72,7 @@ What the board counts as a press, and what its messages mean, is in [board/SPEC.
 - **B8.** When the board is gone, for any reason, everything that was held on it is let go, and a throw ends. What is held on a keyboard stays down, also when it is the same button: a button comes up when the last one lets go of it. A knob that was held loads nothing. A track that was started with Play plays on. When it comes back, a button that is still down does nothing until it was let go.
 - **B9.** The lights show what the lamps of the drawn controls show (C12). They go out at each change, and at least every 80 ms, on a thread of their own: Linux lets a write wait for up to 5 seconds when a board hangs, and a held Cue must not wait for that. Lights that could not go out are tried again 10 ms later.
 - **B10.** The player looks for a board four times a second, from its start to its end. With `--wait`, that begins when a screen is there. With more than one, it takes the first that opens. One that nobody may open is told once, in the log. The log has a thread of its own too: when nobody reads it, lines are lost, and no press waits.
-- **B11.** The screen says when something is wrong, in orange, where it stands on each screen: under the title on the waveform, and in the line at the bottom of the lists. `The buttons don't answer` stays for as long as that is true. A fault that the board or its reader found stays for 4 seconds, with the words of `Fault`. A player that never had a board says nothing.
+- **B11.** The screen says when something is wrong, in orange, where it stands on each screen: under the title on the waveform, and in the line at the bottom of the lists. `The buttons don't answer` stays for as long as that is true. A fault that the board or its reader found stays for 4 seconds, with the words of `Fault`. How it waits for other messages: M1 to M3. A player that never had a board says nothing.
 - **B12.** All numbers of B2 to B7 are in one file, `deck_board::Feel`. `--feel FILE` gives others: a name and a number on each line, such as `turn 1.8`. `Feel::write` makes the whole file. The drawn wheel keeps its own numbers: the engine has one set, and it changes with the wheel that moves. When one wheel takes the record out of the other's hand, the new numbers count from that touch on (rule 57a of [engine/SPEC.md](../engine/SPEC.md)).
 
 ## The waveform screen
@@ -83,7 +83,7 @@ What the board counts as a press, and what its messages mean, is in [board/SPEC.
 - **W4.** When nobody knows the bars, all marks are white. Without beats there are no marks.
 - **W5.** A loop is one coloured zone where it lies in the track. When it is narrower than the dark bar around the line of now, that bar has its colour. At its end the picture goes back with the sound, so what comes after the loop stays in view on the right.
 - **W6.** After Loop in, the zone that Loop out would make now is shown paler (`v.would` in the prototype).
-- **W7.** A part of the track that wasn't read yet is empty in both waveforms, and fills in as it comes. The whole track always has its full width from the first moment.
+- **W7.** A part of a track that nobody prepared is empty in both waveforms until it was read, and fills in as it comes. The whole track always has its full width from the first moment. A prepared track has its whole waveform at once: see W18.
 - **W8.** The waveform never flickers while it moves: which columns fall together on one pixel depends on the track, never on the place.
 - **W9.** Beat loop and Beat jump open a row of keys under the waveform. One is open at a time. The same key closes it, Back too. Another track closes it.
 - **W10.** The knob held for 600 ms opens Grid, and closes it again. In Grid, turning moves the red marks by one beat. Reset puts them back. When nobody knows the bars, the first turn puts a red mark on the beat nearest to now. It counts until another track is loaded.
@@ -96,17 +96,19 @@ What the board counts as a press, and what its messages mean, is in [board/SPEC.
 - **W16.** A finger on the whole track goes to that place, and slides along it. Only on a deck that stands still, as on a CDJ with its needle lock on. It leaves a loop. It can't go past the part that was read.
 - **W17.** What is touched is bigger than what is drawn: 9 mm on a screen of 7 inches where there is room, and 8 mm where two keys stand over each other.
 
+- **W18.** Where the sound of a prepared track isn't there yet, both waveforms are dark, at a quarter of their light. A white upright line stands where the part ends that is there, and the white line under the whole track ends there too. It moves to the right while the rest comes, and stays where it is when the rest doesn't come. When less than half a second is missing, or the file was read to its end, nothing of this is drawn. It's our own drawing: a CDJ-2000NXS2 has a cache meter, a thin bar under the whole track (page 18 of its manual), a CDJ-3000X only shows a sign when all is there (page 25), and the manual of the CDJ-3000 shows nothing.
+
 ## Loading, and what is on the deck
 
 - **D1.** When a song is chosen, the screen goes back to the waveform at once.
 - **D2.** Until the new track can sound, the old one stays on the deck, and plays on when it played. The title on top is the new one, with `Loading` in place of the facts.
-- **D3.** When the file can't be opened, the old track stays, and the top says so for 4 seconds: `This file can't be played`.
+- **D3.** When the song can't be loaded, the old track stays, and the top says so for 4 seconds, with the reason: `This file can't be played: unknown kind of file`, or `Not loaded: the stick was pulled out` when the file isn't to blame (M5).
 - **D4.** A new track lands paused on its first frame. It doesn't start by itself, also when the last one played. Play that is pressed on a deck that stands still, while a track is on its way, is for that track: it starts when it lands. A second press takes it back. A deck doesn't stand still while Cue plays it, or while a press that can start it is on its way. The other keys that move a track do nothing until then. When it isn't there after 2 seconds, something is wrong with the stick, and all keys work on the old track again, so there can be music. When the old one was started since the choice and still plays, the new one lands playing, and the music goes on. Here too, a Play counts from the moment it is pressed.
 - **D5.** Only the newest choice counts. An older one that is still being read is dropped.
 - **D6.** A track is on the deck as soon as its first second is decoded. The rest comes while it plays.
 - **D7.** A prepared track brings its waveform, beats, bars, BPM and key at once. The beats are only used when the file is the one that was analysed ([library/SPEC.md](../library/SPEC.md)). Until that is sure, it has none.
 - **D8.** A track that nobody prepared gets its waveform while it is read, and its beats when it is whole. Also when the finder isn't sure, as with a prepared track, and without a word about it (W3). Only a track without a steady beat gets none. They come with `Press::Beats`, so nothing jumps. It never gets bars by itself.
-- **D9.** A file that is cut or damaged plays as far as it goes. The part that is missing stays empty.
+- **D9.** A file that is cut or damaged plays as far as it goes. The part that is missing stays empty, or dark (W18). When no news came within 3 seconds that its stick is gone, the screen says `Only a part of this file can be read`.
 - **D10.** When the stick is pulled out while a track plays, it gives nothing for a second, or another source is put in, the part that was read plays on. When the whole track was read, nothing changes. When not, and the place comes within 8 beats of the last part that was read, the deck starts a loop of 4 beats there, as a CDJ does. The loop always lies inside what was read: with too little left after the place, the deck first goes back a whole number of loops, at most 8 beats, and near the start of a track the loop gets shorter, down to half a beat. Without beats, it plays to the end of what it has and stops. A Play that is pressed while that end is still heard meant to pause, and one that comes later finds nothing to play and stops again. When the stick comes back, the rest of this track doesn't: it has to be loaded again. From then on, a jump or a finger lands at least 5 beats before the last part, so the loop fits. A file that was read to its end, and is only damaged, plays to that end.
 - **D11.** On a deck without a track, the waveform screen shows its empty places, and one line in the middle of the waveform says what to do (N rules).
 
@@ -157,10 +159,10 @@ In the same places, with the same letters. Few plain words, in the middle of the
 | | What it shows |
 |---|---|
 | **N1** No stick | `No USB stick`, on the waveform and in the lists. In a window also: `Open a folder of music`, a key that asks for one |
-| **N2** It is being read | `Reading the stick` or `Reading the folder`, and how many songs were found. Songs that were found can be used at once |
-| **N3** Pulled out | The tile on the left turns grey. In the lists: `The stick was pulled out`, or `The folder is gone`. The songs can still be read, in grey, and none can be loaded. What is on the deck plays on (D10) |
+| **N2** It is being read | `Reading the stick`, `Reading the folder` or `Reading the stick in player 1`, and how many songs were found. Songs that were found can be used at once |
+| **N3** Pulled out | The tile on the left turns grey. In the lists: `The stick was pulled out`, or `The folder is gone`. For the stick in another player: `No stick in player 1` when that player says so, and `Player 1 doesn't answer` when it says nothing. Nobody knows then whether the cable is out or that player is off. The songs can still be read, in grey, and none can be loaded. What is on the deck plays on (D10) |
 | **N4** It comes back | The same stick, at the same place in the lists |
-| **N5** Nothing on it | `No music on this stick` or `No music in this folder` |
+| **N5** Nothing on it | `No music on this stick`, `No music in this folder` or `No music on the stick in player 1` |
 | **N6** It can't be read | `This stick can't be read` or `This folder can't be read`, and the reason in one line. Also for a folder that isn't there, or that the program isn't allowed to read, and for a stick without our library: `There is no library on this stick`. It looks again every now and then |
 | Nothing on the deck, but music is there | `Press Browse and choose a track` |
 | **N7** No cover | A plain square with a note |
@@ -169,10 +171,23 @@ In the same places, with the same letters. Few plain words, in the middle of the
 | **N10** Another alphabet | It is shown with a font of the computer. On the player, Noto is installed |
 | **N11** No sound card | `No sound card`, above what a deck without a track says. It goes away when a card is there. A deck with a track shows nothing about it |
 
+- **N12.** The tile of a stick in another player has the number of that player in its top left corner, as on a CDJ-3000X (page 23 of its manual).
+
 - **F1.** A cover is only read from a file up to 16 MB of picture and 6000 x 6000 pixels, JPEG or PNG. Anything else, or anything broken, is no cover. It uses at most 200 MB of memory for a moment, and never ends the program.
 - **F2.** Tags in a file that nobody prepared can be wrong in any way: too long, empty, not text. A name is cut at 500 letters.
 - **F3.** A folder is read with everything inside it, up to 100,000 files, and 32 folders below the one that was opened. Links to folders are left out. Songs show with their file name first, and get their names when the tags were read.
 - **F4.** The program writes nothing on the stick or in the folder.
+
+## When something goes wrong
+
+All these words are orange, and there is one place for them on each screen: the line under the title on the waveform, and the line at the bottom of the lists. No source says what a CDJ-3000 writes there when a link is lost, so the words are ours. Pioneer keeps the same causes apart: its service manual has separate numbers for a file that can't be played, a file that isn't there, and a device that doesn't answer.
+
+- **M1.** One message at a time. It stands in place of the facts about the track, or beside `Loading`.
+- **M2.** A song that can't be loaded comes first, because a hand has just asked for it. Then what happened once, the oldest first. What is still true comes last, because it is still there afterwards.
+- **M3.** The time of a message only counts while it can be read: not while another one stands there, and not behind the question. It stays for 4 seconds. One that is true for longer stays as long as it is true, and goes when it isn't, but not before it could be read for 2 seconds. Only another choice of a song takes the last refusal away at once.
+- **M4.** When the source goes, or can't be read, that stands over a track for 4 seconds. After that the grey tile says it. On an empty deck and in the lists it stands in the middle for as long as it is true, and that counts as read.
+- **M5.** What the reader of the files says goes to the log in full. The screen gives a short reason, and never blames a file for a stick that was pulled out or a player that doesn't answer, whichever of the two news came first.
+- **M6.** `Nothing comes from the stick`: a song that was chosen 2 seconds ago isn't there, or one on the deck didn't grow for a second. For as long as that is true.
 
 ## The sound card and the panel
 
@@ -206,7 +221,7 @@ deck-screen bench                    # times the drawing on this machine
 | `tempo PERCENT` | The slider |
 | `wait MS` | Lets time pass, with pictures and sound |
 | `stick PATH`, `folder PATH`, `pull` | Puts a source in, or pulls it out |
-| `state` | What is on the screen and on the deck: see `Seen` in `look/` |
+| `state` | What is on the screen and on the deck: see `Seen` in `look/`. `fault` is the message that stands there (M1), `waiting` how many more wait for it, and `refused` has the song with `why`. `source` has `is`: `none`, `reading`, `ready`, `gone`, `silent` or `unreadable`, and `player` for a stick in another player |
 | `picture FILE` | Writes the picture as a PNG |
 | `deck` | `state`, without what is on the screen |
 | `card gone`, `card there` | The sound card is missing, or it is back |
