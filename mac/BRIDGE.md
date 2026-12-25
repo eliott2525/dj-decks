@@ -32,10 +32,12 @@ registers what the program tells without being asked:
   issue or null. gridEdited, keyEdited and available are booleans. waiting is
   "analysis" before the first pass, "model" until the AI model has heard the song,
   and then null. While a song waits, issues has no doubts about its beats.
-- `"choose"` no arguments, native picker, then scan and the first pass. Null if
-  picker dismissed. `"resume"` no arguments, the same for all saved folders.
-  `"continue"` no arguments, looks for no music and only finishes what was begun.
-  All three resolve at the end of the first pass, with a stopped flag and a list of
+- `"choose"` opens the Mac's panel for folders and songs, looks through them and
+  does the first pass. Null if the panel was dismissed. [More about new music](#where-the-music-is).
+  `"resume"` no arguments, the same for all saved folders. `"continue"` looks for no
+  music and only finishes what was begun. With `{look:true}` it looks through all
+  folders first, and doesn't tell of a disk that isn't connected.
+  All of them resolve at the end of the first pass, with a stopped flag and a list of
   warning strings, and then the AI model works. Refresh list afterwards, also on
   errors. Progress arrives while pending. The AI model and `"continue"` give way to
   the other two. `"cancel"` requests cancellation of both passes immediately. Keep
@@ -136,6 +138,31 @@ first version of the page's side.
 - The hand can be faster than an answer. Read what a command is about, the key of the
   playlist and the number of the place, when the hand does it. Work out before from
   the newest answer, when the command is sent.
+
+## Where the music is
+
+- `"music"` returns {folders,files,missing}. folders has {place,songs,there,waits}:
+  there says whether it can be read now, waits that no look has gone through all of it
+  yet. files has {place,id} of songs that were added alone. missing has {id,places,
+  folder,away} of songs without a file: where they were, the folder of the library
+  around that or null, and whether that folder isn't there either.
+- `"choose", {find}` with the id of a missing song asks for its file or the folder that
+  it is in now. It rejects a file with another sound, which would be another song.
+- `decks.on({dropped})` gets {count} when the hand drops folders or songs from Finder on
+  the window. `"dropped"` then adds them, with the answer of `"choose"`, and null when
+  there is nothing. The window event "decks-over" has detail true while Finder holds
+  them over the window, and false afterwards.
+- New music never waits. A pass that runs stops for it and goes on together with it. So
+  `"choose"` and `"dropped"` can be asked at any time, except during an export.
+- An answer of these passes can also have look: {places,troubles,new,changed}. places
+  were gone through to their end, so what was said about files in there is old. A
+  trouble is {kind,place,why}: a "file" that can't be used, a "line" of a playlist that
+  leads nowhere, or a folder that is "away". new is how many songs came, changed 0 or 1.
+- `"leave", {place}` takes a folder or a single file out of the library, with the songs
+  that have no other file, and returns {songs}, their number. Nothing on the disk
+  changes. It rejects while somebody waits for a pass.
+- `"takeOut", {ids}` takes songs without a file out of the library. It returns the answer
+  of `"playlists"` and songs, their number. `"undo"` takes it back, with the same shape.
 
 ## Copy to a stick
 
