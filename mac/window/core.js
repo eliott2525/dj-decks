@@ -8,6 +8,10 @@ const app = (() => {
   const SETTLE = 150
   // After so long without an answer, the picture stops. It must not show music that may have ended.
   const SILENT = 1000
+  // An answer about the decks can get lost. After so long the window asks again.
+  const LOST = 3000
+  // So long the last changes have when the owner quits.
+  const SAVING = 5000
   const now = () => performance.now()
   const clamp = (x, least, most) => Math.min(most, Math.max(x, least))
 
@@ -42,6 +46,12 @@ const app = (() => {
   }
   app.part = (name, begin) => parts.set(name, begin)
   app.call = (op, args) => decks.call(op, args)
+  // Gives the answer, or `late` when it takes longer than `most` milliseconds.
+  const within = (answer, most, late) => {
+    let timer
+    const end = new Promise(done => { timer = setTimeout(done, most, late) })
+    return Promise.race([answer, end]).finally(() => clearTimeout(timer))
+  }
 
   let quiet = 0
   app.say = words => {
@@ -247,6 +257,8 @@ const app = (() => {
 
   const motion = [0, 1].map(() => ({ at: 0, place: 0, speed: 0 }))
   let asking = null, following = null, timer = 0, noteSeen = null, answered = 0, trouble = ''
+  // When the question left that had the newest answer so far.
+  let newest = -Infinity
 
   // Where a deck is heard at this moment. The program's place belongs to a moment that has passed, so go on from there
   // with its speed.
@@ -292,11 +304,14 @@ const app = (() => {
     clearTimeout(timer)
     const asked = now()
     let rest = 0
-    try {
-      const state = await app.call('mixState')
+    // An answer that nobody waits for any more can still come. It counts when no newer one was there first.
+    const answer = app.call('mixState').then(state => {
+      if (asked < newest) return
+      newest = asked
       trouble = ''
       takeState(state, asked)
-    } catch (error) {
+    })
+    try { await within(answer, LOST) } catch (error) {
       trouble = error.message
       rest = 1000
     }
@@ -478,7 +493,7 @@ const app = (() => {
 
   // The window waits for this before it closes. A part that still has something to save, such as a name that is being
   // typed, listens to 'closing' and calls `app.change` at once.
-  let leaving = null
+  let leaving = null, gaveUp = -Infinity
   window.decksBeforeQuit = () => leaving ??= (async () => {
     app.tell('closing')
     unsaved = null
@@ -486,12 +501,19 @@ const app = (() => {
     document.body.inert = true
     try {
       decks.player.stop()
-      await app.call('cancel')
-      await work
-      await app.call('drain')
+      const saved = (async () => {
+        await app.call('cancel')
+        await work
+        await app.call('drain')
+        return true
+      })()
+      // Something hangs. The owner hears it once and can use the window again. Who quits again soon after wants to leave.
+      if (!await within(saved, SAVING, false) && now() - gaveUp > 60000) {
+        gaveUp = now()
+        throw Error('Decks is still saving. Wait a moment and quit again. The second time it closes in any case.')
+      }
       if (unsaved) throw unsaved
-      const stopped = app.call('mixClose').catch(() => {})
-      await Promise.race([stopped, new Promise(done => setTimeout(done, 3000))])
+      await within(app.call('mixClose').catch(() => {}), 3000)
       return true
     } catch (error) {
       app.say(error.message)

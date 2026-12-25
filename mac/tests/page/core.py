@@ -178,6 +178,26 @@ def test_decks_that_stop_answering(page):
     expect(page.locator('#say')).to_be_hidden()
 
 
+def test_an_answer_that_gets_lost_is_asked_again(page):
+    load(page, 0, 1)
+    page.evaluate('() => { window.good = pretend.answers.mixState; pretend.answers.mixState = () => new Promise(done => { window.late ??= done }) }')
+    until(page, 'app.stale', 6)
+    page.evaluate('() => { pretend.answers.mixState = good }')
+    until(page, '!app.stale', 6)
+    # The lost one comes after all. It is older than what the window knows, so it changes nothing.
+    page.evaluate('() => { const old = structuredClone(good()); old.decks[0] = null; late(old) }')
+    page.wait_for_timeout(20)
+    assert page.evaluate('app.decks[0]?.id') == '1'
+
+
+def test_a_message_leaves_the_buttons_under_it_free(page):
+    page.evaluate("app.say('A message that is long enough to lie over some of the buttons in the top bar, and it stays there for a while.')")
+    assert page.evaluate('''() => {
+        const { left, top, width, height } = document.getElementById('say').getBoundingClientRect()
+        return document.elementFromPoint(left + width / 2, top + height / 2).id
+    }''') != 'say'
+
+
 def test_quitting_waits_for_what_is_not_saved_yet(page):
     done = page.evaluate("""async () => {
         pretend.slow = 80
@@ -207,6 +227,21 @@ def test_a_change_that_fails_keeps_the_window_open_once(page):
     load(page, 0, 1)
     until(page, 'app.decks[0]?.id === "1"')
     assert page.evaluate('decksBeforeQuit()') is True
+
+
+def test_a_save_that_never_ends_can_not_lock_the_window(page):
+    page.evaluate('''() => {
+        pretend.answers.playlistAdd = () => new Promise(() => {})
+        app.change('playlistAdd', { id: 'own4', ids: ['1'] })
+    }''')
+    assert page.evaluate('decksBeforeQuit()') is False
+    expect(page.locator('#say')).to_contain_text('still saving')
+    assert page.evaluate('[app.closing, document.body.inert]') == [False, False]
+    # The decks work on. Whoever quits again leaves.
+    load(page, 0, 1)
+    until(page, 'app.decks[0]?.id === "1"')
+    assert page.evaluate('decksBeforeQuit()') is True
+    assert [name for name, _ in asked(page)].count('mixClose') == 1
 
 
 def test_decks_that_hang_do_not_keep_the_window_open(page):

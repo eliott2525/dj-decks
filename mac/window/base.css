@@ -26,7 +26,7 @@ svg { fill: currentColor }
 .seg button { background: none; height: 26px; color: var(--soft); border-radius: 8px }
 .seg button[aria-pressed=true] { background: var(--thumb); color: var(--ink); box-shadow: 0 1px 3px #0000001c }
 .cover { display: block; object-fit: cover; background-color: #ececee; border-radius: 9px; flex: none }
-#say { position: fixed; z-index: 9; left: 50%; top: 16px; transform: translateX(-50%); max-width: 70vw; padding: 10px 16px; background: #29292c; color: #fff; border-radius: 13px; font-weight: 600 }
+#say { position: fixed; z-index: 9; left: 50%; top: 16px; transform: translateX(-50%); max-width: 70vw; padding: 10px 16px; background: #29292c; color: #fff; border-radius: 13px; font-weight: 600; pointer-events: none }
 #carried { position: fixed; z-index: 9; left: 0; top: 0; padding: 8px 14px; background: #fff; border-radius: 12px; font-weight: 600; box-shadow: 0 16px 40px #0003; pointer-events: none }
 
 /* ---------- the pieces that all parts share. What each one is for: drawing/README.md ---------- */

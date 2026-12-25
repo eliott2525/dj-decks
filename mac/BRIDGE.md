@@ -227,6 +227,10 @@ that nobody asked for stops, saves what it has, and goes on after the export.
 Cancelling sets a flag immediately. On quit, AppKit
 waits for the page to send its queued edits. The final `drain` request waits
 until the analyser has saved completed work and cleared its in-progress record.
+When that takes longer than five seconds, the window says so and can be used
+again. Quitting again within a minute then closes Decks in any case: each change
+is saved whole or not at all. The page also asks for `mixState` again when an
+answer hasn't come after three seconds.
 
 [One more worker](src/covers.rs) reads covers, one after the other, because a large
 one can need 200 MB while it is unpacked. [Another one](src/drives.rs) looks each
