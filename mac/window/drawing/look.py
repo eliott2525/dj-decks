@@ -28,7 +28,7 @@ CONTRAST = '''() => {
   }
   return [...bad]
 }'''
-OUTSIDE = '''() => [...document.querySelectorAll('button, .pop, .drawer, .sheet, .job, .slide, .name b, #count')].filter(el => {
+OUTSIDE = '''() => [...document.querySelectorAll('button, .pop, .drawer, .dialog, .job, .slide, .name b, #count')].filter(el => {
   const box = el.getBoundingClientRect()
   return box.width && (box.right > innerWidth + 1 || box.left < -1 || (el.matches('.pop') && (box.bottom > innerHeight || box.top < 0)) || (el.matches('.name b') && box.width < 60))
 }).map(el => el.className + ' ' + el.textContent.trim().slice(0, 30))'''
