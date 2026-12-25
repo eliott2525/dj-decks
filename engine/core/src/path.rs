@@ -2275,7 +2275,10 @@ mod tests {
                         other = Path::new(rate);
                         was = path.peek();
                         let far = (was.place - place).abs();
-                        assert!(far < 1e-9 || waits && wheel.smooth == 0.0, "seed {seed}, touch {touch}: {far} at once");
+                        assert!(
+                            far < 1e-9 || waits && wheel.smooth == 0.0,
+                            "seed {seed}, touch {touch}: {far} at once"
+                        );
                     }
                     if rng.next_u64().is_multiple_of(100) {
                         other.move_like(&path);
