@@ -337,7 +337,12 @@ impl Found {
             })
         };
         let judge = self.verdict.as_ref().map(|verdict| {
-            let check = |c: &crate::judge::Check| json!({ "what": c.what, "right": c.right, "measured": c.measured });
+            let check = |c: &crate::judge::Check| {
+                json!({
+                    "what": c.what, "right": c.right, "measured": c.measured, "lasts": c.lasts,
+                    "at": c.at.iter().map(|at| at - LATER).collect::<Vec<_>>(),
+                })
+            };
             json!({
                 "right": verdict.is_right(), "later": LATER,
                 "checks": verdict.checks.iter().map(check).collect::<Vec<_>>(), "table": verdict.table(),

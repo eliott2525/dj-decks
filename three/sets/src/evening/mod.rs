@@ -28,7 +28,7 @@ use cable::{Cable, Pipes, Reader, Turned};
 use deck::{Comes, Piece};
 use hands::{Hands, Person};
 use mixer_core::Channel;
-use mixer_live::{Blocks, LiveMixer, Nanos, Shared, Source, Watch, input};
+use mixer_live::{Blocks, LiveMixer, Nanos, Shared, Source, State, Watch, input};
 use mixer_program::OUTS;
 use mixer_program::desk::Desk;
 use mixer_program::receive::Receiver;
@@ -501,7 +501,9 @@ impl Evening<'_> {
             mixer.number += 1;
             mixer.ticks.next();
             let when = mixer.threads.wakes(mixer.ticks.now());
-            self.at(when, Next::Card(life));
+            if self.fault != Some(Fault::StopsAfterCard) {
+                self.at(when, Next::Card(life));
+            }
             return;
         }
         mixer.told = false;
@@ -539,7 +541,9 @@ impl Evening<'_> {
         mixer.ticks.next();
         let asks = mixer.desk.asks();
         let when = mixer.threads.wakes(mixer.ticks.now().max(after));
-        self.at(when, Next::Card(life));
+        if !(self.fault == Some(Fault::Stops) && self.counts.blocks == 12_000) {
+            self.at(when, Next::Card(life));
+        }
         if let Some(woke) = asks {
             let mixer = self.mixer.as_mut().expect("it has just made a block");
             mixer.hands.asked_by_card = woke;
@@ -550,7 +554,10 @@ impl Evening<'_> {
     fn says(&mut self) {
         let life = self.mixer_life;
         let Some(mixer) = &mut self.mixer else { return };
-        let view = mixer.shared.look(&mut mixer.watch, self.now - mixer.zero);
+        let mut view = mixer.shared.look(&mut mixer.watch, self.now - mixer.zero);
+        if self.fault == Some(Fault::SaysNothing) {
+            view.players.iter_mut().for_each(|player| player.state = State::Playing);
+        }
         self.judge.says(self.now, &view);
         let when = mixer.threads.wakes(self.now + 50 * MS);
         self.at(when, Next::Says(life));

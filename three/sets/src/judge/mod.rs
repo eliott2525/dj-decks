@@ -35,6 +35,7 @@ pub use wrong::{Way, Wrong};
 
 /// The names of the checks. The planted faults ask for them.
 pub mod check {
+    pub const BLOCKS: &str = "the card gets every block that it asks for";
     pub const BITS: &str = "the card gets exactly what the mixer makes";
     pub const LEAK: &str = "nothing goes through a closed slider";
     pub const EARS: &str = "Cue, Blend and Phones change nothing in the room";
@@ -54,6 +55,7 @@ pub mod check {
     pub const GATE: &str = "nothing is heard before the hands are known";
     pub const HANDS: &str = "the mixer is where the hands are";
     pub const RECOVERY: &str = "everything is back soon after a failure";
+    pub const SAID: &str = "the mixer says what is missing";
     pub const MEMORY: &str = "the memory doesn't grow";
 }
 
@@ -64,13 +66,17 @@ pub struct Check {
     pub right: bool,
     /// What was measured, or where the first mistakes are.
     pub measured: String,
+    /// When each mistake was, in seconds of the judge's clock, and how long it lasted where that says something. The first
+    /// 1,000 of them.
+    pub at: Vec<f64>,
+    pub lasts: Vec<f64>,
 }
 
 /// What one failure did. Times are in seconds.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Recovery {
     pub failure: Failure,
-    /// From the failure until the mixer said something about it.
+    /// From the failure until the mixer said something about it. While the mixer or its card is away, it can't.
     pub said: Option<f64>,
     /// From the moment at which the thing was there again until the mixer played it again.
     pub back: Option<f64>,
@@ -80,6 +86,8 @@ pub struct Recovery {
     pub lost: f64,
     /// How much longer a sound waits afterwards than before, in frames.
     pub delay: Option<f64>,
+    /// What the other player lost when one failed: its missing pieces, and its silence. Not what another failure explains.
+    pub other: Option<f64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -101,7 +109,7 @@ impl Verdict {
     /// One line for each failure.
     pub fn table(&self) -> String {
         let mut text = String::from(
-            "when          lasts  what                     said after  back after  room silent    room lost  delay moved\n",
+            "when          lasts  what                     said after  back after  room silent    room lost  delay moved   other lost\n",
         );
         let ms = |time: Option<f64>| time.map_or("-".into(), |time| format!("{:.0} ms", time * 1000.0));
         for one in &self.failures {
@@ -109,13 +117,14 @@ impl Verdict {
             let delay = one.delay.map_or("-".into(), |frames| format!("{frames:+.1} frames"));
             let _ = writeln!(
                 text,
-                "{when} {:7.3}  {:23}  {:>10}  {:>10}  {:>11}  {:>11}  {delay:>11}",
+                "{when} {:7.3}  {:23}  {:>10}  {:>10}  {:>11}  {:>11}  {delay:>11}  {:>11}",
                 one.failure.lasts,
                 format!("{:?}", one.failure.what),
                 ms(one.said),
                 ms(one.back),
                 ms(Some(one.gap)),
                 ms(Some(one.lost)),
+                ms(one.other),
             );
         }
         text
@@ -136,11 +145,24 @@ impl fmt::Display for Verdict {
 struct Found {
     count: u64,
     first: Vec<(Nanos, String)>,
+    /// The moments of many more, and how long each one lasted, in seconds.
+    moments: Vec<(Nanos, f64)>,
 }
+
+/// So many moments of one check are kept.
+const MOMENTS: usize = 1000;
 
 impl Found {
     fn add(&mut self, now: Nanos, what: impl FnOnce() -> String) {
+        self.add_long(now, 0.0, what);
+    }
+
+    /// One that lasted for so many seconds.
+    fn add_long(&mut self, now: Nanos, lasts: f64, what: impl FnOnce() -> String) {
         self.count += 1;
+        if self.moments.len() < MOMENTS {
+            self.moments.push((now, lasts));
+        }
         if self.first.len() < 5 {
             self.first.push((now, what()));
         }
@@ -184,6 +206,8 @@ struct Gap {
 /// What was heard at one moment. It counts until the next one.
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct Sounds {
+    /// There is a mixer, and its card asks it for blocks.
+    there: bool,
     /// The outputs are open.
     open: bool,
     plays: [bool; 2],
@@ -249,6 +273,11 @@ pub struct Judge {
     until: Option<Nanos>,
     /// When blocks of the card weren't made, and how many frames that were.
     left_out: Vec<(Nanos, u64)>,
+    /// The same with the time in which there was no mixer: from the last block to the next one.
+    absent: Vec<(Nanos, Nanos, u64)>,
+    /// How many blocks were made, and when the last one was. Before the first one, when the first mixer started.
+    made: u64,
+    last_block: Option<Nanos>,
     copies: Copies,
     wrong: Option<Wrong>,
     life: Option<Life>,
@@ -279,6 +308,8 @@ pub struct Judge {
     end: Nanos,
 }
 
+/// So long may the first mixer need until its card asks for the first block.
+const STARTS: Nanos = 1_000_000_000;
 /// The program stood still when nothing ran for this long (rule 117).
 const STOOD_STILL: Nanos = 100_000_000;
 /// The mixer notices by itself that its card was away after this time (rule 113).
@@ -310,6 +341,9 @@ impl Judge {
             stood: Vec::new(),
             until: None,
             left_out: Vec::new(),
+            absent: Vec::new(),
+            made: 0,
+            last_block: None,
             copies: Copies::start(rate, wrong.clone(), quick),
             wrong,
             life: None,
@@ -357,6 +391,7 @@ impl Judge {
     /// A mixer program begins. Its own clock was 0 at `now`.
     pub fn mixer_starts(&mut self, now: Nanos) {
         self.mixer_ends(now);
+        self.last_block.get_or_insert(now);
         self.copies.mixer();
         self.life = Some(Life {
             zero: now,
@@ -378,8 +413,7 @@ impl Judge {
         for (all, player) in self.compared.iter_mut().zip(&life.players) {
             *all += player.compared;
         }
-        let up = self.up();
-        self.sound(now, Sounds { open: false, plays: [false; 2], up });
+        self.nobody_there(now);
         // The silence begins after the last block, and goes on until the first one of the next mixer.
         let from = life.last.map_or(now, |(_, last)| last);
         self.silent(None, from, 0);
@@ -463,6 +497,11 @@ impl Judge {
         Channel::ALL.map(|c| up(Control::Slider(c)) && up(Control::Main))
     }
 
+    /// Nothing asks the mixer for blocks any more, since this moment.
+    fn nobody_there(&mut self, since: Nanos) {
+        self.sound(since, Sounds { there: false, open: false, plays: [false; 2], up: self.up() });
+    }
+
     fn sound(&mut self, now: Nanos, sounds: Sounds) {
         if self.sounds.last().is_none_or(|(_, before)| *before != sounds) {
             remember(&mut self.sounds, (now, sounds));
@@ -504,6 +543,20 @@ impl Judge {
         if left_out > 0 && life.last.is_some() {
             remember(&mut self.left_out, (now, left_out));
         }
+        let before = self.last_block.replace(now).unwrap_or(now);
+        let since = now.saturating_sub(before);
+        let absent = match life.last {
+            Some(_) => left_out,
+            None => ((since as f64 * f64::from(self.rate) / 1e9) as u64).saturating_sub(n as u64),
+        };
+        // The very first block may take as long as the program needs to start.
+        if absent > 0 && (self.made > 0 || since > STARTS) {
+            remember(&mut self.absent, (before, now, absent));
+        }
+        if absent > 0 && since > STOOD_STILL {
+            self.nobody_there(before);
+        }
+        self.made += 1;
         let stood_still = life.last.is_none_or(|(_, last)| now.saturating_sub(last) > STOOD_STILL);
         if stood_still {
             life.woke = now;
@@ -513,7 +566,7 @@ impl Judge {
         }
         life.last = Some((number, now));
 
-        let mut sounds = Sounds { open: made.open && !made.stale, plays: [false; 2], up };
+        let mut sounds = Sounds { there: true, open: made.open && !made.stale, plays: [false; 2], up };
         let mut missing = [n; 2];
         if made.open {
             let again = made.first || life.gone || life.filled.is_some_and(|last| now.saturating_sub(last) > LOST_CARD);
