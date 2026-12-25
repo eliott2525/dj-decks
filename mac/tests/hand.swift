@@ -1,6 +1,7 @@
 // Reads the screen and clicks on a text in it, as a person does. For the throwaway Macs of GitHub.
 //   hand words PICTURE          every text in a picture of the whole screen
 //   hand click PICTURE TEXT     clicks where that text is on the screen
+//   hand double PICTURE TEXT    clicks there twice
 // It ends with 0 when it did so, 1 when the text isn't there, 2 when it can't read, and 3 with "at X Y" when macOS
 // didn't let the click through.
 import CoreGraphics
@@ -57,9 +58,12 @@ for line in lines.sorted(by: { $0.string.count < $1.string.count }) {
     else { continue }
     let box = found.boundingBox, screen = CGDisplayBounds(CGMainDisplayID())
     let at = CGPoint(x: box.midX * screen.width, y: (1 - box.midY) * screen.height)
-    for kind in [CGEventType.mouseMoved, .leftMouseDown, .leftMouseUp] {
-        CGEvent(mouseEventSource: nil, mouseType: kind, mouseCursorPosition: at, mouseButton: .left)?
-            .post(tap: .cghidEventTap)
+    let click = [CGEventType.leftMouseDown, .leftMouseUp]
+    for (n, kind) in ([.mouseMoved] + click + (given[1] == "double" ? click : [])).enumerated() {
+        let event = CGEvent(mouseEventSource: nil, mouseType: kind, mouseCursorPosition: at, mouseButton: .left)
+        // The second click of two says so itself.
+        if n > 2 { event?.setIntegerValueField(.mouseEventClickState, value: 2) }
+        event?.post(tap: .cghidEventTap)
         usleep(80_000)
     }
     // Without the permission macOS drops the events and says nothing.
