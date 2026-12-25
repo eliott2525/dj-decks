@@ -183,6 +183,26 @@ sounds.
   how many milliseconds ago the hand moved. bend holds until a bend of 0.
 - `"mixTurn", {control,deck,value}`: gain, low, mid, high from -1 to 1, and
   fader, cue, blend, phones, main from 0 to 1.
+- `"mixTurn"` also takes the effects. For a deck: filter from -1 to 1, where 0 is
+  off, and echo and reverb, which are switches of 0 or 1. For both together:
+  echoAmount, reverbAmount and reverbLength from 0 to 1, and echoBeats from 1/16
+  to 4. mixState.controls has the same names. The two amounts begin at 0.5,
+  because at 0 a switch would do nothing.
+- controls.echoTempo is the tempo of the echo. The program takes it from the
+  decks, with their tempo slider and without a bend: from the deck whose echo is
+  on and that plays. When both are, the one whose echo was switched on last
+  counts. When its song has no beats, the other one counts. When none is left,
+  the tempo stays, so what still rings stays in time. A tempo outside of 40 to
+  250 is halved or doubled.
+- `"mixHear", {id,start}` plays a song of the list in the headphones, beside the
+  mix, as loud as a deck with cue. start is in seconds, and without it the song
+  begins on its first beat. It returns true, or false when a newer wish replaced
+  it. It is only for "separate" on an output with four channels or more, and
+  refuses with a reason everywhere else: it can never reach the room. Meanwhile
+  the headphones have the song in place of their mix, and meters.phones is still
+  the mix. mixState.hear is null or {id,position,speed}.
+- `"mixHush"` ends it. So do the end of the song, another output, another choice
+  of `"mixListen"`, a sleep of the Mac, `"mixRest"`, and a page that goes away.
 - `"mixOutputs"` lists the outputs, and `"mixOutput", {id}` opens one. "" is the
   one that the system uses at that moment. Every output starts with "room".
 - `"mixListen", {to,alone}` chooses "room", "phones", "split" or "separate".
@@ -197,8 +217,8 @@ sounds.
   [What counts as lost](README.md#when-an-output-changes).
 
 [One thread](src/mix.rs) owns [the desk](src/mix/desk.rs). Files open on threads
-of their own. The card's callback runs [the rig](src/mix/rig.rs): the decks and
-the mixer, without memory, locks or system calls. [On a Mac](src/mix/sound.rs)
+of their own. The card's callback runs [the rig](src/mix/rig.rs): the decks, the
+mixer and the song in the headphones, without memory, locks or system calls. [On a Mac](src/mix/sound.rs)
 the card is a CoreAudio output unit that never opens an input. On Linux,
 [pretend cards](src/mix/pretend.rs) run at the same pace and measure what comes,
 for the tests.
