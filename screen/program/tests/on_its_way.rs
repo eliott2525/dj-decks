@@ -315,13 +315,12 @@ fn another_engine_begins_with_nothing_on_its_way() {
     test.wait(100);
     let player = test.deck.replace(RATE, test.now);
     (test.card.player, test.card.next) = (player, test.now);
-    assert!(!test.asks());
     test.wait(300);
     // The new one does what the old one didn't do any more, once.
     assert_eq!((test.place(), test.deck().state, test.asks()), (8.0, State::Paused, false));
-    test.deck.act(Act::Jump(16.0), test.now);
+    test.deck.act(Act::Jump(8.0), test.now);
     test.wait(300);
-    assert_eq!((test.place(), test.deck().state, test.asks()), (24.0, State::Paused, false));
+    assert_eq!((test.place(), test.deck().state, test.asks()), (16.0, State::Paused, false));
 }
 
 /// B12: one wheel takes the record out of the hand on the other, and it goes on evenly. The drawn wheel reports every

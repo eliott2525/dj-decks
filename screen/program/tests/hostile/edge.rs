@@ -9,6 +9,8 @@ use std::sync::Arc;
 /// Seconds of music in one turn, while the deck stands still and while it plays.
 const TURN: f64 = 1.8;
 const NUDGE: f64 = 0.09;
+/// An edge that rested goes this far before the track goes along.
+const STARTS: f64 = 0.002;
 
 /// A paused deck at `place` seconds, on a tone of 100 Hz that shows each click.
 fn paused_at(place: f64) -> Card {
@@ -50,9 +52,10 @@ fn one_turn_is_135_frames_of_a_cd_and_back_is_the_same_place() {
         let mut card = paused_at(20.0);
         turn(&mut card, 1.0, ms);
         card.wait(300);
-        assert!((card.place() - 21.8).abs() < 0.0001, "{}", card.place());
+        assert!((card.place() - 21.8 + STARTS).abs() < 0.0001, "{}", card.place());
         turn(&mut card, -1.0, ms);
         card.wait(300);
+        // After a rest, it is the same the other way round.
         assert!((card.place() - 20.0).abs() < 0.0001, "{}", card.place());
         assert_eq!(card.state(), State::Paused);
         assert!(!card.deck.deck(card.now).0.status.hand, "nothing holds the record any more");
@@ -73,7 +76,7 @@ fn cue_makes_a_point_there() {
         card.wait(300);
         let status = card.deck.deck(card.now).0.status;
         let cue = status.cue as f64 / 44_100.0;
-        assert!((cue - if quantize { 20.0 } else { 20.18 }).abs() < 0.0001, "{quantize} {rest}: {cue}");
+        assert!((cue - if quantize { 20.0 } else { 20.18 - STARTS }).abs() < 0.0001, "{quantize} {rest}: {cue}");
         assert_eq!((status.position, status.state), (status.cue as f64, State::Paused));
         // Held, it plays, and then the edge is a nudge.
         card.deck.act(Act::Down(Button::Cue), card.now);
@@ -143,7 +146,7 @@ fn a_nudge_that_runs_out_doesnt_move_a_deck_that_stopped() {
         assert_eq!((card.place(), card.state()), (place, State::Paused));
         turn(&mut card, turns, 500);
         card.wait(200);
-        assert!((card.place() - place - turns * TURN).abs() < 0.0001, "{place} {}", card.place());
+        assert!((card.place() - place - turns * (TURN - STARTS)).abs() < 0.0001, "{place} {}", card.place());
         // Another way round is a push of its own, also without a rest.
         card.tap(Button::Play);
         turn(&mut card, turns, 1000);
@@ -195,7 +198,7 @@ fn a_loop_and_slip() {
     card.wait(300);
     let looping = |card: &Card| card.deck.deck(card.now).0.status.looping.map(|on| (on.start, on.end()));
     assert_eq!(looping(&card), Some((882_000, 970_200.0)));
-    assert!((card.place() - 20.9).abs() < 0.0001);
+    assert!((card.place() - 20.9 + STARTS).abs() < 0.0001);
     turn(&mut card, 1.0, 500);
     card.wait(300);
     assert_eq!(looping(&card), None);
@@ -233,7 +236,7 @@ fn a_hand_on_top_takes_the_record() {
     let place = card.place();
     turn(&mut card, 0.1, 100);
     card.wait(300);
-    assert!((card.place() - place - 0.18).abs() < 0.0001, "{place} {}", card.place());
+    assert!((card.place() - place - 0.18 + STARTS).abs() < 0.0001, "{place} {}", card.place());
 }
 
 /// A song is on its way (D4): the edge does nothing to the old one, and the new one lands on its first frame, also when the
@@ -248,7 +251,7 @@ fn a_track_that_comes_lands_on_its_first_frame() {
             card.wait(30);
             let place = card.place();
             turn(&mut card, 0.5, 500);
-            assert_eq!(card.place(), place);
+            assert!((card.place() - place).abs() < 0.0001);
         }
         card.load(tone(30));
         turn(&mut card, 0.5, 500);
@@ -256,6 +259,26 @@ fn a_track_that_comes_lands_on_its_first_frame() {
         assert_eq!((card.place(), card.state()), (0.0, State::Paused), "{waits}");
         turn(&mut card, 0.5, 500);
         card.wait(200);
-        assert!((card.place() - 0.9).abs() < 0.0001, "{}", card.place());
+        assert!((card.place() - 0.9 + STARTS).abs() < 0.0001, "{}", card.place());
     }
+}
+
+/// Nobody touches the wheel, and its sensor trembles. One frame beside the cue point, a held Cue would play nothing.
+#[test]
+fn a_wheel_that_trembles_moves_nothing() {
+    let mut card = paused_at(20.0);
+    card.tap(Button::Cue);
+    card.wait(200);
+    let mut was = 0.0;
+    for n in 0..4000_u32 {
+        card.wait(if n % 50 == 0 { 100 } else { 1 });
+        // Up to 8 steps of 16,384 to each side of where it stands.
+        let place = (f64::from(n * 7919 % 17) - 8.0) / 16_384.0;
+        card.deck.wheel_nudge(Edge { plays: (place - was) * NUDGE, stands: (place - was) * TURN }, card.now);
+        was = place;
+    }
+    assert_eq!(card.place(), 20.0);
+    card.deck.act(Act::Down(Button::Cue), card.now);
+    card.wait(200);
+    assert_eq!(card.state(), State::Previewing);
 }

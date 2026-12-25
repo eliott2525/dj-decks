@@ -31,6 +31,10 @@ const STILL: Nanos = 25 * MS;
 const APART: Nanos = MS / 20;
 /// An edge that hasn't moved for this long rests. What it does next is another push.
 const RESTS: Nanos = 100 * MS;
+/// An edge that rests must go this far before a deck that stands still goes along, in seconds of the track: 0.4 degrees.
+/// The sensor of a wheel that nobody touches trembles, and one frame beside the cue point, Cue makes a new one and plays
+/// nothing. A CDJ moves by whole frames of a CD, 13 ms. A FIRST VALUE, as those in `deck_board::Feel`.
+const STARTS: f64 = 0.002;
 /// So many places of the wheel are remembered: more than half a second, the slowest card that the engine takes.
 const WAY: usize = 1024;
 
@@ -66,8 +70,8 @@ struct Inside {
     from: f64,
     /// The edge of the wheel moves a deck that stands still, as a hand of its own (rule B13).
     rim: Option<Rim>,
-    /// When the edge moved a deck that didn't stand still, and which way. It is still the same push for a moment.
-    pushed: Option<(Nanos, bool)>,
+    /// What the edge did before it moves a deck that stands still.
+    push: Push,
     /// The hand on the real wheel, or the wheel that it threw. `None`: there is none.
     top: Option<Real>,
     /// A hand let go of the record before the first frame of a deck that plays: when, and where it was, in seconds. The
@@ -116,6 +120,16 @@ struct Rim {
     room: (f64, f64),
     last: Nanos,
     way: bool,
+}
+
+/// A turn of the edge that doesn't move the deck that stands still, or not yet.
+#[derive(Clone, Copy, Default)]
+struct Push {
+    last: Nanos,
+    /// It was for something else, such as a nudge before the deck stopped: on this way it moves nothing until it rests.
+    spent: Option<bool>,
+    /// How far it went since then, in seconds of the track.
+    gone: f64,
 }
 
 /// One touch of the real wheel.
@@ -238,7 +252,7 @@ impl DeckHandle {
             hand: VecDeque::new(),
             from: 0.0,
             rim: None,
-            pushed: None,
+            push: Push::default(),
             top: None,
             before: None,
             real: Wheel::JOG,
@@ -365,7 +379,7 @@ impl DeckHandle {
     pub fn load(&self, track: Arc<Track>, beats: Option<Arc<Beats>>, on: OnDeck, when: Nanos) -> u64 {
         let mut inside = self.inside();
         let when = inside.end_throw(when);
-        let when = inside.end_rim(when);
+        inside.end_rim(when);
         // Also when that is still on its way.
         let status = inside.report(when).status;
         let playing = inside.after(&status).state == State::Playing;
@@ -480,7 +494,7 @@ impl DeckHandle {
             inside.send(press, now);
         }
         inside.edge = 0.0;
-        (inside.rim, inside.pushed, inside.before) = (None, None, None);
+        (inside.rim, inside.before) = (None, None);
         let gone = inside.top.as_ref().map(|real| real.last().1).or(inside.hand.back().map(|(_, gone)| *gone));
         if let Some(gone) = gone {
             inside.touch += 1;
@@ -609,7 +623,7 @@ impl Inside {
         if let Act::Place(part) = act {
             let paused = report.heard.state == State::Paused && status.state == State::Paused;
             if paused && report.heard.track == self.sent {
-                let when = self.end_rim(when);
+                self.end_rim(when);
                 self.go_to(part, &status, when);
             }
             return;
@@ -622,7 +636,9 @@ impl Inside {
             _ => None,
         };
         let when = if cue == Some(false) { self.end_throw(when) } else { when };
-        let when = if moves(act) { self.end_rim(when) } else { when };
+        if moves(act) {
+            self.end_rim(when);
+        }
         let beats = self.tracks.last().is_some_and(|one| one.beats().is_some());
         for press in self.controls.act(act, when, &status, beats) {
             if let Press::Jump(by) = press
@@ -646,8 +662,9 @@ impl Inside {
         let report = self.report(when);
         let status = self.after(&report.status);
         let hand = self.top.is_some() || !self.hand.is_empty();
+        let way = by.stands > 0.0;
         if status.state != State::Paused || report.heard.state != State::Paused || hand {
-            self.pushed = Some((when, by.stands > 0.0));
+            self.push = Push { last: when, spent: Some(way), gone: 0.0 };
             self.edge += by.plays;
             self.remote.nudge(self.edge, when);
             return;
@@ -655,16 +672,26 @@ impl Inside {
         // The other keys that move a track do nothing now either (D4). And the new one lands on its first frame, also when
         // the wheel still turns then.
         if self.coming.is_some_and(|since| when.saturating_sub(since) < SOON) {
-            self.pushed = Some((when, by.stands > 0.0));
+            self.push = Push { last: when, spent: Some(way), gone: 0.0 };
             return;
         }
-        // The deck stopped while the edge still ran out from a nudge. That must not move the place where it stopped.
-        if let Some((last, way)) = self.pushed.take()
-            && way == (by.stands > 0.0)
-            && when.saturating_sub(last) < RESTS
-        {
-            self.pushed = Some((when, way));
-            return;
+        let mut by = by.stands;
+        if self.rim.is_none() {
+            if when.saturating_sub(self.push.last) >= RESTS {
+                self.push = Push::default();
+            }
+            self.push.last = when;
+            // The deck stopped while the edge still ran out from a nudge. That must not move the place where it stopped.
+            if self.push.spent == Some(way) {
+                self.push.gone = 0.0;
+                return;
+            }
+            self.push.gone += by;
+            let gone = self.push.gone;
+            if gone.abs() < STARTS {
+                return;
+            }
+            by = gone - STARTS.copysign(gone);
         }
         if self.rim.is_none() {
             let Some(one) = self.tracks.last() else { return };
@@ -672,26 +699,23 @@ impl Inside {
             let place = self.place_after(one, &status) / rate;
             let end = one.track.len().map_or_else(|| one.last(), |len| len as f64) / rate;
             self.new_touch(when);
-            self.pushed = None;
             self.stays_here(&status, when);
-            self.rim =
-                Some(Rim { gone: 0.0, room: ((-place).min(0.0), (end - place).max(0.0)), last: when, way: true });
+            self.rim = Some(Rim { gone: 0.0, room: ((-place).min(0.0), (end - place).max(0.0)), last: when, way });
         }
         let Some(rim) = &mut self.rim else { return };
-        rim.gone = (rim.gone + by.stands).clamp(rim.room.0, rim.room.1);
-        (rim.last, rim.way) = (when, by.stands > 0.0);
+        rim.gone = (rim.gone + by).clamp(rim.room.0, rim.room.1);
+        (rim.last, rim.way) = (when, way);
         let gone = rim.gone;
         self.moves(gone, true, when);
     }
 
-    /// The edge lets go of a deck that stands still. Gives back the moment for a press that comes after it, as
-    /// [`Inside::end_throw`] does.
-    fn end_rim(&mut self, when: Nanos) -> Nanos {
-        let Some(rim) = self.rim.take() else { return when };
-        self.pushed = Some((rim.last, rim.way));
-        let at = when.max(rim.last);
-        self.moves(rim.gone, false, at);
-        at + APART
+    /// The edge lets go of a deck that stands still, just before `when`: the engine does a press of the same moment first, and
+    /// under a hand most of them mean something else.
+    fn end_rim(&mut self, when: Nanos) {
+        if let Some(rim) = self.rim.take() {
+            self.push = Push { last: rim.last, spent: Some(rim.way), gone: 0.0 };
+            self.moves(rim.gone, false, when.saturating_sub(APART));
+        }
     }
 
     /// Somebody puts a paused deck on another place, and Play must start there. With slip, it would go back to where the
