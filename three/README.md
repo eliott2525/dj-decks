@@ -68,6 +68,7 @@ Six faults were planted to see whether the demonstration finds them, and it foun
 - **After a crash, a player starts at the beginning of its track,** paused. It doesn't know where it was.
 - **A player that is frozen keeps its input.** A second one that is started in its place has to wait until the frozen one is ended.
 - **The mixer comes back as loud as the sliders say.** It asks nobody first.
+- **Leave `--hands` with `quit` or Ctrl-C.** When its terminal is closed instead, its temporary folder stays, and so does a program that was frozen just then.
 - **When the whole computer sleeps,** the mixer doesn't notice it, and doesn't ask for its controls.
 - **A computer that is very busy can cause a `NO `.** Then a program really was late, but not because of another one of the three. The line says for how long.
 - **An input stays with its player.** Nothing here can swap A and B.

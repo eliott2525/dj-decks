@@ -1,7 +1,8 @@
 //! The controls. In the box they are knobs and sliders that somebody reads all the time. Here they are lines of text.
 //!
 //! The mixer asks `where N` when somebody connects, and after each standstill. The answer is one `turn` for each control
-//! that isn't at its start value, and then `ready N`. Until then, the card gets silence. At any time:
+//! that a hand has ever moved, and then `ready N`. One that is left out stays where this mixer last had it. Until then, the
+//! card gets silence. At any time:
 //!
 //! - `turn NAME VALUE` moves one control, such as `turn Slider(A) 0.5`. The names are those of [`Control`];
 //! - `pull A` ends the connection of a player;
