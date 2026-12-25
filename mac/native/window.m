@@ -5,6 +5,7 @@
 #import <AppKit/AppKit.h>
 #import <WebKit/WebKit.h>
 #endif
+#import "drop.h"
 
 extern void decks_interrupt(void);
 extern void decks_request(const char *json, const char *selectedFolder);
@@ -26,6 +27,7 @@ static Decks *app;
       didReceiveScriptMessage:(WKScriptMessage *)message {
     if (!message.frameInfo.isMainFrame || ![message.frameInfo.request.URL isEqual:self.page]
         || ![message.body isKindOfClass:[NSString class]]) return;
+    if ([message.name isEqualToString:@"choose"]) return decks_choose(self.window, message.body);
     NSString *json = message.body;
     BOOL export = [message.name isEqualToString:@"exportTo"];
     if (export || [message.name isEqualToString:@"choose"]) {
@@ -115,7 +117,7 @@ static Decks *app;
     self.window.contentMinSize = (NSSize){960, 560};
     [self.window setFrameAutosaveName:@"Library"];
     [self.window center];
-    self.web = [[WKWebView alloc] initWithFrame:frame configuration:config];
+    self.web = [[MusicView alloc] initWithFrame:frame configuration:config];
     self.web.navigationDelegate = self;
     self.window.contentView = self.web;
     [self.web loadFileURL:self.page allowingReadAccessToURL:ui];

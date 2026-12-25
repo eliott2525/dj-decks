@@ -134,3 +134,45 @@ enum {
 - (id)reload;
 @property(weak) id navigationDelegate;
 @end
+// The rest is for drop.m.
+typedef unsigned long NSDragOperation;
+enum { NSDragOperationCopy = 1 };
+extern NSString *const NSPasteboardTypeFileURL;
+@interface NSArray<Kind> : NSObject
++ (instancetype)arrayWithObjects:(const Kind[])objects count:(unsigned long)count;
+- (Kind)objectAtIndex:(unsigned long)n;
+- (NSArray<Kind> *)arrayByAddingObject:(Kind)object;
+@property(readonly) unsigned long count;
+@end
+@interface NSMutableArray<Kind> : NSArray<Kind>
++ (instancetype)array;
+- (void)addObject:(Kind)object;
+@end
+@interface NSString (Parts)
+- (BOOL)containsString:(NSString *)part;
+@end
+@interface NSURL (Files)
+@property(readonly) BOOL isFileURL;
+@property(readonly) NSURL *filePathURL;
+@property(readonly) const char *fileSystemRepresentation __attribute__((objc_returns_inner_pointer));
+@end
+@interface NSOpenPanel (Several)
+@property(readonly) NSArray<NSURL *> *URLs;
+@end
+@interface NSPasteboard : NSObject
+- (NSArray *)readObjectsForClasses:(NSArray<Class> *)classes options:(id)options;
+@end
+@protocol NSDraggingInfo
+@property(readonly) id draggingSource;
+@property(readonly) NSPasteboard *draggingPasteboard;
+@end
+@interface WKWebView (Dragging)
+- (void)registerForDraggedTypes:(NSArray<NSString *> *)types;
+@property(readonly) NSArray<NSString *> *registeredDraggedTypes;
+- (NSDragOperation)draggingEntered:(id<NSDraggingInfo>)info;
+- (NSDragOperation)draggingUpdated:(id<NSDraggingInfo>)info;
+- (void)draggingExited:(id<NSDraggingInfo>)info;
+- (BOOL)prepareForDragOperation:(id<NSDraggingInfo>)info;
+- (BOOL)performDragOperation:(id<NSDraggingInfo>)info;
+- (void)concludeDragOperation:(id<NSDraggingInfo>)info;
+@end
