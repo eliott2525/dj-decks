@@ -22,12 +22,14 @@ fn told_version() -> Option<String> {
     (!line.is_empty()).then(|| line.to_string())
 }
 
-/// The commit, with "+changes" when something in `engine/` differs from it. "unknown" without git.
+/// The commit, with "+changes" when something in `engine/` or `library/` differs from it. "unknown" without git.
 fn version() -> String {
-    // Cargo runs this again when one of these changes: an edit in the engine, or another commit.
-    for entry in std::fs::read_dir("..").into_iter().flatten().flatten() {
-        if entry.file_name() != "target" {
-            watch(&entry.path());
+    // Cargo runs this again when one of these changes: an edit in the engine or the library, or another commit.
+    for folder in ["..", "../../library"] {
+        for entry in std::fs::read_dir(folder).into_iter().flatten().flatten() {
+            if entry.file_name() != "target" {
+                watch(&entry.path());
+            }
         }
     }
     let Some(commit) = git(&["rev-parse", "--short=7", "HEAD"]) else {
@@ -43,7 +45,7 @@ fn version() -> String {
     {
         watch(Path::new(&path));
     }
-    let changes = git(&["status", "--porcelain", "--", ".."]).is_none_or(|list| !list.is_empty());
+    let changes = git(&["status", "--porcelain", "--", "..", "../../library"]).is_none_or(|list| !list.is_empty());
     format!("{commit}{}", if changes { "+changes" } else { "" })
 }
 

@@ -1,27 +1,32 @@
 //! One run from start to end: gets everything ready, plays, and puts together what was measured.
 
-use crate::feeder::Feeder;
+use crate::feeder::{Feeder, Placed};
+use crate::grid::Grid;
 use crate::keys::Keyboard;
 use crate::machine::{self, Busy, Cpu, Watch, percent_of_core};
-use crate::music::Music;
 use crate::options::{Options, To};
+use crate::outputs::{Taken, write_report};
 use crate::script::{BUILT_IN, Script};
+use crate::search::Finding;
+use crate::songs::{News, Songs};
 use crate::sound::{Live, Signs, deck, frames_to_nanos};
+use crate::stick::Checked;
 use crate::times::{Times, micros, rounded};
 use crate::wav::{MOST_FRAMES, Tape, Writer};
-use crate::{beats_file, clock, nowhere, os, report};
+use crate::{clock, nowhere, os, report};
 use deck_core::Loaded;
 use deck_live::{LateKind, Nanos};
 use rtrb::RingBuffer;
 use serde_json::{Value, json};
 use std::ffi::OsStr;
 use std::fs::File;
-use std::io::{Read, Write};
+use std::io::Read;
 use std::ops::ControlFlow;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::thread::JoinHandle;
+use std::time::Duration;
 
 /// The report lists at most this many late moments. The counts are always complete.
 const MOST_EVENTS: usize = 100;
@@ -29,8 +34,12 @@ const MOST_EVENTS: usize = 100;
 const TURN: Nanos = 5_000_000;
 /// A card that asks for nothing for this long has stopped.
 const STALLED: Nanos = 5_000_000_000;
+/// A card with more errors than this since it last took sound is gone or broken. Running out of sound doesn't count.
+const MOST_ERRORS: u64 = 1000;
 /// A card that needs twice as long as the sound lasts, and this much more, never keeps up.
 const SLOW: Nanos = 10_000_000_000;
+/// How long the report waits for the end of a file after the run, to say which one it was.
+const PATIENCE: Duration = Duration::from_secs(5);
 /// A card isn't exact, so a hole that `live` didn't count needs more than this.
 pub const CARD_EXACT_MS: f64 = 100.0;
 
@@ -44,6 +53,8 @@ struct Facts {
     xruns: u64,
     other_errors: u64,
     card: Option<String>,
+    /// How the card was opened, and what it said. Null without one.
+    card_details: Value,
     block: u32,
     frames: u64,
     /// In nanoseconds of processor time, for `seconds` of sound in all runs.
@@ -62,6 +73,8 @@ struct Facts {
     problems: Vec<String>,
     /// Why the sound isn't in its file.
     not_saved: Option<String>,
+    /// When each song was on the deck.
+    placed: Vec<Placed>,
 }
 
 struct Named {
@@ -98,46 +111,6 @@ fn read_script(name: &OsStr) -> Result<Named, String> {
     Ok(Named { name, hash: format!("{hash:016x}"), script: Arc::new(script) })
 }
 
-/// Checks that what we write doesn't replace what we read, and that it can be written, before anybody waits for a run.
-/// Returns the file for the JSON. It stays open, because who reads a pipe stops when it closes.
-fn check_outputs(options: &Options) -> Result<Option<File>, String> {
-    let full = |path: &Path| path.canonicalize().or_else(|_| std::path::absolute(path)).ok();
-    // One file can have two names.
-    let same = |a: &Path, b: &Path| full(a) == full(b) || os::file_id(a).is_some_and(|id| os::file_id(b) == Some(id));
-    let json = options.json.as_deref().filter(|_| !options.json_to_output());
-    let mut file = None;
-    let mut taken = vec![Path::new(&options.track).to_path_buf(), beats_file::path_for(Path::new(&options.track))];
-    // The text can go to a file too.
-    taken.extend(["/dev/stdout", "/dev/stderr"].map(PathBuf::from).into_iter().filter(|path| path.is_file()));
-    taken.extend(options.script.iter().map(|name| if name == "-" { "/dev/stdin".into() } else { name.into() }));
-    for (name, path) in [("--save", options.save.as_deref()), ("--json", json)] {
-        let Some(path) = path else { continue };
-        if taken.iter().any(|other| same(other, path)) {
-            return Err(format!("'{name}' would write over '{}', which this run also uses", path.display()));
-        }
-        let pipe = os::is_pipe(path);
-        if pipe && name == "--save" {
-            return Err(format!("'--save' needs an ordinary file, and '{}' is a pipe", path.display()));
-        }
-        taken.push(path.to_path_buf());
-        // Leaves what is in the file until there is something new.
-        file = Some(os::open_to_write(path).map_err(|err| {
-            let why = if pipe { ", so perhaps nobody reads this pipe" } else { "" };
-            format!("can't write '{}': {err}{why}", path.display())
-        })?);
-    }
-    Ok(file.filter(|_| json.is_some()))
-}
-
-/// Replaces what is in the file.
-fn write_report(file: &mut File, text: &str) -> std::io::Result<()> {
-    // Only an ordinary file has a length.
-    if file.metadata()?.is_file() {
-        file.set_len(0)?;
-    }
-    file.write_all(text.as_bytes())
-}
-
 /// Plays with a script, or with the keyboard. `Ok` says if nothing was late, missing or broken.
 pub fn play(options: &Options, keys: bool) -> Result<bool, String> {
     let named = match &options.script {
@@ -160,25 +133,49 @@ pub fn play(options: &Options, keys: bool) -> Result<bool, String> {
     #[cfg(not(all(feature = "card", target_os = "linux")))]
     let card = None;
 
-    let mut music = Music::open(&options.track, options.to == To::Nowhere)?;
-    let (loaded, no_beats, beats) = music.with_beats(options)?;
-    let mut json_file = check_outputs(options)?;
-    let mut keyboard = if keys { Some(Keyboard::open(options)?) } else { None };
+    let again = !keys && options.seconds.is_some_and(|seconds| (seconds * 1e9).round() as Nanos > named.script.length);
+    let mut songs = Songs::open(options, &named.script.songs, options.to == To::Nowhere, again)?;
+    let mut files = songs.files();
+    files.extend(options.script.iter().map(|name| if name == "-" { "/dev/stdin".into() } else { name.into() }));
+    let mut taken = Taken::new(files, songs.folder());
+    // The writer opens it again.
+    options.save.as_deref().map(|path| taken.open("--save", path)).transpose()?;
+    let json = options.json.as_deref().filter(|_| !options.json_to_output());
+    let mut json_file = json.map(|path| taken.open("--json", path)).transpose()?;
+    let loaded = songs.begin();
+    // Only on the screen: a report never says which song it was.
+    let to_errors = options.json_to_output();
+    let before = songs.first().text();
+    report::say(to_errors, before.as_deref().unwrap_or_default());
+    if let Some(finding) = songs.finding() {
+        report::say(to_errors, &format!("Search: {}.\n", finding.plan()));
+    }
+    let mut keyboard = None;
+    if keys {
+        let (grid, coming) = songs.beats_of(&loaded.track);
+        keyboard = Some(Keyboard::open(options, grid, coming)?);
+    }
     let writer = options.save.as_deref().map(|path| Writer::create(path, options.rate)).transpose()?;
 
-    let track_seconds = |music: &Music| music.track.expected_len().unwrap_or(0) as f64 / f64::from(music.track.rate());
-    if named.name == "plain" && track_seconds(&music) < total as f64 / f64::from(options.rate) {
+    let track = Arc::clone(&loaded.track);
+    if named.name == "plain" && songs.first().is_shorter_than(total as f64 / f64::from(options.rate)) {
         report::say(true, "Note: the track is shorter than the time to play. After its end, there is only silence.\n");
     }
 
+    // Before anything is measured, because on the pretend clock loading and looking take no time.
+    let (ready, coming) = if options.to == To::Nowhere {
+        songs.prepare(nowhere::last_press(total, options.block, options.rate))
+    } else {
+        (Arc::from([]), None)
+    };
     let signs = Arc::new(Signs::default());
     let watch = Watch::start(Arc::clone(&signs));
     let busy = Busy::start(options.busy);
     let cpu = Cpu::start();
     let mut facts = if options.to == To::Nowhere {
-        play_nowhere(options, &named.script, loaded, total, writer, &signs)
+        play_nowhere(options, &named.script, loaded, ready, coming, total, writer, &signs)
     } else {
-        play_live(options, &named.script, loaded, total, writer, &signs, card, keyboard.as_mut())
+        play_live(options, &named.script, loaded, &mut songs, total, writer, &signs, card, keyboard.as_mut())
     }?;
     let process_ns = cpu.used_ns();
     drop(busy);
@@ -186,27 +183,26 @@ pub fn play(options: &Options, keys: bool) -> Result<bool, String> {
     drop(keyboard);
     let (temperature, clock_mhz) = watch.finish();
 
-    let decode = music.first_sound_ms.map(|first| {
-        let whole = music.decoded();
-        if let Some((_, outcome)) = &whole {
-            if outcome.damaged > 0 {
-                facts.notes.push(format!("The file is damaged: {} frames of it are silent.", outcome.damaged));
-            }
-            if outcome.cut {
-                facts.notes.push("The file stops before its own end.".into());
-            }
-        }
-        json!({"first_sound_ms": rounded(first), "whole_ms": whole.map(|(millis, _)| rounded(millis))})
-    });
-    if no_beats {
-        facts.notes.push(
-            "This track has no known beats, so loops of beats and beat jumps did nothing. Give --bpm and --first."
-                .into(),
-        );
+    // Whoever has pressed Esc doesn't want to wait. Otherwise the report says which file it was, if that comes soon.
+    songs.finish(&facts.placed, if keys { Duration::ZERO } else { PATIENCE });
+    let (first, finding) = (songs.first(), songs.finding());
+    let text = first.text();
+    if !keys && text != before {
+        // The file was compared while the song played.
+        report::say(to_errors, &text.unwrap_or_default());
+    }
+    facts.notes.extend(songs.notes());
+    facts.notes.extend(finding.and_then(Finding::note));
+    let (decode, loads) = songs.json();
+    let grid = first.grid();
+    if grid.is_none() {
+        // For a song of a stick, the reason was already told.
+        let why = if options.stick.is_some() { "The deck had no beats" } else { "This track has no known beats" };
+        facts.notes.push(format!("{why}, so loops of beats and beat jumps did nothing. Give --bpm and --first."));
     }
 
     let memory = json!({
-        "track_mb": rounded(music.track.decoded() as f64 * 8.0 / 1e6),
+        "track_mb": rounded(track.decoded() as f64 * 8.0 / 1e6),
         "deck_mb": rounded(facts.deck_bytes as f64 / 1e6),
         "peak_mb": machine::memory_mb("VmHWM"),
         "end_mb": machine::memory_mb("VmRSS"),
@@ -242,6 +238,7 @@ pub fn play(options: &Options, keys: bool) -> Result<bool, String> {
         "to": options.to.name(),
         "real_time": options.to != To::Nowhere,
         "sound_card": facts.card,
+        "card": facts.card_details,
         "version": env!("DECK_VERSION"),
         "build": {
             "rust": env!("DECK_RUST"),
@@ -256,11 +253,15 @@ pub fn play(options: &Options, keys: bool) -> Result<bool, String> {
         "asked_seconds": seconds,
         "seconds": rounded(facts.frames as f64 / f64::from(options.rate)),
         "track": {
-            "seconds": rounded(track_seconds(&music)),
-            "rate": music.track.rate(),
-            "made_up": music.made_up,
-            "mark": music.mark(&options.track), "beats": beats,
+            "seconds": first.seconds().map(rounded),
+            "rate": track.rate(),
+            "made_up": first.is_made_up(),
+            "mark": first.mark(),
+            "beats": first.beats_mark(),
+            "grid": grid.map(Grid::json),
         },
+        "stick": first.checked().map(Checked::json),
+        "search": finding.map(Finding::json),
         "priority": {"asked": options.priority, "got": facts.priority_got, "memory_locked": facts.memory_locked},
         "late": facts.late,
         "missing_frames": facts.missing,
@@ -274,6 +275,7 @@ pub fn play(options: &Options, keys: bool) -> Result<bool, String> {
             "process_percent": percent_of_core(process_ns, facts.seconds),
         },
         "decode": decode,
+        "loads": loads,
         "temperature": temperature,
         "clock_mhz": clock_mhz,
         "throttled": machine::throttled(),
@@ -292,7 +294,7 @@ pub fn play(options: &Options, keys: bool) -> Result<bool, String> {
         facts.notes.push(format!("The last {silent:.1} s were silent. Is the track shorter than the script?"));
     }
     facts.problems.extend(report::problems(&report));
-    report::say(options.json_to_output(), &report::text(&report, &facts.notes, &facts.problems));
+    report::say(to_errors, &report::text(&report, &facts.notes, &facts.problems));
     let mut failed: Vec<String> = facts.not_saved.into_iter().collect();
     if let Some(path) = &options.json {
         let text = format!("{report:#}\n");
@@ -320,10 +322,13 @@ fn event(script: &Script, at: Nanos, kind: LateKind, blocks: u64, took: Nanos) -
 pub const STOPPED: &str =
     "the thread that makes the sound stopped with an error, which is a mistake in the engine or in this tool";
 
+#[allow(clippy::too_many_arguments, reason = "It is called once, with everything that a run needs")]
 fn play_nowhere(
     options: &Options,
     script: &Arc<Script>,
     loaded: Loaded,
+    ready: nowhere::Ready,
+    coming: nowhere::Coming,
     total: u64,
     writer: Option<Writer>,
     signs: &Arc<Signs>,
@@ -331,6 +336,8 @@ fn play_nowhere(
     let memory_locked = options.priority > 0 && os::lock_memory();
     let plan = nowhere::Plan {
         loaded,
+        ready,
+        coming,
         script: Arc::clone(script),
         rate: options.rate,
         block: options.block,
@@ -366,6 +373,7 @@ fn play_nowhere(
         xruns: 0,
         other_errors: 0,
         card: None,
+        card_details: Value::Null,
         block: options.block,
         frames: total,
         cpu_ns: played.cpu_ns,
@@ -381,6 +389,7 @@ fn play_nowhere(
         notes: Vec::new(),
         problems,
         not_saved: played.not_saved,
+        placed: played.placed,
     })
 }
 
@@ -411,9 +420,10 @@ impl Line {
         }
     }
 
-    fn finish(self) -> Result<Live, String> {
+    /// The sound, and what the card said: when, and its words.
+    fn finish(self) -> Result<(Live, Vec<(Nanos, String)>), String> {
         match self {
-            Line::Clock(thread) => thread.join().map_err(|_| STOPPED.into()),
+            Line::Clock(thread) => thread.join().map(|live| (live, Vec::new())).map_err(|_| STOPPED.into()),
             #[cfg(all(feature = "card", target_os = "linux"))]
             Line::Card(playing) => playing.finish(),
         }
@@ -425,6 +435,7 @@ fn play_live(
     options: &Options,
     script: &Arc<Script>,
     loaded: Loaded,
+    songs: &mut Songs,
     total: u64,
     writer: Option<Writer>,
     signs: &Arc<Signs>,
@@ -441,12 +452,15 @@ fn play_live(
         }
         None => (None, None),
     };
-    let track_rate = loaded.track.rate();
     let live = Live::new(player, Arc::clone(script), Arc::clone(signs), rate, total, tape, options.priority);
     let memory_locked = options.priority > 0 && os::lock_memory();
 
     #[cfg(all(feature = "card", target_os = "linux"))]
     let errors = Arc::new(crate::card::Errors::default());
+    #[cfg(all(feature = "card", target_os = "linux"))]
+    let errors_now = || errors.other.load(Ordering::Relaxed);
+    #[cfg(not(all(feature = "card", target_os = "linux")))]
+    let errors_now = || 0;
     // The clock gets a moment to start its thread. A card starts when it is ready.
     let start = os::now() + if card.is_some() { 0 } else { 50_000_000 };
     let mut feeder = Feeder::new(Arc::clone(script), loaded, start);
@@ -469,12 +483,36 @@ fn play_live(
     let mut notes = Vec::new();
     let mut stalled = 0;
     let mut progress = (0, os::now());
+    let mut errors_before = 0;
     // Without a number of seconds, only the keyboard ends it.
     let most_time =
         if total == u64::MAX { Nanos::MAX } else { (frames_to_nanos(total, rate) * 2).saturating_add(SLOW) };
     loop {
         let now = os::now();
         feeder.feed(&mut remote, now);
+        for (song, when) in feeder.asked() {
+            songs.choose(song, feeder.track(), when.saturating_sub(start));
+        }
+        // After the end, nothing reaches the deck any more.
+        while now >= start
+            && !signs.done.load(Ordering::Acquire)
+            && let Some(news) = songs.turn(feeder.track(), now - start)
+        {
+            match news {
+                News::Song(number, loaded) => feeder.put(&mut remote, number, loaded, now),
+                News::Beats(Loaded { track, beats }) => {
+                    feeder.beats_at(now, &track, beats);
+                    feeder.feed(&mut remote, now);
+                }
+                News::Words => {}
+            }
+            let words = songs.words();
+            // Without a keyboard, the report says it. Printing here could make the next press late.
+            if let Some(keyboard) = &mut keyboard {
+                let (grid, coming) = songs.beats_of(feeder.track());
+                keyboard.tell(grid, coming, &words);
+            }
+        }
         // Also gives what had no room in the queue until now.
         remote.report(now);
         remote.take_late_events(&mut events);
@@ -495,9 +533,17 @@ fn play_live(
         let blocks = signs.blocks.load(Ordering::Relaxed);
         if blocks != progress.0 {
             progress = (blocks, now);
+            errors_before = errors_now();
         } else if now.saturating_sub(progress.1) > STALLED {
             stalled = 1;
             notes.push("The card stopped asking for sound.".into());
+            signs.done.store(true, Ordering::Release);
+            break;
+        }
+        // Its thread asks again and again without a pause, before all other programs. So it must end soon.
+        if errors_now() - errors_before > MOST_ERRORS {
+            stalled = 1;
+            notes.push("The card only gave errors, so the run stopped early.".into());
             signs.done.store(true, Ordering::Release);
             break;
         }
@@ -509,9 +555,14 @@ fn play_live(
         }
         match &mut keyboard {
             Some(keyboard) => {
-                if let ControlFlow::Break(why) = keyboard.turn(&mut remote, track_rate, TURN) {
+                if let ControlFlow::Break(why) = keyboard.turn(&mut remote, feeder.track().rate(), TURN) {
                     notes.extend(why);
                     signs.done.store(true, Ordering::Release);
+                }
+                if let Some(by) = keyboard.chosen() {
+                    songs.beside(by, feeder.track(), os::now().saturating_sub(start));
+                    let (grid, coming) = songs.beats_of(feeder.track());
+                    keyboard.tell(grid, coming, &songs.words());
                 }
             }
             None => os::sleep_until(feeder.due().min(now + TURN)),
@@ -519,7 +570,21 @@ fn play_live(
     }
     os::ask_priority(0);
 
-    let live = line.finish()?;
+    #[cfg(all(feature = "card", target_os = "linux"))]
+    let refused = match &line {
+        Line::Card(playing) => playing.refused.clone(),
+        Line::Clock(_) => None,
+    };
+    #[cfg(not(all(feature = "card", target_os = "linux")))]
+    let refused: Option<String> = None;
+    let (live, said) = line.finish()?;
+    if let Some(why) = &refused {
+        notes.push(format!("The card didn't take blocks of {block}: {why}."));
+    }
+    // The first ones say what began it.
+    for (at, what) in said.iter().take(3) {
+        notes.push(format!("The card said at {} s: {what}", rounded(*at as f64 / 1e9)));
+    }
     remote.take_late_events(&mut events);
     for found in events.drain(..) {
         counts[match found.kind {
@@ -554,9 +619,19 @@ fn play_live(
     #[cfg(not(all(feature = "card", target_os = "linux")))]
     let (xruns, other) = (0, 0);
     #[cfg(all(feature = "card", target_os = "linux"))]
-    let name = card.map(|card| card.name);
+    let (name, card_details) = match card {
+        Some(card) => {
+            let said: Vec<Value> =
+                said.iter().map(|(at, what)| json!({"at": rounded(*at as f64 / 1e9), "what": what})).collect();
+            let details = json!({
+                "format": card.format.to_string(), "channels": card.channels(), "refused": refused, "said": said,
+            });
+            (Some(card.name), details)
+        }
+        None => (None, Value::Null),
+    };
     #[cfg(not(all(feature = "card", target_os = "linux")))]
-    let name = None;
+    let (name, card_details) = (None, Value::Null);
 
     Ok(Facts {
         late: json!({
@@ -569,6 +644,7 @@ fn play_live(
         xruns,
         other_errors: other + stalled,
         card: name,
+        card_details,
         block: seen,
         frames: live.frames,
         seconds: live.frames as f64 / f64::from(rate),
@@ -587,5 +663,6 @@ fn play_live(
         notes,
         problems,
         not_saved,
+        placed: feeder.placed(),
     })
 }

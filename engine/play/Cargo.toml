@@ -12,11 +12,19 @@ publish.workspace = true
 card = ["dep:cpal"]
 
 [dependencies]
+# For `--beats find`. The same finder as in the window, without the AI model.
+beat-finder.workspace = true
 # The tracks it can make up, and the counter of memory.
 deck-bench = { path = "../bench" }
 deck-core.workspace = true
 deck-decode.workspace = true
 deck-live.workspace = true
+# With its place, because before-after.sh puts both next to an engine that doesn't know this part yet.
+deck-load = { path = "../load" }
+# The library that the Mac puts on a stick. These are the same crates that wrote it.
+decks-stick = { path = "../../library/stick" }
+decks-store = { path = "../../library/store" }
+decks-types = { path = "../../library/types" }
 rtrb = "0.4.1"
 serde_json = "1.0"
 stretch-own = { path = "../stretch/own" }
@@ -26,6 +34,10 @@ cpal = { version = "0.18.2", optional = true }
 # Real-time priority, locked memory, exact waiting, and keys one by one from the terminal.
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
+
+[dev-dependencies]
+# The tests write their own sticks.
+blake3 = "1.8.9"
 
 [lints]
 workspace = true

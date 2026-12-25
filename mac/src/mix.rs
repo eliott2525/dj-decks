@@ -1,0 +1,202 @@
+//! The Mix view: two decks of the engine and the mixer, played by the program itself. The page only shows them and sends
+//! what the hands do. How it fits together is in `mac/BRIDGE.md`.
+mod desk;
+mod output;
+#[cfg(not(target_os = "macos"))]
+mod pretend;
+mod rig;
+// On Linux only for its tests, which have a pretend CoreAudio.
+#[cfg(any(target_os = "macos", all(test, target_os = "linux")))]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+mod sound;
+
+#[cfg(not(target_os = "macos"))]
+use pretend as card;
+#[cfg(target_os = "macos")]
+use sound as card;
+
+pub use card::now;
+#[cfg(not(target_os = "macos"))]
+pub use pretend::test;
+#[cfg(target_os = "macos")]
+pub use sound::check;
+
+use crate::library::Song;
+use crate::{Request, audio};
+use deck_decode::Decoding;
+use deck_live::Nanos;
+use decks_types::Grid;
+use desk::{Desk, Songs};
+use serde_json::Value;
+use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
+use std::sync::mpsc::{self, RecvTimeoutError};
+use std::sync::{Arc, Mutex};
+use std::thread;
+use std::time::Duration;
+
+/// The file rates that the engine is tested with.
+const FILES: std::ops::RangeInclusive<u32> = 8_000..=192_000;
+
+enum Ask {
+    /// From the page, made at this moment.
+    Page(Request, Nanos),
+    /// The library has found the song for a load.
+    Song(Request, Result<(audio::Source, Song), String>),
+    /// Its file is open.
+    Ready(Request, u64, Result<(Song, Decoding), String>),
+    Grid(String, Option<Grid>),
+    /// The page is gone. The music goes on, but nothing stays held.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    Interrupt,
+}
+
+/// The way to the thread that owns the decks.
+#[derive(Clone)]
+pub struct Mix {
+    asks: mpsc::Sender<Ask>,
+    sounding: Arc<AtomicBool>,
+    /// The presses of Play and Cue that are on their way to the decks.
+    starts: Arc<AtomicIsize>,
+    songs: Arc<Mutex<Songs>>,
+}
+
+/// Whether a deck can start with this.
+fn starts(request: &Request) -> bool {
+    request.op == "mixPress" && (request.args["press"] == "play" || request.args["press"] == "cueDown")
+}
+
+/// When the thread of the decks ends, also through a fault, its card has stopped. Then the preview is free again.
+struct Ended(Mix);
+
+impl Drop for Ended {
+    fn drop(&mut self) {
+        self.0.sounding.store(false, Ordering::Release);
+        self.0.starts.store(0, Ordering::Release);
+    }
+}
+
+fn deck(request: &Request) -> Result<usize, String> {
+    let at = request.args["deck"].as_u64().filter(|n| *n < 2);
+    at.map(|n| n as usize).ok_or_else(|| "Choose a deck.".into())
+}
+
+impl Mix {
+    pub fn start() -> Self {
+        let (asks, incoming) = mpsc::channel();
+        let desk = Desk::new(Box::new(card::System));
+        let mix = Self { asks: asks.clone(), sounding: desk.sounding(), starts: Arc::default(), songs: desk.songs() };
+        let ended = Ended(mix.clone());
+        thread::spawn(move || {
+            // The desk goes first, and its card with it. Then the presses that still wait, so that none is counted later.
+            let ended = ended;
+            let incoming = incoming;
+            let mut desk = desk;
+            let mut awake = false;
+            loop {
+                let ask = if awake {
+                    incoming.recv_timeout(Duration::from_millis(100))
+                } else {
+                    incoming.recv().map_err(|_| RecvTimeoutError::Disconnected)
+                };
+                match ask {
+                    Ok(ask) => answer(&mut desk, ask, &asks, &ended.0.starts),
+                    Err(RecvTimeoutError::Timeout) => {}
+                    Err(RecvTimeoutError::Disconnected) => return,
+                }
+                awake = desk.tick();
+            }
+        });
+        mix
+    }
+
+    fn send(&self, ask: Ask) {
+        if let Err(e) = self.asks.send(ask)
+            && let Ask::Page(request, _) | Ask::Song(request, _) | Ask::Ready(request, ..) = e.0
+        {
+            if starts(&request) {
+                self.starts.fetch_sub(1, Ordering::AcqRel);
+            }
+            request.reply(Err("The decks stopped. Reopen Decks to continue.".into()));
+        }
+    }
+
+    /// A button or a knob. The page says how many milliseconds ago the hand moved.
+    pub fn page(&self, request: Request) {
+        let age = request.args["age"].as_f64().unwrap_or(0.0).clamp(0.0, 100.0);
+        let when = now().saturating_sub((age * 1e6) as u64);
+        if starts(&request) {
+            self.starts.fetch_add(1, Ordering::AcqRel);
+        }
+        self.send(Ask::Page(request, when));
+    }
+
+    /// Called by the thread that also saves corrections, so none can fall between this and [`Mix::regrid`].
+    pub fn song(&self, request: Request, found: Result<(audio::Source, Song), String>) {
+        if let (Ok(at), Ok((_, song))) = (deck(&request), &found) {
+            self.songs.lock().unwrap().coming[at] = Some(song.id.clone());
+        }
+        self.send(Ask::Song(request, found));
+    }
+
+    /// After anything that can change the beats of a song: the decks that have it, or wait for it, take the new ones.
+    pub fn regrid(&self, grid: impl Fn(&str) -> Option<Option<Grid>>) {
+        let songs = self.songs.lock().unwrap();
+        for id in songs.on.iter().chain(&songs.coming).flatten() {
+            if let Some(grid) = grid(id) {
+                self.send(Ask::Grid(id.clone(), grid));
+            }
+        }
+    }
+
+    /// The songs on the decks, and those that are on their way there.
+    pub fn loaded(&self) -> Vec<String> {
+        let songs = self.songs.lock().unwrap();
+        songs.coming.iter().chain(&songs.on).flatten().cloned().collect()
+    }
+
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    pub fn interrupt(&self) {
+        self.send(Ask::Interrupt);
+    }
+
+    /// A deck plays or is about to, so the preview of the Prepare view must be silent.
+    pub fn sounding(&self) -> bool {
+        self.starts.load(Ordering::Acquire) > 0 || self.sounding.load(Ordering::Acquire)
+    }
+}
+
+fn answer(desk: &mut Desk, ask: Ask, asks: &mpsc::Sender<Ask>, waiting: &AtomicIsize) {
+    match ask {
+        Ask::Page(request, when) => {
+            let result = desk.request(&request.op, &request.args, when);
+            if starts(&request) {
+                waiting.fetch_sub(1, Ordering::AcqRel);
+            }
+            request.reply(result);
+        }
+        Ask::Song(request, found) => {
+            let song = found.as_ref().ok().map(|(_, song)| song);
+            let wish = deck(&request).and_then(|at| desk.wish(at, song));
+            let (wish, (source, song)) = match wish.and_then(|wish| Ok((wish, found?))) {
+                Ok(both) => both,
+                Err(why) => return request.reply(Err(why)),
+            };
+            // Opening waits for the disk and for the first piece of sound. The knobs must not wait with it.
+            let asks = asks.clone();
+            thread::spawn(move || {
+                let ready = audio::open(&source, FILES).map(|sound| (song, sound));
+                if let Err(e) = asks.send(Ask::Ready(request, wish, ready))
+                    && let Ask::Ready(request, ..) = e.0
+                {
+                    request.reply(Err("The decks stopped. Reopen Decks to continue.".into()));
+                }
+            });
+        }
+        Ask::Ready(request, wish, ready) => {
+            let result = deck(&request).and_then(|at| desk.load(at, wish, ready)).map(Value::Bool);
+            request.reply(result);
+        }
+        Ask::Grid(id, grid) => desk.regrid(&id, grid),
+        Ask::Interrupt => desk.release(),
+    }
+}

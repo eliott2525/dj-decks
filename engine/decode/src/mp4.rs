@@ -1,5 +1,5 @@
-use std::fs::File;
-use std::io::{Read, Seek, SeekFrom};
+use std::io::SeekFrom;
+use symphonia::core::io::MediaSource;
 use symphonia::core::meta::{Metadata, RawValue};
 
 /// Bounds box traversal so crafted files cannot hang or reserve large amounts of memory.
@@ -131,8 +131,8 @@ pub(crate) fn parse_itunsmpb_value(text: &str) -> Option<Mp4Trim> {
 
 /// Reads edit lists from an ISO/MP4 file's `moov` box, seeking past `mdat`, then rewinds to 0.
 /// `None` for other files, and for an MP4 without a `moov` box: a download that stopped.
-pub(crate) fn sniff_mp4_edits(file: &mut File) -> Option<Mp4Edits> {
-    let file_len = file.metadata().ok()?.len();
+pub(crate) fn sniff_mp4_edits(file: &mut impl MediaSource) -> Option<Mp4Edits> {
+    let file_len = file.byte_len()?;
     if file_len < 12 {
         return None;
     }
@@ -161,7 +161,7 @@ struct BoxHeader {
     end: u64,
 }
 
-fn read_box_header(file: &mut File, pos: u64, parent_end: u64) -> Option<BoxHeader> {
+fn read_box_header(file: &mut impl MediaSource, pos: u64, parent_end: u64) -> Option<BoxHeader> {
     if pos.checked_add(8)? > parent_end {
         return None;
     }
@@ -196,7 +196,7 @@ fn read_box_header(file: &mut File, pos: u64, parent_end: u64) -> Option<BoxHead
     Some(BoxHeader { kind, payload_start: pos + header_len, end })
 }
 
-fn scan_top_level(file: &mut File, file_len: u64, budget: &mut usize) -> Option<Mp4Edits> {
+fn scan_top_level(file: &mut impl MediaSource, file_len: u64, budget: &mut usize) -> Option<Mp4Edits> {
     let mut pos = 0u64;
     let mut saw_moof = false;
     let mut edits: Option<Mp4Edits> = None;
@@ -229,7 +229,7 @@ fn scan_top_level(file: &mut File, file_len: u64, budget: &mut usize) -> Option<
     edits
 }
 
-fn parse_moov(file: &mut File, start: u64, end: u64, budget: &mut usize) -> Option<Mp4Edits> {
+fn parse_moov(file: &mut impl MediaSource, start: u64, end: u64, budget: &mut usize) -> Option<Mp4Edits> {
     let mut edits = Mp4Edits::default();
     let mut pos = start;
 
@@ -261,7 +261,7 @@ fn parse_moov(file: &mut File, start: u64, end: u64, budget: &mut usize) -> Opti
     Some(edits)
 }
 
-fn parse_mvhd_timescale(file: &mut File, start: u64, end: u64) -> Option<u32> {
+fn parse_mvhd_timescale(file: &mut impl MediaSource, start: u64, end: u64) -> Option<u32> {
     let len = end.checked_sub(start)?;
     if len < 16 {
         return None;
@@ -285,7 +285,7 @@ fn parse_mvhd_timescale(file: &mut File, start: u64, end: u64) -> Option<u32> {
     Some(u32::from_be_bytes(ts))
 }
 
-fn parse_trak(file: &mut File, start: u64, end: u64, budget: &mut usize) -> Option<TrackEdit> {
+fn parse_trak(file: &mut impl MediaSource, start: u64, end: u64, budget: &mut usize) -> Option<TrackEdit> {
     let mut track_id = None;
     let mut media_timescale = None;
     let mut elst = None;
@@ -310,7 +310,7 @@ fn parse_trak(file: &mut File, start: u64, end: u64, budget: &mut usize) -> Opti
     Some(TrackEdit { track_id: track_id?, media_timescale: media_timescale?, media_time, segment_duration })
 }
 
-fn parse_tkhd_id(file: &mut File, start: u64, end: u64) -> Option<u32> {
+fn parse_tkhd_id(file: &mut impl MediaSource, start: u64, end: u64) -> Option<u32> {
     let len = end.checked_sub(start)?;
     if len < 16 {
         return None;
@@ -332,7 +332,7 @@ fn parse_tkhd_id(file: &mut File, start: u64, end: u64) -> Option<u32> {
     Some(u32::from_be_bytes(id))
 }
 
-fn parse_mdia_timescale(file: &mut File, start: u64, end: u64, budget: &mut usize) -> Option<u32> {
+fn parse_mdia_timescale(file: &mut impl MediaSource, start: u64, end: u64, budget: &mut usize) -> Option<u32> {
     let mut pos = start;
     while pos < end && *budget > 0 {
         *budget -= 1;
@@ -348,7 +348,7 @@ fn parse_mdia_timescale(file: &mut File, start: u64, end: u64, budget: &mut usiz
     None
 }
 
-fn parse_edts(file: &mut File, start: u64, end: u64, budget: &mut usize) -> Option<(u64, u64)> {
+fn parse_edts(file: &mut impl MediaSource, start: u64, end: u64, budget: &mut usize) -> Option<(u64, u64)> {
     let mut pos = start;
     while pos < end && *budget > 0 {
         *budget -= 1;
@@ -364,7 +364,7 @@ fn parse_edts(file: &mut File, start: u64, end: u64, budget: &mut usize) -> Opti
     None
 }
 
-fn parse_elst(file: &mut File, start: u64, end: u64) -> Option<(u64, u64)> {
+fn parse_elst(file: &mut impl MediaSource, start: u64, end: u64) -> Option<(u64, u64)> {
     let len = end.checked_sub(start)?;
     if len < 8 {
         return None;

@@ -1,0 +1,164 @@
+# The music library on disks that the test makes itself: a pretend USB stick, power cuts, a stick that lies, a stick that
+# is pulled out, and damaged files. What it does: library/torture/src/main.rs
+#
+# A branch library-build-torture/stick/... only runs the pretend stick, library-build-torture/whole/... only a part of the
+# cuts with the way that is all or nothing (rule S10a), and library-build-torture/all/... runs everything.
+name: Music library torture
+on:
+  workflow_dispatch:
+  push:
+    branches: ['library-build-torture/**']
+permissions:
+  contents: read
+concurrency:
+  group: library-build-torture-${{ github.ref }}
+  cancel-in-progress: true
+defaults:
+  run:
+    working-directory: library
+jobs:
+  stick:
+    name: A pretend USB stick
+    if: ${{ !contains(github.ref, 'library-build-torture/whole/') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+      - run: rustup toolchain install 1.100.1 --profile minimal && rustup default 1.100.1
+      - run: |
+          sudo apt-get update -q
+          sudo apt-get install -qy exfatprogs dosfstools
+          sudo modprobe -a loop vfat exfat
+          uname -r; modinfo -F filename scsi_debug
+      - run: cargo test -p decks-stick
+      - run: |
+          cargo test -p decks-stick --test real_disk --no-run --message-format=json > "$RUNNER_TEMP/build.json"
+          program=$(jq -r 'select(.executable != null and .target.name == "real_disk") | .executable' "$RUNNER_TEMP/build.json")
+          sudo TMPDIR=/dev/shm GITHUB_ACTIONS="$GITHUB_ACTIONS" RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" \
+            "$program" --ignored --nocapture
+      - name: The command, on a FAT32 stick that lost folders
+        run: |
+          cargo test -p decks-library --test attack --no-run --message-format=json > "$RUNNER_TEMP/build.json"
+          program=$(jq -r 'select(.executable != null and .target.name == "attack") | .executable' "$RUNNER_TEMP/build.json")
+          sudo GITHUB_ACTIONS="$GITHUB_ACTIONS" RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" \
+            "$program" --ignored --nocapture
+
+  torture:
+    name: ${{ matrix.name }}
+    needs: stick
+    if: ${{ !contains(github.ref, 'library-build-torture/stick/') && !contains(github.ref, 'library-build-torture/whole/') }}
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix:
+        include:
+          - name: The stick can't be read for a moment
+            runs: |
+              reading format=fat32 mount=rw
+              reading format=fat32 mount=ro
+              reading format=exfat mount=rw
+          - { name: 'Cuts, FAT32, 1 of 6', runs: cuts part=1/6 }
+          - { name: 'Cuts, FAT32, 2 of 6', runs: cuts part=2/6 }
+          - { name: 'Cuts, FAT32, 3 of 6', runs: cuts part=3/6 }
+          - { name: 'Cuts, FAT32, 4 of 6', runs: cuts part=4/6 }
+          - { name: 'Cuts, FAT32, 5 of 6', runs: cuts part=5/6 }
+          - { name: 'Cuts, FAT32, 6 of 6', runs: cuts part=6/6 }
+          - { name: 'Cuts, exFAT, 1 of 10', format: exfat, runs: cuts part=1/10 }
+          - { name: 'Cuts, exFAT, 2 of 10', format: exfat, runs: cuts part=2/10 }
+          - { name: 'Cuts, exFAT, 3 of 10', format: exfat, runs: cuts part=3/10 }
+          - { name: 'Cuts, exFAT, 4 of 10', format: exfat, runs: cuts part=4/10 }
+          - { name: 'Cuts, exFAT, 5 of 10', format: exfat, runs: cuts part=5/10 }
+          - { name: 'Cuts, exFAT, 6 of 10', format: exfat, runs: cuts part=6/10 }
+          - { name: 'Cuts, exFAT, 7 of 10', format: exfat, runs: cuts part=7/10 }
+          - { name: 'Cuts, exFAT, 8 of 10', format: exfat, runs: cuts part=8/10 }
+          - { name: 'Cuts, exFAT, 9 of 10', format: exfat, runs: cuts part=9/10 }
+          - { name: 'Cuts, exFAT, 10 of 10', format: exfat, runs: cuts part=10/10 }
+          - name: Wrong ways and lies, FAT32
+            runs: |
+              cuts way=bad-one-copy more=3000 part=1/4
+              cuts way=bad-no-flush more=3000 part=1/4
+              cuts way=bad-rename more=3000 part=1/4
+              cuts way=bad-one-flush more=3000 part=1/4
+              cuts way=bad-music-last more=3000 part=1/4
+              lying
+          # Not `bad-one-flush`: on exFAT, one flush of a file makes Linux write the whole disk, so nothing was lost in
+          # 6,532 moments.
+          - name: Wrong ways and lies, exFAT
+            format: exfat
+            runs: |
+              cuts way=bad-one-copy more=3000 part=1/4
+              cuts way=bad-no-flush more=3000 part=1/4
+              cuts way=bad-rename more=3000 part=1/4
+              cuts way=bad-music-last more=3000 part=1/4
+              lying
+              moment moment=5600
+              moment moment=5512
+          - name: Cut twice, and damaged files
+            runs: |
+              again format=fat32 rounds=8
+              again format=exfat rounds=8
+              damage rounds=20
+              damage way=bad-early
+              unread
+          - name: Pulled out, FAT32
+            runs: &pulled |
+              pulled rounds=600 repair=yes
+              pulled rounds=600
+              pulled rounds=600 repair=yes seed=2
+          - { name: 'Pulled out, exFAT', format: exfat, runs: *pulled }
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps: &torture
+      - uses: actions/checkout@v5
+      - run: rustup toolchain install 1.100.1 --profile minimal && rustup default 1.100.1
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: library
+      - run: |
+          sudo apt-get update -q
+          sudo apt-get install -qy exfatprogs dosfstools
+          sudo modprobe -a loop vfat exfat dm-log-writes dm-flakey
+          uname -r
+      - run: cargo build --release -p decks-torture
+      - name: Torture
+        env:
+          RUNS: ${{ matrix.runs }}
+          FORMAT: ${{ matrix.format || 'fat32' }}
+        # Bash without -e: one run that fails doesn't stop the others.
+        shell: bash {0}
+        run: |
+          bad=0
+          while read -r line; do
+            [ -n "$line" ] || continue
+            case "$line" in *format=*) ;; *) line="$line format=$FORMAT" ;; esac
+            echo "=== $line"
+            begin=$SECONDS
+            # `unread` takes away the right to read some files, and root could still read them.
+            case "$line" in unread*) who="env" ;; *) who="sudo" ;; esac
+            # shellcheck disable=SC2086
+            $who TMPDIR=/dev/shm GITHUB_ACTIONS="$GITHUB_ACTIONS" RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" \
+              target/release/decks-torture $line </dev/null 2>&1
+            code=$?
+            echo "--- $((SECONDS - begin)) s, exit $code"
+            [ "$code" = 0 ] || { bad=1; echo "::error::$line"; }
+          done <<< "$RUNS"
+          exit $bad
+
+  whole:
+    name: All or nothing, ${{ matrix.name }}
+    if: ${{ contains(github.ref, 'library-build-torture/whole/') }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: 'cuts, FAT32', runs: cuts way=whole part=1/6 }
+          - { name: 'cuts, exFAT', format: exfat, runs: cuts way=whole part=1/10 }
+          - name: cut twice and pulled out
+            runs: |
+              again way=whole format=fat32 rounds=4
+              again way=whole format=exfat rounds=4
+              pulled way=whole format=fat32 rounds=300 repair=yes
+              pulled way=whole format=exfat rounds=300 repair=yes
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps: *torture

@@ -1,0 +1,27 @@
+#!/bin/bash
+# Called after cargo build or cargo zigbuild. Keep executable permissions inside the artifact.
+set -euo pipefail
+cd "$(dirname "$0")"
+exe=${1:-target/aarch64-apple-darwin/release/decks-prep}
+mkdir -p target
+work=$(mktemp -d target/bundle.XXXXXX)
+bundle="$work/Decks.app/Contents"
+mkdir -p "$bundle/MacOS" "$bundle/Resources/ui"
+install -m 755 "$exe" "$bundle/MacOS/Decks"
+cp native/Info.plist "$bundle"
+cp native/Decks.icns ../LICENSE ../engine/bar-finder/beat_this-LICENSE.txt "$bundle/Resources/"
+cp ui/*.html ui/*.css ui/*.js "$bundle/Resources/ui/"
+model="$bundle/Resources/beat_this.onnx"
+if [[ -n ${DECKS_MODEL:-} ]]; then
+    cp "$DECKS_MODEL" "$model"
+else
+    curl -fsSL --retry 3 -o "$model" https://github.com/danigb/beat-this-rs/releases/download/model-large/beat_this.onnx
+fi
+echo "5f810debe53459b559127fb55bbad40035bb47cc567b20e501670f968c770f02  $model" | shasum -a 256 -c
+if [[ $(uname -s) == Darwin ]]; then
+    codesign --force --sign - "$work/Decks.app"
+    codesign --verify --strict "$work/Decks.app"
+fi
+(cd "$work" && zip -qr Decks.zip Decks.app)
+mv "$work/Decks.zip" target/Decks.zip
+echo "Built mac/target/Decks.zip"

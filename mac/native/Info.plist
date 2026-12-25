@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+  <key>CFBundleDevelopmentRegion</key><string>en</string>
+  <key>CFBundleDisplayName</key><string>Decks</string>
+  <key>CFBundleExecutable</key><string>Decks</string>
+  <key>CFBundleName</key><string>Decks</string>
+  <key>CFBundleIdentifier</key><string>io.github.dj-decks.prep</string>
+  <key>CFBundleIconFile</key><string>Decks.icns</string>
+  <key>CFBundlePackageType</key><string>APPL</string>
+  <key>CFBundleShortVersionString</key><string>0.1.0</string>
+  <key>CFBundleVersion</key><string>1</string>
+  <key>LSMinimumSystemVersion</key><string>13.0</string>
+  <key>LSApplicationCategoryType</key><string>public.app-category.music</string>
+  <key>NSHighResolutionCapable</key><true/>
+  <key>NSPrincipalClass</key><string>NSApplication</string>
+  <key>NSRemovableVolumesUsageDescription</key><string>Read music you select and compare a USB library with this Mac.</string>
+  <key>NSDocumentsFolderUsageDescription</key><string>Prepare music in folders you select.</string>
+  <key>NSDesktopFolderUsageDescription</key><string>Prepare music in folders you select.</string>
+  <key>NSDownloadsFolderUsageDescription</key><string>Prepare music in folders you select.</string>
+</dict></plist>

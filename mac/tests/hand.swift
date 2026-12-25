@@ -1,0 +1,75 @@
+// Reads the screen and clicks on a text in it, as a person does. For the throwaway Macs of GitHub.
+//   hand words PICTURE          every text in a picture of the whole screen
+//   hand click PICTURE TEXT     clicks where that text is on the screen
+// It ends with 0 when it did so, 1 when the text isn't there, 2 when it can't read, and 3 with "at X Y" when macOS
+// didn't let the click through.
+import CoreGraphics
+import Foundation
+import ImageIO
+import Vision
+
+let given = CommandLine.arguments
+guard given.count >= 3,
+      let source = CGImageSourceCreateWithURL(URL(fileURLWithPath: given[2]) as CFURL, nil),
+      let small = CGImageSourceCreateImageAtIndex(source, 0, nil),
+      let paper = CGContext(data: nil, width: small.width * 2, height: small.height * 2, bitsPerComponent: 8,
+                            bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
+                            bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)
+else {
+    print("no picture")
+    exit(2)
+}
+// The letters of the page are small for this reader.
+paper.interpolationQuality = .high
+paper.draw(small, in: CGRect(x: 0, y: 0, width: paper.width, height: paper.height))
+
+var lines: [VNRecognizedText] = []
+var trouble = ""
+// A virtual Mac may lack what the accurate way needs.
+for level in [VNRequestTextRecognitionLevel.accurate, .fast] where lines.isEmpty {
+    let request = VNRecognizeTextRequest()
+    request.recognitionLevel = level
+    request.usesLanguageCorrection = false
+    request.usesCPUOnly = true
+    request.minimumTextHeight = 0.005
+    do {
+        try VNImageRequestHandler(cgImage: paper.makeImage()!, options: [:]).perform([request])
+        lines = (request.results ?? []).compactMap { $0.topCandidates(1).first }
+    } catch {
+        trouble += " \(error)"
+    }
+}
+if lines.isEmpty {
+    print("nothing read.\(trouble)")
+    exit(2)
+}
+let all = lines.map { $0.string }.joined(separator: " | ")
+if given[1] == "words" {
+    print(all)
+    exit(0)
+}
+
+// A button has fewer words than a sentence that speaks about it.
+for line in lines.sorted(by: { $0.string.count < $1.string.count }) {
+    // Two buttons beside each other can come as one line, so only the place of the wanted words counts.
+    guard given.count > 3, let range = line.string.range(of: given[3], options: .caseInsensitive),
+          let found = try? line.boundingBox(for: range)
+    else { continue }
+    let box = found.boundingBox, screen = CGDisplayBounds(CGMainDisplayID())
+    let at = CGPoint(x: box.midX * screen.width, y: (1 - box.midY) * screen.height)
+    for kind in [CGEventType.mouseMoved, .leftMouseDown, .leftMouseUp] {
+        CGEvent(mouseEventSource: nil, mouseType: kind, mouseCursorPosition: at, mouseButton: .left)?
+            .post(tap: .cghidEventTap)
+        usleep(80_000)
+    }
+    // Without the permission macOS drops the events and says nothing.
+    let now = CGEvent(source: nil)?.location ?? .zero
+    if abs(now.x - at.x) > 2 || abs(now.y - at.y) > 2 {
+        print("at \(Int(at.x)) \(Int(at.y))")
+        exit(3)
+    }
+    print("clicked on \(line.string) at \(Int(at.x)), \(Int(at.y))")
+    exit(0)
+}
+print("not on the screen, only: \(all)")
+exit(1)

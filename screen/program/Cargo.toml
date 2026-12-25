@@ -1,0 +1,65 @@
+[package]
+name = "deck-screen"
+description = "The screen of the player, with the engine behind it: in a window, on the panel, or driven by a test"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+name = "deck_screen"
+path = "src/lib.rs"
+
+[[bin]]
+name = "deck-screen"
+path = "src/main.rs"
+
+[features]
+# A real sound card on Linux, through ALSA. Needs libasound2-dev and pkg-config. A Mac always has it.
+card = ["dep:cpal"]
+
+[dependencies]
+deck-paint.workspace = true
+deck-catalogue.workspace = true
+deck-controls.workspace = true
+deck-face.workspace = true
+deck-shelf.workspace = true
+deck-board.workspace = true
+board-message.workspace = true
+# The robot plays the recordings of the button board, and pretends to be one.
+board-tapes.workspace = true
+deck-core.workspace = true
+deck-live.workspace = true
+decks-wave.workspace = true
+stretch-own.workspace = true
+# The answers of the robot, and what is remembered.
+serde_json = "1.0"
+# The pictures of the robot.
+png = "0.18"
+# The window, and its pixels without a graphics card.
+winit = { version = "0.30.13", default-features = false, features = ["rwh_06", "x11"] }
+softbuffer = { version = "0.4.8", default-features = false, features = ["x11", "x11-dlopen"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+cpal = "0.18.2"
+mach2 = "0.6"
+objc2 = "0.6.5"
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSApplication", "NSEvent", "NSResponder"] }
+objc2-core-audio = { version = "0.3.2", default-features = false, features = ["std", "AudioHardware"] }
+# Asks for a folder.
+rfd = { version = "0.18", default-features = false }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+cpal = { version = "0.18.2", optional = true }
+# The panel without a desktop, and its touch and keys.
+drm = "0.15"
+evdev = "0.13.2"
+libc = "0.2"
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+# Presses keys on a pretend display. winit uses the same crate.
+x11rb = { version = "0.13.2", features = ["xtest"] }
+
+[lints]
+workspace = true

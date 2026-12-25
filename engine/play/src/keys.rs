@@ -2,6 +2,7 @@
 //! same code as the window.
 
 use crate::buttons::{Buttons, Key};
+use crate::grid::Grid;
 use crate::options::Options;
 use crate::os::{self, KeyByKey, wait_for_keys};
 use crate::report::say;
@@ -20,6 +21,8 @@ const REPEAT: Nanos = 100 * MS;
 /// An Esc that nothing follows for this long is the key. Otherwise it begins the name of another key.
 const ALONE: Nanos = 50 * MS;
 const STATUS: Nanos = 100 * MS;
+/// How long the question lasts whether another song may replace the one that plays.
+const SURE: Nanos = 3000 * MS;
 
 /// Arrows, as the letters that a terminal ends them with, moved out of the way of real letters.
 const UP: char = '↑';
@@ -361,7 +364,49 @@ impl Drop for Terminal {
     }
 }
 
+/// Whether somebody hears the song on the deck. Not before its first sound, and not while it waits.
+fn is_heard(state: State) -> bool {
+    !matches!(state, State::Empty | State::Paused)
+}
+
+/// The keys that choose another song. While one plays, only the second press counts, because it ends what everybody hears.
+#[derive(Debug, Default)]
+struct Choice {
+    /// The song after the one that was chosen last, or before it. Pressed once, and when.
+    asked: Option<(isize, Nanos)>,
+    /// When the last of these keys came, to know a key that the computer repeats.
+    last: Option<(isize, Nanos)>,
+    sure: Option<isize>,
+}
+
+impl Choice {
+    /// Takes a key, and says whether it needs the same one again.
+    fn key(&mut self, name: char, playing: bool, now: Nanos) -> bool {
+        let by = match name {
+            ',' => -1,
+            '.' => 1,
+            _ => return false,
+        };
+        let repeats = |(before, when): (isize, Nanos)| before == by && now.saturating_sub(when) < REPEAT;
+        if self.last.replace((by, now)).is_some_and(repeats) {
+            return false;
+        }
+        let again = self.asked.take().is_some_and(|(before, when)| before == by && now.saturating_sub(when) < SURE);
+        if playing && !again {
+            self.asked = Some((by, now));
+            return true;
+        }
+        self.sure = Some(by);
+        false
+    }
+}
+
 pub struct Keyboard {
+    /// Counts the bars on the screen.
+    grid: Option<Grid>,
+    /// The beats can still come.
+    searching: bool,
+    choice: Choice,
     terminal: Option<Terminal>,
     device: Option<Device>,
     hands: Hands,
@@ -375,7 +420,8 @@ pub struct Keyboard {
 }
 
 impl Keyboard {
-    pub fn open(options: &Options) -> Result<Keyboard, String> {
+    /// With `grid`, the line on the screen counts bars and beats. `searching` when it can still come.
+    pub fn open(options: &Options, grid: Option<Grid>, searching: bool) -> Result<Keyboard, String> {
         use std::io::IsTerminal;
         let device = options.keyboard.as_deref().map(Device::open).transpose()?;
         // Before the terminal changes, so that it always gets its old ways back.
@@ -405,8 +451,14 @@ impl Keyboard {
             "Space play   C cue   I O loop   L auto loop   H D half, double   arrows tempo, jump   Shift bigger\n\
              N M nudge   Q quantize   K key lock   R tempo 0   S slip   Esc ends it\n",
         );
+        if options.stick.is_some() {
+            say(to_errors, ", .   the song before, the next one. While a song plays, press it twice\n");
+        }
         let screen = if to_errors { std::io::stderr().is_terminal() } else { std::io::stdout().is_terminal() };
         Ok(Keyboard {
+            grid,
+            searching,
+            choice: Choice::default(),
             terminal,
             device,
             hands: Hands::new(releases),
@@ -416,6 +468,26 @@ impl Keyboard {
             events: Vec::new(),
             presses: Vec::new(),
         })
+    }
+
+    /// What is known about the song on the deck now. `searching` when its beats can still come. The words stay on the screen
+    /// above the other line.
+    pub fn tell(&mut self, grid: Option<Grid>, searching: bool, words: &str) {
+        self.grid = grid;
+        self.searching = searching;
+        self.say(words);
+    }
+
+    fn say(&self, words: &str) {
+        if !words.is_empty() {
+            let start = if self.screen { "\r\x1b[K" } else { "" };
+            say(self.to_errors, &format!("{start}{words}"));
+        }
+    }
+
+    /// The other song that the owner wants, once: so many places after the one that was chosen last.
+    pub fn chosen(&mut self) -> Option<isize> {
+        self.choice.sure.take()
     }
 
     /// Waits for keys, at most for `room`, and presses them. `Break` ends it, sometimes with a word about why.
@@ -444,8 +516,15 @@ impl Keyboard {
         let report = remote.report(os::now());
         self.hands.time(report.now, &mut self.presses);
         let quit = self.events.contains(&Event::Quit);
+        let mut again = false;
         for event in self.events.drain(..) {
+            if let Event::Down(name, _) = event {
+                again |= self.choice.key(name, is_heard(report.heard.state), report.now);
+            }
             self.hands.event(event, &report, &mut self.presses);
+        }
+        if again {
+            self.say("A song plays. Press the same key again to replace it.\n");
         }
         for press in self.presses.drain(..) {
             remote.press(press, report.now);
@@ -471,8 +550,13 @@ impl Keyboard {
             State::Previewing => "cue    ",
             _ => "paused ",
         };
+        let count = match &self.grid {
+            Some(grid) => format!("  {}", grid.count(seconds)),
+            None if self.searching => "  looking for the beats".into(),
+            None => String::new(),
+        };
         let mut line = format!(
-            "{state} {}:{:04.1}  {:+.1}%  jump {}",
+            "{state} {}:{:04.1}{count}  {:+.1}%  jump {}",
             (seconds / 60.0) as u64,
             // Down, so that it never shows 60.0.
             (seconds % 60.0 * 10.0).floor() / 10.0,
@@ -525,6 +609,17 @@ mod tests {
         hands.time(report.now, &mut presses);
         hands.event(event, &report, &mut presses);
         format!("{presses:?}")
+    }
+
+    #[test]
+    fn another_song_is_only_asked_about_twice_while_one_is_heard() {
+        for (state, asks) in
+            [(State::Empty, false), (State::Paused, false), (State::Playing, true), (State::Previewing, true)]
+        {
+            let mut choice = Choice::default();
+            assert_eq!(choice.key('.', is_heard(state), 5000 * MS), asks, "{state:?}");
+            assert_eq!(choice.sure, (!asks).then_some(1), "{state:?}");
+        }
     }
 
     #[test]

@@ -1,0 +1,46 @@
+# The screen of the player: a workspace of its own, beside the engine and the library. It reads `../engine`, `../library` and `../board`.
+[workspace]
+resolver = "3"
+members = ["paint", "catalogue", "controls", "look", "play", "browse", "face", "shelf", "board", "program"]
+
+[workspace.package]
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.95"
+license = "MIT"
+publish = false
+
+[workspace.dependencies]
+deck-paint = { path = "paint" }
+deck-catalogue = { path = "catalogue" }
+deck-controls = { path = "controls" }
+deck-look = { path = "look" }
+deck-play-view = { path = "play" }
+deck-browse = { path = "browse" }
+deck-face = { path = "face" }
+deck-shelf = { path = "shelf" }
+deck-board = { path = "board" }
+board-message = { path = "../board/message" }
+board-tapes = { path = "../board/tapes" }
+deck-core = { path = "../engine/core" }
+deck-live = { path = "../engine/live" }
+deck-decode = { path = "../engine/decode" }
+stretch-own = { path = "../engine/stretch/own" }
+beat-finder = { path = "../engine/beat-finder" }
+decks-types = { path = "../library/types" }
+decks-store = { path = "../library/store" }
+decks-cover = { path = "../library/cover" }
+decks-wave = { path = "../library/wave" }
+
+[workspace.lints.rust]
+unused_must_use = "deny"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+
+# Drawing and decoding are too slow without it, also in tests.
+[profile.dev]
+opt-level = 2
+
+[profile.release]
+debug = "line-tables-only"

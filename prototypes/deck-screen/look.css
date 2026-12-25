@@ -1,0 +1,57 @@
+/* The look of every direction: colours, type and spacing, and nothing else. Change it here and all screens follow.
+   Provisional. The look of the boxes is explored apart, and the chosen one comes into this file later.
+
+   Each strong colour means one thing on every screen:
+     red    the first beat of a bar        amber  a loop
+     green  playing, or go                 white  now, and what you read */
+@font-face { font-family: B612; font-weight: 400; src: url(fonts/b612-400.woff2) format('woff2'); font-display: block; }
+@font-face { font-family: B612; font-weight: 700; src: url(fonts/b612-700.woff2) format('woff2'); font-display: block; }
+
+:root {
+  --font: B612, Verdana, sans-serif;
+
+  /* On the screen of the player */
+  --ground: #060708;
+  --raised: #15181a;
+  --raised-2: #22272a;
+  --line: #333a3e;
+  --ink: #f4f2ec;
+  --quiet: #a3abae;
+  --faint: #6b7478;
+  --low: #2f6f9c;
+  --mid: #78aecb;
+  --high: #e6f1f5;
+  --first: #ff4a3d;
+  --first-ink: #1b0302;
+  --loop: #ffb21a;
+  --loop-ink: #1c1200;
+  --cue: #d9b8ff;
+  --go: #35d07f;
+  --go-ink: #00210f;
+  --head: #ffffff;
+}
+
+.screen {
+  /* --mm is one millimetre of the panel. The page sets it on each screen, so these are real sizes.
+     A capital letter of B612 is 0.76 of its size: 4 mm gives 3 mm (at 60 cm, 2.8 is the least), and 5 mm gives 3.8. */
+  --t-least: calc(var(--mm) * 4);
+  --t: calc(var(--mm) * 5);
+  --t-big: calc(var(--mm) * 7.4);
+  --t-huge: calc(var(--mm) * 13);
+  --gap: calc(var(--mm) * 2);
+  --gap-big: calc(var(--mm) * 4);
+  --round: calc(var(--mm) * 1.2);
+  --touch: calc(var(--mm) * 10);
+  --quick: 140ms;
+  --ease: cubic-bezier(.2, .8, .2, 1);
+}
+
+:root {
+  /* Around the screen: the page, and the controls that stand in for real ones */
+  --room: #101213;
+  --panel: #2b2f31;
+  --panel-2: #3a3f42;
+  --panel-line: #4b5256;
+  --panel-ink: #e9ebeb;
+  --panel-quiet: #a5adb0;
+}

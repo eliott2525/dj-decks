@@ -1,0 +1,37 @@
+[package]
+name = "deck-shelf"
+description = "Reads the stick or the folder: songs, covers, small waveforms, and the track that is being loaded"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+deck-catalogue.workspace = true
+deck-core.workspace = true
+deck-decode.workspace = true
+beat-finder.workspace = true
+decks-types.workspace = true
+decks-store.workspace = true
+decks-wave.workspace = true
+decks-cover.workspace = true
+# Compares a music file with the one that the Mac wrote.
+blake3 = "1.8.9"
+# Reads the tags of files that nobody prepared. The same version and features as in the engine's decoder.
+symphonia = { version = "0.6.1", default-features = false, features = [
+    "mp3",
+    "aac",
+    "alac",
+    "flac",
+    "pcm",
+    "wav",
+    "aiff",
+    "isomp4",
+    "id3v1",
+    "id3v2",
+    "ape",
+] }
+
+[lints]
+workspace = true

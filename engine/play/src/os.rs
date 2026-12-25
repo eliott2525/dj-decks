@@ -92,6 +92,14 @@ mod linux {
         }
     }
 
+    /// This thread gives way to the ordinary ones from now on. When there is a core for each, it is as fast as before.
+    pub fn give_way() {
+        // When somebody started the whole program with a real-time priority, this thread has it too.
+        ask_priority(0);
+        // SAFETY: only changes a number of the thread that asks: on Linux, the others of the program keep theirs.
+        unsafe { libc::nice(10) };
+    }
+
     /// Asks Linux to keep the memory of the program in place. Later memory only counts when there is no limit, because
     /// with one the program would stop as soon as it reaches it.
     pub fn lock_memory() -> bool {
@@ -157,6 +165,8 @@ mod other {
         0
     }
 
+    pub fn give_way() {}
+
     pub fn lock_memory() -> bool {
         false
     }
@@ -211,6 +221,17 @@ mod terminal {
     /// The same for two names of one ordinary file. `None` for anything else.
     pub fn file_id(path: &Path) -> Option<(u64, u64)> {
         let about = path.metadata().ok().filter(|about| about.is_file())?;
+        Some((about.dev(), about.ino()))
+    }
+
+    /// Whether an ordinary file has more than one name on its disk.
+    pub fn has_several_names(path: &Path) -> bool {
+        path.metadata().is_ok_and(|about| about.is_file() && about.nlink() > 1)
+    }
+
+    /// The same for two names of one folder.
+    pub fn folder_id(path: &Path) -> Option<(u64, u64)> {
+        let about = path.metadata().ok().filter(|about| about.is_dir())?;
         Some((about.dev(), about.ino()))
     }
 
@@ -288,6 +309,14 @@ mod no_terminal {
         None
     }
 
+    pub fn has_several_names(_path: &Path) -> bool {
+        false
+    }
+
+    pub fn folder_id(_path: &Path) -> Option<(u64, u64)> {
+        None
+    }
+
     pub fn is_pipe(_path: &Path) -> bool {
         false
     }
@@ -312,3 +341,26 @@ mod no_terminal {
 
 #[cfg(not(unix))]
 pub use no_terminal::*;
+
+/// Asks the system to forget what it has in memory of a file, so that the next reading comes from the disk. It only forgets
+/// what is safe on the disk already, and [`read_from_disk`] says whether it did.
+#[cfg(target_os = "linux")]
+pub fn forget_file(path: &std::path::Path) -> std::io::Result<()> {
+    use std::os::fd::AsRawFd;
+    let file = std::fs::File::open(path)?;
+    match unsafe { libc::posix_fadvise(file.as_raw_fd(), 0, 0, libc::POSIX_FADV_DONTNEED) } {
+        0 => Ok(()),
+        code => Err(std::io::Error::from_raw_os_error(code)),
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn forget_file(_: &std::path::Path) -> std::io::Result<()> {
+    Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "only Linux can do that"))
+}
+
+/// How many bytes this program has got from disks, and not from memory. `None` when the system doesn't say.
+pub fn read_from_disk() -> Option<u64> {
+    let text = std::fs::read_to_string("/proc/self/io").ok()?;
+    text.lines().find_map(|line| line.strip_prefix("read_bytes: "))?.trim().parse().ok()
+}

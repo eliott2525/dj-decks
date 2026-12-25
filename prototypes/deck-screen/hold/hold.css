@@ -1,0 +1,121 @@
+/* Direction "Hold". Sizes are millimetres of the panel: calc(var(--mm) * n). Colours come from ../look.css.
+   The list lies on top of the waveform, which keeps its size below. So opening and closing move nothing. */
+.hold { --row-pad: calc(var(--mm) * 3); position: absolute; inset: 0; background: var(--ground); white-space: nowrap; }
+.hold .live, .hold .finder { position: absolute; inset: 0; display: grid; background: var(--ground); }
+.hold .live { grid-template-rows: calc(var(--mm) * 11) 1fr calc(var(--mm) * 8) calc(var(--mm) * 14); }
+.hold .live > *, .hold .finder > * { min-width: 0; min-height: 0; }
+
+.hold .head { display: flex; align-items: center; gap: var(--gap-big); padding: 0 var(--row-pad); }
+.hold .names { flex: 1; min-width: 0; display: flex; align-items: baseline; gap: calc(var(--mm) * 3); }
+.hold .names .title { font-weight: 700; font-size: calc(var(--mm) * 6); overflow: hidden; text-overflow: ellipsis; }
+.hold .names .artist { flex: 0 1 auto; min-width: calc(var(--mm) * 20); color: var(--quiet); overflow: hidden; text-overflow: ellipsis; }
+.hold .left { flex: none; font-weight: 700; font-size: calc(var(--mm) * 8.8); line-height: 1; }
+.hold .left::before { content: "left"; margin-right: calc(var(--mm) * 1.6); font-weight: 400; font-size: var(--t-least); color: var(--quiet); }
+.hold .left.soon { padding: calc(var(--mm) * .4) calc(var(--mm) * 1.6); border-radius: var(--round); background: var(--ink); color: var(--ground); }
+.hold .left.soon::before { color: var(--ground); }
+
+.hold .tape, .hold .low { position: relative; }
+.hold .whole { padding: calc(var(--mm) * .8) 0; border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); }
+.hold .note { display: none; position: absolute; right: var(--gap); top: calc(var(--mm) * 8); max-width: 66%; padding: calc(var(--mm) * 1.4) calc(var(--mm) * 2.6); border-radius: var(--round); background: var(--ground); box-shadow: inset 0 0 0 calc(var(--mm) * .3) var(--quiet); white-space: pre-line; line-height: 1.3; }
+.hold .note.on { display: block; }
+.hold .note.asks { box-shadow: inset 0 0 0 calc(var(--mm) * .6) var(--first); }
+
+.hold .facts { display: grid; grid-template-columns: 1fr auto auto auto; }
+.hold .facts > * { position: relative; display: flex; align-items: center; gap: calc(var(--mm) * 1.8); padding: 0 var(--row-pad); border-left: 1px solid var(--line); }
+.hold .facts > :first-child { border-left: 0; }
+.hold .big { font-weight: 700; font-size: calc(var(--mm) * 9); line-height: 1; }
+.hold .two { display: grid; gap: calc(var(--mm) * .5); font-size: var(--t-least); line-height: 1.1; color: var(--quiet); }
+.hold .two .bar, .hold .two .change { color: var(--ink); }
+/* Room for 136.5 and 12B, so that nothing moves when another track comes. */
+.hold .fact .big { min-width: 3em; }
+.hold .fact:last-child .big { min-width: 1.9em; }
+.hold .fact .two { min-width: calc(var(--mm) * 14); }
+.hold .beats .two { min-width: calc(var(--mm) * 9); }
+
+.hold .lamps { display: flex; gap: calc(var(--mm) * 1); }
+.hold .lamps span { width: calc(var(--mm) * 7); height: calc(var(--mm) * 9); display: grid; place-items: center; border-radius: calc(var(--mm) * .8); background: var(--raised-2); color: var(--quiet); font-weight: 700; }
+.hold .lamps span.on { background: var(--ink); color: var(--ground); }
+.hold .lamps span:first-child.on { background: var(--first); color: var(--first-ink); }
+.hold .lamps.open span.on { background: none; color: var(--ink); box-shadow: inset 0 0 0 calc(var(--mm) * .6) var(--first); }
+
+.hold .loop .big { font-size: calc(var(--mm) * 10.4); color: var(--quiet); }
+.hold[data-loop="marked"] .loop { box-shadow: inset 0 0 0 calc(var(--mm) * .7) var(--loop); }
+.hold[data-loop="marked"] .loop .big { color: var(--loop); }
+.hold[data-loop="marked"] .loop .two { color: var(--ink); }
+.hold[data-loop="on"] .loop { background: var(--loop); }
+.hold[data-loop="on"] .loop .big, .hold[data-loop="on"] .loop .two { color: var(--loop-ink); }
+.hold .lap { position: absolute; left: 0; right: 0; bottom: 0; height: calc(var(--mm) * 1.2); }
+.hold .lap i { display: block; height: 100%; background: var(--loop-ink); transform-origin: left; transform: scaleX(0); }
+
+/* The list */
+.hold .finder { visibility: hidden; grid-template-rows: calc(var(--mm) * 14) calc(var(--mm) * 9.6) 1fr calc(var(--mm) * 7); }
+.hold.finding .finder { visibility: visible; }
+.hold.finding .live { visibility: hidden; }
+.hold .band { display: grid; grid-template: 100% / auto minmax(0, 1fr) auto; align-items: center; gap: calc(var(--mm) * 3); padding: 0 var(--row-pad); }
+.hold .low { height: 100%; }
+.hold .now { display: grid; justify-items: end; gap: calc(var(--mm) * .8); }
+.hold .now .left { font-size: calc(var(--mm) * 7); }
+.hold .now .playing { font-size: var(--t-least); line-height: 1; white-space: pre; }
+.hold .low canvas { position: absolute; inset: 0; }
+.hold .chip { position: absolute; right: 0; top: 50%; transform: translateY(-50%); padding: calc(var(--mm) * 1) calc(var(--mm) * 2.4); border-radius: var(--round); font-weight: 700; font-size: calc(var(--mm) * 6); background: var(--loop); color: var(--loop-ink); }
+.hold[data-loop="marked"] .chip { background: var(--ground); color: var(--loop); box-shadow: inset 0 0 0 calc(var(--mm) * .5) var(--loop); }
+.hold .chip:empty { display: none; }
+
+.hold .lists { position: relative; display: flex; align-items: center; gap: calc(var(--mm) * .6); overflow: hidden; padding: 0 calc(var(--mm) * 1); background: var(--raised); font-size: calc(var(--mm) * 4.4); color: var(--quiet); }
+.hold .lists > span { flex: none; padding: calc(var(--mm) * 1.2) calc(var(--mm) * 2); border-radius: calc(var(--mm) * .8); }
+.hold .lists .on { background: var(--ink); color: var(--ground); font-weight: 700; }
+.hold .lists small { margin-left: calc(var(--mm) * 1.6); font-size: var(--t-least); font-weight: 400; }
+
+.hold .body { position: relative; }
+.hold .list { height: 100%; overflow: hidden; }
+.hold .empty { display: none; position: absolute; inset: 0; place-items: center; color: var(--quiet); }
+.hold .empty.on { display: grid; }
+.hold .sign { position: absolute; right: calc(var(--mm) * 6); top: calc(var(--mm) * 2); min-width: calc(var(--mm) * 34); padding: calc(var(--mm) * 2) calc(var(--mm) * 5); border-radius: calc(var(--mm) * 2); background: var(--raised-2); box-shadow: 0 0 0 calc(var(--mm) * .5) var(--ground); text-align: center; font-weight: 700; font-size: calc(var(--mm) * 28); line-height: 1.1; opacity: 0; }
+.hold .sign.long { font-size: var(--t-huge); }
+.hold .sign.on { opacity: 1; }
+.hold .sign.low { top: auto; bottom: calc(var(--mm) * 2); }
+
+.hold .row { position: relative; display: grid; grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr) calc(var(--mm) * 20) calc(var(--mm) * 15) calc(var(--mm) * 16) calc(var(--mm) * 11); align-items: center; gap: var(--gap); padding: 0 var(--row-pad); }
+.hold .row.none { visibility: hidden; }
+.hold .row > span { overflow: hidden; text-overflow: ellipsis; }
+.hold .row .title { font-weight: 700; }
+.hold .row .artist { font-size: calc(var(--mm) * 4.6); color: var(--quiet); }
+.hold .row .mini { width: 100%; height: calc(var(--mm) * 5.4); }
+.hold .row .bpm, .hold .row .tempo { text-align: right; }
+.hold .row .tempo { font-size: var(--t-least); color: var(--quiet); }
+.hold .row .key { text-align: center; border-radius: calc(var(--mm) * .8); padding: calc(var(--mm) * .6) 0; }
+.hold .row.fits .key { box-shadow: inset 0 0 0 calc(var(--mm) * .4) var(--ink); font-weight: 700; }
+.hold .row.playing .title::before { content: "▶ "; color: var(--go); }
+/* The order goes down the left edge: by artist, the artist stands there. */
+.hold[data-sort="artist"] .row { grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr) calc(var(--mm) * 20) calc(var(--mm) * 15) calc(var(--mm) * 16) calc(var(--mm) * 11); }
+.hold[data-sort="artist"] .row .artist { order: -1; color: var(--ink); }
+.hold .row.on { background: var(--ink); color: var(--ground); }
+.hold .row.on .artist, .hold[data-sort] .row.on .artist, .hold .row.on .tempo { color: var(--ground); }
+.hold .row.on .mini { background: var(--ground); }
+.hold .row.on.playing .title::before { color: inherit; }
+.hold .row.on.fits .key { box-shadow: inset 0 0 0 calc(var(--mm) * .4) var(--ground); }
+.hold .row.on::after { content: ""; position: absolute; left: 0; bottom: 0; height: calc(var(--mm) * 2); width: calc(100% * var(--held, 0)); background: var(--go); }
+
+.hold .foot { display: flex; align-items: center; justify-content: space-between; gap: var(--gap-big); padding: 0 var(--row-pad); border-top: 1px solid var(--line); font-size: var(--t-least); color: var(--quiet); }
+.hold .foot.alarm { background: var(--ink); color: var(--ground); font-weight: 700; }
+
+.screen[data-panel="7"] .hold { --row-pad: calc(var(--mm) * 2); }
+.screen[data-panel="7"] .hold .live { grid-template-rows: calc(var(--mm) * 9.4) 1fr calc(var(--mm) * 6.4) calc(var(--mm) * 12); }
+.screen[data-panel="7"] .hold .names .title { font-size: var(--t); }
+.screen[data-panel="7"] .hold .names .artist { font-size: var(--t-least); }
+.screen[data-panel="7"] .hold .now .left { font-size: calc(var(--mm) * 5.6); }
+.screen[data-panel="7"] .hold .head .left { font-size: calc(var(--mm) * 7.4); }
+.screen[data-panel="7"] .hold .big { font-size: calc(var(--mm) * 7); }
+.screen[data-panel="7"] .hold .lamps span { width: calc(var(--mm) * 5); height: calc(var(--mm) * 7.4); }
+.screen[data-panel="7"] .hold .finder { grid-template-rows: calc(var(--mm) * 11) calc(var(--mm) * 8.4) 1fr calc(var(--mm) * 6); }
+.screen[data-panel="7"] .hold .chip { font-size: var(--t); }
+.screen[data-panel="7"] .hold .row { grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr) calc(var(--mm) * 14.4) calc(var(--mm) * 15) calc(var(--mm) * 10); gap: calc(var(--mm) * 1.4); }
+.screen[data-panel="7"] .hold[data-sort="artist"] .row { grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr) calc(var(--mm) * 14.4) calc(var(--mm) * 15) calc(var(--mm) * 10); }
+.screen[data-panel="7"] .hold .note { font-size: calc(var(--mm) * 4.2); }
+.screen[data-panel="7"] .hold .loop .big { font-size: calc(var(--mm) * 7.4); }
+.screen[data-panel="7"] .hold .facts > * { gap: calc(var(--mm) * 1.4); padding: 0 calc(var(--mm) * 1.7); }
+.screen[data-panel="7"] .hold .lamps { gap: calc(var(--mm) * .7); }
+.screen[data-panel="7"] .hold .fact .two { min-width: calc(var(--mm) * 12.6); }
+.screen[data-panel="7"] .hold .row .mini { display: none; }
+.screen[data-panel="7"] .hold .sign { font-size: calc(var(--mm) * 17); padding-block: calc(var(--mm) * 1); }
+.screen[data-panel="7"] .hold .sign.long { font-size: calc(var(--mm) * 9); }

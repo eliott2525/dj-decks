@@ -1,0 +1,59 @@
+decks-library: finds beats, bars, keys and waveforms, and writes a stick for the player.
+It only reads your music files.
+
+PREPARE
+  prepare [FOLDER]...    Looks through the folders and analyses what is new. Ctrl-C stops it, and the
+                         same command goes on later. Without a folder: all that you added before.
+      --again            Also tries the songs again that failed before
+      --all              Reads each file again, also those that look the same
+      --threads N        Works on this many songs at once
+      --model FILE       The AI model that finds the first beat of the bar
+  scan [FOLDER]...       Only looks for new, moved and missing songs
+  forget FOLDER          Takes a folder out of the library. Your files and corrections stay
+
+LOOK
+  status                 What is in the library, and what is still to do
+  list [WORDS]...        --bpm 120-128  --goes-with 8A  --playlist NAME  --limit N
+                         --sort artist|title|bpm|added
+      --check            Only the songs that you should look at, and why
+      --all              Also songs whose files are gone
+  show SONG              Everything about one song
+  playlists              Each folder and each M3U file is one
+
+SONG is the number at the start of a line in a list, or a file, or words that fit only one song.
+In a list, ? is a doubt of the program, and * is your own word.
+
+CORRECT
+  correct SONG           --bpm 128, --half or --double      the tempo
+                         --first 0.52                       a bar begins at this second
+                         --beat 0.52                        a beat is here, and the bar isn't known
+                         --move -20                         all beats 20 thousandths of a second earlier
+                         --next-beat                        the bar begins one beat later
+                         --no-beat                          it has no steady beat
+                         --key 8A, or --key none
+                         --right beats, or --right key      what is shown is right
+                         --found beats, or --found key      forget what I said
+                         --from SONG                        copy what I said about another file of this song
+  disagreements          Songs about which two devices said different things
+  choose SONG N          Ends one: N is the number in that list
+
+STICK
+  sticks                 The sticks that are there
+  write STICK            Takes the corrections from the stick, repairs it, writes it, and reads it again
+      --playlist NAME    Only this playlist. It can be there more than once
+      --repair-files     Also reads all music on the stick, and writes again what is damaged
+      --remove-songs     It is right that most songs on the stick go away, or those of a missing folder
+      --in-parts         When it stops in the middle, players find what is there by then, and not what was there before
+      --keep-in          Doesn't eject the stick at the end
+      --test-folder      STICK is a folder for a test
+      --test-image       STICK is a disk image for a test
+  fetch STICK            Only takes the corrections of the players, and writes nothing on the stick
+  check STICK            Reads the stick, and says whether everything is there
+      --deep             Also reads all music, which takes longer
+  find STICK [WORDS]...  Searches on the stick, with the same options as list
+
+SAFETY
+  backups                The copies of the library, one for each day that something changed
+  restore DAY            Goes back to one, for example 2027-01-31. The present library is kept beside it
+
+--library FOLDER works with each command, and says where the library is.

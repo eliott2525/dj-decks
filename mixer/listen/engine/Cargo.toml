@@ -1,0 +1,22 @@
+# The real mixer of this repo, compiled for a browser. Its own workspace, because it needs other settings.
+[package]
+name = "mixer-listen"
+version = "0.0.0"
+edition = "2024"
+license = "MIT"
+publish = false
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+mixer-core = { path = "../../core" }
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true
+
+[workspace]

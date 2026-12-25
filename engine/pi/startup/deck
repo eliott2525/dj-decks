@@ -1,0 +1,307 @@
+#!/bin/sh
+# The deck of this player, which starts by itself. Type `deck` and one of these words:
+#
+#   deck check         what is there, what is missing, and what to do about it. It changes nothing
+#   deck log           what the deck said since the player was switched on
+#   sudo deck start    opens the deck now
+#   sudo deck stop     closes it until the player is switched on again
+#   sudo deck off      from now on it doesn't start by itself
+#   sudo deck on       it starts by itself again
+#   sudo deck remove   takes the deck and everything that starts it off this computer
+#
+# The options of the deck are in /etc/deck.conf.
+export LC_ALL=C
+# Only for the tests: a folder that looks like the / of a Raspberry Pi.
+root=${DECK_PI_ROOT-}
+own=$root/opt/deck
+# The deck looks for sticks here: its user is called deck-player. It is in memory, so nothing is left of it after the power
+# was cut.
+sticks=$root/run/media/deck-player
+# One small file for each stick: its folder, and what is wrong with it.
+notes=$root/run/deck-sticks
+boot=$root/boot/firmware
+words=$root/run/issue.d/deck.issue
+
+# `echo` gives a \ a meaning of its own, and the name of a stick can have anything in it.
+say() { printf '%s\n' "$1"; }
+stop() { say "deck: $1" >&2; exit "${2:-2}"; }
+good() { say "OK    $1"; }
+look() { say "LOOK  $1"; }
+bad() { say "STOP  $1"; }
+hint() { printf '        %s\n' "$1"; }
+first() { [ -r "$1" ] && tr -d '\0' <"$1" 2>/dev/null | head -n 1; }
+as_root() { [ -n "$root" ] || [ "$(id -u)" = 0 ] || stop "write sudo in front of it: sudo deck $command"; }
+# The file `deck-off`, whatever a Mac made of its name, as in deck.service. `is_off` leaves the first one in $file.
+is_off() { for file in "$boot"/[dD][eE][cC][kK]-[oO][fF][fF]*; do [ ! -e "$file" ] || return 0; done; return 1; }
+service() { systemctl show deck.service --property="$1" --value 2>/dev/null; }
+
+# ---- check
+
+check() {
+  report=$({ check_deck; check_screen; check_sticks; "$own/pi.sh" health; } 2>&1)
+  say "$report"
+  stops=$(say "$report" | grep -c '^STOP') looks=$(say "$report" | grep -c '^LOOK')
+  echo
+  if [ "$stops" -gt 0 ]; then
+    echo "$stops to repair first (STOP), and $looks to know about (LOOK)."
+    return 1
+  fi
+  echo "Nothing to repair, and $looks to know about (LOOK)."
+}
+
+check_deck() {
+  again=$(service NRestarts)
+  case $(service ActiveState) in
+    active)
+      if [ "${again:-0}" -gt 0 ]; then
+        look "The deck runs, but it stopped by itself and was started again. Times: $again. Why: deck log"
+      else
+        good "The deck runs"
+      fi
+      ;;
+    activating | reloading) look "The deck is being started right now" ;;
+    failed)
+      bad "The deck stopped by itself again and again, so it isn't started any more. The last thing it said:"
+      # What the deck itself said. When it couldn't even start, only Linux knows why.
+      last=$(journalctl -b -q -o cat --no-pager -t deck-screen -n 5 2>/dev/null | uniq)
+      [ -n "$last" ] || last=$(journalctl -b -q -o cat --no-pager -u deck.service -n 5 2>/dev/null)
+      say "$last" | while read -r line; do hint "$line"; done
+      hint "To try again: sudo deck start"
+      ;;
+    *) is_off || { look "The deck is closed. To open it:"; hint "sudo deck start"; } ;;
+  esac
+  if [ ! -L "$root/etc/systemd/system/multi-user.target.wants/deck.service" ]; then
+    look "The deck doesn't start by itself. To change that:"
+    hint "sudo deck on"
+  elif is_off; then
+    look "The deck doesn't start by itself, because there is a file 'deck-off' on the memory card. To change that:"
+    hint "sudo deck on"
+  fi
+}
+
+check_screen() {
+  found= cards=
+  for file in "$root"/sys/class/drm/card*-*/status; do
+    [ -r "$file" ] || continue
+    cards=yes
+    [ "$(first "$file")" = connected ] || continue
+    folder=${file%/status}
+    name=${folder##*/}
+    size=$(first "$folder/modes")
+    good "A screen is connected: ${name#card*-}${size:+, $size}"
+    found=yes
+  done
+  [ -z "$found" ] || return 0
+  if [ -n "$cards" ]; then
+    bad "No screen is connected. Look at both ends of its cable. The deck comes up by itself when it is there"
+  else
+    bad "Linux has no graphics card ready, so there can be no screen"
+  fi
+}
+
+check_sticks() {
+  any=
+  for note in "$notes"/*; do
+    [ -r "$note" ] || continue
+    any=yes
+    folder=$(sed -n 1p "$note") wrong=$(sed -n 2p "$note")
+    name=${folder##*/}
+    if [ -n "$wrong" ]; then
+      look "The stick '$name' can't be used: $wrong"
+    elif [ -d "$root$folder/DECKS" ]; then
+      good "The stick '$name' has a library of our Mac app"
+    else
+      look "The stick '$name' has no library, so the deck can't see its music. Copy your music with our Mac app"
+    fi
+  done
+  [ -n "$any" ] || look "No USB stick is in, or Linux can't read it"
+}
+
+# ---- what systemd asks for
+
+# Just before the deck opens.
+begins() {
+  rm -f "${words:?}"
+  chvt 7
+}
+
+# The deck was closed or gave up. The reason stands above the login on the first text screen, and that comes to the front.
+ended() {
+  mkdir -p "${words%/*}"
+  {
+    echo
+    if [ "$(service ActiveState)" = failed ]; then
+      echo "THE DECK KEEPS STOPPING, so it isn't started any more. This was found:"
+      echo
+      check
+    else
+      echo "The deck was closed. To open it again, log in and type: sudo deck start"
+    fi
+    echo
+    # Here a \ or a control character could change the whole screen.
+  } | tr -d '\\\000-\011\013-\037\177' | sed 's/\xc2[\x80-\x9f]//g' >"$words"
+  chvt 1
+  # Shows it now, unless somebody is logging in right there.
+  agetty --reload
+}
+
+# The name of a disk, such as sda1, and nothing else.
+disk_name() { case $1 in '' | *[!a-z0-9]*) stop "'$1' isn't the name of a disk" ;; esac; }
+
+stick_in() {
+  short=$1
+  disk_name "$short"
+  disk=$root/dev/$short
+  # The disk that Linux itself starts from can be on USB too.
+  ! findmnt -rn -S "$disk" >/dev/null || return 0
+  ! findmnt -rn --fstab --evaluate -S "$disk" >/dev/null 2>&1 || return 0
+  kind=$(blkid -p -o value -s TYPE "$disk")
+  # Anybody can write anything into this name. It becomes the name of one folder, and of nothing else.
+  name=$(blkid -p -o value -s LABEL "$disk" | head -n 1 | tr -d '/\000-\037\177' | cut -b 1-60 |
+    iconv -c -f UTF-8 -t UTF-8 | sed 's/^[. ]*//; s/ *$//')
+  case $name in
+    '') name="USB stick" ;;
+    # The deck looks for a folder with this name on a stick.
+    [Dd][Ee][Cc][Kk][Ss]) name="$name stick" ;;
+  esac
+  mkdir -p "$notes" "$sticks"
+  # Two sticks can have one name and come at the same moment, so one waits here for the other.
+  exec 9>"$notes/.lock"
+  flock 9
+  folder=$sticks/$name number=1
+  while [ -e "$folder" ]; do
+    number=$((number + 1))
+    folder="$sticks/$name $number"
+  done
+  mkdir "$folder" || exit 1
+  exec 9>&-
+  case $kind in
+    # The deck writes nothing on a stick. Opened like this, nobody can break one by pulling it out.
+    vfat) how=ro,nosuid,nodev,noexec,utf8 ;;
+    exfat) how=ro,nosuid,nodev,noexec ;;
+    *)
+      rmdir "${folder:?}"
+      printf '%s\n%s\n' "${folder#"$root"}" "it is '${kind:-empty}', and the deck reads FAT32 and exFAT" >"$notes/$short"
+      say "The stick '$name' is '$kind', and the deck reads FAT32 and exFAT."
+      return 0
+      ;;
+  esac
+  # First the note, so that `stick-out` finds the folder also when the stick is pulled out right now.
+  say "${folder#"$root"}" >"$notes/$short"
+  if why=$(mount -t "$kind" -o "$how" "$disk" "$folder" 2>&1); then
+    say "The stick '$name' is there."
+  else
+    rmdir "${folder:?}"
+    printf '%s\n%s\n' "${folder#"$root"}" "it can't be read. It may be damaged" >"$notes/$short"
+    # Not an error for Linux: `deck check` must know about it until it is pulled out.
+    say "The stick '$name' can't be read: $why"
+  fi
+}
+
+stick_out() {
+  short=$1
+  disk_name "$short"
+  [ -r "$notes/$short" ] || return 0
+  folder=$(sed -n 1p "$notes/$short") wrong=$(sed -n 2p "$notes/$short")
+  rm -f "${notes:?}/${short:?}"
+  [ -z "$wrong" ] || return 0
+  # Also when the deck still has a file of it open: a stick that is gone doesn't wait.
+  umount -l "$root${folder:?}" || true
+  rmdir "$root${folder:?}"
+}
+
+# ---- take it all out again
+
+# Only what the installation wrote down, and only where it may write.
+is_ours() {
+  case $1 in
+    *..*) return 1 ;;
+    /opt/deck | /opt/deck/* | /usr/local/bin/deck | /etc/deck.conf | /etc/issue.d | /etc/issue.d/deck.issue) ;;
+    /etc/systemd/system/deck* | /etc/systemd/system/multi-user.target.wants/deck.service) ;;
+    /etc/udev/rules.d/90-deck.rules) ;;
+    # Folders that everybody uses. `rmdir` only takes one that is empty.
+    /opt | /usr | /usr/local | /usr/local/bin | /etc | /etc/systemd | /etc/systemd/system | /etc/udev | /etc/udev/rules.d) ;;
+    /etc/systemd/system/multi-user.target.wants) ;;
+    *) return 1 ;;
+  esac
+}
+
+# Takes away the file `deck-off`. On a Mac it is easier to make a folder, and that counts too.
+switch_on() {
+  while is_off; do
+    if [ -d "$file" ]; then
+      rm -f "${file:?}/.DS_Store" "${file:?}"/._*
+      rmdir "${file:?}" 2>/dev/null
+    else
+      rm -f "${file:?}"
+    fi
+    [ ! -e "$file" ] || stop "$file can't be taken away. Is there something in it?" 1
+  done
+  sync
+}
+
+remove() {
+  [ -s "$own/files" ] || stop "$own/files is missing or empty, so I don't know what belongs to the deck. First: install.sh"
+  # The last ones were made last, so a folder is empty when its turn comes.
+  list=$(sed '1!G;h;$!d' "$own/files")
+  if [ -z "$root" ]; then
+    systemctl stop deck.service
+    # That lets `deck ended` run. It must be over before its file goes.
+    systemctl start deck-ended.service
+    for note in "$notes"/*; do
+      [ ! -e "$note" ] || systemctl stop "deck-stick@${note##*/}.service"
+    done
+  fi
+  switch_on
+  rm -f "${words:?}"
+  echo "$list" | while read -r kind path; do
+    is_ours "$path" || { echo "This isn't ours, so it stays: $path"; continue; }
+    case $kind in
+      # The `.new` is there when an installation broke off in the middle of this file.
+      file) rm -f "$root${path:?}" "$root${path:?}.new" ;;
+      folder) rmdir "$root${path:?}" 2>/dev/null || echo "Something else is in it, so it stays: $path" ;;
+    esac
+  done
+  sync
+  rm -f "${notes:?}/.lock"
+  rmdir "${notes:?}" "${sticks:?}" 2>/dev/null
+  if [ -z "$root" ]; then
+    systemctl daemon-reload
+    systemctl reset-failed 'deck*' 2>/dev/null
+    udevadm control --reload
+    agetty --reload
+  fi
+  echo "The deck is off this computer."
+}
+
+command=${1-}
+case $command in
+  check) check ;;
+  log) exec journalctl -b --no-pager -o short-monotonic -u deck.service -u deck-ended.service -u 'deck-stick@*' ;;
+  start)
+    as_root
+    systemctl reset-failed deck.service 2>/dev/null
+    ! is_off || stop "there is a file 'deck-off' on the memory card. First: sudo deck on"
+    systemctl start deck.service
+    ;;
+  stop) as_root && systemctl stop deck.service ;;
+  off)
+    as_root
+    [ -d "$boot" ] || stop "$boot isn't there. This does the same: sudo systemctl disable deck"
+    : >"$boot/deck-off" && sync && echo "From now on the deck doesn't start by itself. To change that: sudo deck on"
+    ;;
+  on)
+    as_root
+    switch_on
+    # When somebody switched it off with the command of Linux.
+    systemctl -q enable deck.service || stop "Linux doesn't let it start by itself" 1
+    echo "The deck starts by itself when the player is switched on. To open it now: sudo deck start"
+    ;;
+  remove) as_root && remove ;;
+  begins) begins ;;
+  ended) ended ;;
+  stick-in) stick_in "${2-}" ;;
+  stick-out) stick_out "${2-}" ;;
+  '' | help | -h | --help) sed -n '2,/^export/{s/^# \{0,1\}//;/^export/d;p;}' "$0" ;;
+  *) stop "I don't know '$command'. Type deck, and it says what it knows." ;;
+esac

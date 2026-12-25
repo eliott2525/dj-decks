@@ -1,0 +1,12 @@
+# One USB stick, from the moment it is put in until it is pulled out. Installed by engine/pi/startup/install.sh.
+[Unit]
+Description=The USB stick %I for the deck
+BindsTo=dev-%i.device
+After=dev-%i.device
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/opt/deck/deck stick-in %I
+# In place of ExecStop, which doesn't run when a stick is pulled out before it was ready.
+ExecStopPost=/opt/deck/deck stick-out %I

@@ -24,22 +24,36 @@ fn keys_checks_its_options_too() {
 /// `script` is on every Ubuntu machine. It gives a program a terminal, and types what comes on its own input.
 #[cfg(target_os = "linux")]
 mod terminal {
+    use super::tools::stick::{SONG, Stick};
     use super::*;
-    use deck_bench::tracks::places;
+    use deck_bench::tracks::{kicks, places};
     use serde_json::Value;
     use std::io::{Read, Write};
     use std::process::{Command, Stdio};
     use std::sync::mpsc;
     use std::thread::sleep;
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
+
+    /// What a hand does at a terminal.
+    enum Do<'a> {
+        /// Types this key, after a time in seconds.
+        Type(f64, &'a str),
+        /// Waits until these words were on the screen.
+        See(&'a str),
+    }
 
     /// Types these keys, each after its time in seconds, and waits for the end.
     fn type_keys(folder: &Folder, track: &str, saved: &str, keys: &[(f64, &str)]) -> Value {
+        let keys: Vec<Do> = keys.iter().map(|(after, key)| Do::Type(*after, key)).collect();
+        sit(folder, track, saved, "--bpm 480 --first 0", &keys).0
+    }
+
+    /// The same with other options for the beats. Also gives what was on the screen.
+    fn sit(folder: &Folder, track: &str, saved: &str, beats: &str, doing: &[Do]) -> (Value, String) {
         let json = folder.path("keys.json");
         // The paths are ours, and have nothing in them that a shell would change.
         let program = env!("CARGO_BIN_EXE_deck-play");
-        let line =
-            format!("'{program}' keys --to clock --bpm 480 --first 0 --save '{saved}' --json '{json}' '{track}'");
+        let line = format!("'{program}' keys --to clock {beats} --save '{saved}' --json '{json}' '{track}'");
         let mut terminal = Command::new("script")
             .args(["-q", "-e", "-c", &line, "/dev/null"])
             .env("TERM", "xterm")
@@ -58,19 +72,94 @@ mod terminal {
             }
         });
         // It is ready once it has written its first line.
-        let first = screen.recv_timeout(Duration::from_secs(60)).expect("something on the screen");
-        for (after, key) in keys {
-            sleep(Duration::from_secs_f64(*after));
-            let _ = stdin.write_all(key.as_bytes());
-            let _ = stdin.flush();
+        let mut text = screen.recv_timeout(Duration::from_secs(60)).expect("something on the screen");
+        for one in doing {
+            match one {
+                Do::Type(after, key) => {
+                    sleep(Duration::from_secs_f64(*after));
+                    let _ = stdin.write_all(key.as_bytes());
+                    let _ = stdin.flush();
+                }
+                Do::See(words) => {
+                    let begun = Instant::now();
+                    while !String::from_utf8_lossy(&text).contains(words) {
+                        // The line on the screen never stops, so silence alone doesn't end this.
+                        let more = screen.recv_timeout(Duration::from_secs(30)).unwrap_or_default();
+                        if more.is_empty() || begun.elapsed() > Duration::from_secs(60) {
+                            let _ = terminal.kill();
+                            panic!("'{words}' is never on the screen: {}", String::from_utf8_lossy(&text));
+                        }
+                        text.extend(more);
+                    }
+                }
+            }
         }
         let status = wait(&mut terminal, Duration::from_secs(30));
-        let text: Vec<u8> = first.into_iter().chain(screen.try_iter().flatten()).collect();
-        let text = String::from_utf8_lossy(&text);
+        text.extend(screen.try_iter().flatten());
+        let text = String::from_utf8_lossy(&text).into_owned();
         assert!(status.is_some(), "it doesn't end: {text}");
         assert!(!text.contains("panicked"), "{text}");
         assert!(exists(&json), "no report at the end: {text}");
-        serde_json::from_str(&std::fs::read_to_string(&json).unwrap()).expect("a report in JSON")
+        (serde_json::from_str(&std::fs::read_to_string(&json).unwrap()).expect("a report in JSON"), text)
+    }
+
+    #[test]
+    fn the_beats_of_a_raw_track_come_while_it_plays_and_then_l_loops() {
+        let folder = Folder::new();
+        // 125 beats per minute, the first one at 0.3 s.
+        let beats: Vec<f64> = (0..83).map(|beat| f64::from(14_400 + beat * 23_040)).collect();
+        let track = folder.track("raw.wav", RATE, &kicks(RATE, 40 * RATE as usize, &beats));
+        let doing = [
+            Do::See("looking for the beats"),
+            Do::Type(0.1, " "),
+            Do::See("playing"),
+            // Nobody knows the beats yet, so this does nothing.
+            Do::Type(0.1, "l"),
+            Do::See("Beats: 125.00 BPM"),
+            Do::See("  beat "),
+            Do::Type(0.1, "l"),
+            Do::See("LOOP 4"),
+            Do::Type(0.1, "\x1b"),
+        ];
+        let (report, screen) = sit(&folder, &track, &folder.path("keys.wav"), "--beats find:1.5", &doing);
+        assert_eq!((&report["search"]["answer"], &report["track"]["grid"]["from"]), (&"sure".into(), &"player".into()));
+        assert!(report["search"]["came_at"].as_f64().unwrap() >= 1.5);
+        let (before, after) = screen.split_once("Beats: 125.00 BPM").unwrap();
+        assert!(!before.contains("LOOP") && !after.contains("looking for"), "{screen}");
+    }
+
+    #[test]
+    fn the_next_song_of_a_stick_replaces_one_that_plays_only_after_a_second_press() {
+        let stick = Stick::new(&[("Night", 20), ("Day", 20)]);
+        let doing = [
+            Do::See("Song:  Night"),
+            Do::Type(0.3, " "),
+            Do::See("playing"),
+            Do::Type(0.3, "."),
+            Do::See("Press the same key again to replace it"),
+            // The computer repeats a key that is held. This is too soon for a second press.
+            Do::Type(0.01, "."),
+            Do::Type(0.5, "."),
+            Do::See("Loads: Day"),
+            Do::See("Song:  Day"),
+            Do::See("paused  0:00.0"),
+            Do::Type(0.2, " "),
+            Do::See("playing 0:00."),
+            Do::Type(0.3, "\x1b"),
+        ];
+        let options = format!("--stick '{}'", stick.folder.path("stick"));
+        let saved = stick.folder.path("keys.wav");
+        let (report, screen) = sit(&stick.folder, "night", &saved, &options, &doing);
+        assert_eq!(report["loads"].as_array().unwrap().len(), 2, "{screen}");
+        let (_, sound) = read_wav(&std::fs::read(&saved).unwrap());
+        let songs: Vec<u64> = pieces(&sound)
+            .iter()
+            .filter(|piece| piece.frames > u64::from(RATE) / 20)
+            .map(|piece| piece.place / SONG)
+            .collect();
+        assert_eq!(songs, [0, 1], "{screen}");
+        // Night has played on until Day was there, also while the question was on the screen.
+        assert!(pieces(&sound)[0].frames > u64::from(RATE) / 2, "{screen}");
     }
 
     #[test]

@@ -1,0 +1,14 @@
+[package]
+name = "deck-controls"
+description = "The one place where presses come in, and what each of them does to the deck"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+deck-core.workspace = true
+
+[lints]
+workspace = true

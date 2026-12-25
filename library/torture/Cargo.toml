@@ -1,0 +1,19 @@
+[package]
+name = "decks-torture"
+description = "Cuts the power in the middle of a write, and damages files, on disks that it made itself"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+decks-types.workspace = true
+decks-stick.workspace = true
+decks-store.workspace = true
+decks-wave.workspace = true
+# The checksums of the music, and the notebook of a player with a number that we choose.
+blake3.workspace = true
+
+[lints]
+workspace = true

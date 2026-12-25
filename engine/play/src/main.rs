@@ -4,17 +4,23 @@
 mod clock;
 mod compare;
 mod feeder;
+mod grid;
 mod hash;
 mod keys;
 mod machine;
+mod measure;
 mod music;
 mod nowhere;
 mod options;
 mod os;
+mod outputs;
 mod play;
 mod report;
 mod script;
+mod search;
+mod songs;
 mod sound;
+mod stick;
 mod times;
 mod wav;
 
@@ -40,12 +46,16 @@ deck-play plays a track on the engine without a window, and measures it.
 
   deck-play run  [options] TRACK             plays a script and reports
   deck-play keys [options] TRACK             plays with the keyboard, and reports at the end
+  deck-play run  --stick STICK [options] SONG   plays a song from a stick that the Mac has written, and so does keys
+  deck-play load [--cold] [--stick STICK] SONG...   measures how soon songs can play, without playing them
+  deck-play find STICK [WORDS]               lists the songs on such a stick
   deck-play compare BEFORE.json AFTER.json   puts two reports next to each other
   deck-play diff A.wav B.wav                 compares two sounds that --save wrote
   deck-play scripts [NAME]                   lists the built-in scripts, or prints one
   deck-play cards                            lists the sound cards
 
 TRACK is a music file, or made-up for a track that the tool makes itself. made-up:SECONDS sets its length.
+STICK is the folder with DECKS in it. SONG is the start of a song's number, or words that only one song has.
 
   --to nowhere|clock|card  where the sound goes (run: nowhere)
   --card NAME              which card, a part of its name is enough
@@ -55,6 +65,7 @@ TRACK is a music file, or made-up for a track that the tool makes itself. made-u
   --seconds N              play this long (once through the script)
   --runs N                 only nowhere: play it N times and keep the fastest times (3)
   --bpm N --first S        the beats: N per minute, the first one at S seconds
+  --beats known|find       find: look for the beats of a track without any, while it plays (known)
   --busy N                 N threads that keep the processor busy (0)
   --priority N             ask for a real-time priority, 0 doesn't ask (nowhere: 0, else 70)
   --save FILE.wav          write the sound
@@ -105,6 +116,13 @@ fn run(args: Vec<OsString>) -> Result<bool, String> {
     match (command.to_str().unwrap_or_default(), rest.as_slice()) {
         ("run", _) => play::play(&Options::read(false, rest)?, false),
         ("keys", _) => play::play(&Options::read(true, rest)?, true),
+        ("load", _) => measure::load(rest),
+        ("find", [top, words @ ..]) => {
+            let words: Vec<_> = words.iter().map(|word| word.to_string_lossy()).collect();
+            say(false, &stick::find(Path::new(top), &words.join(" "))?);
+            Ok(true)
+        }
+        ("find", []) => Err("'find' needs the folder of a stick, and then words of a song".into()),
         ("compare", [before, after]) => compare::reports(Path::new(before), Path::new(after)).map(|()| true),
         ("compare", _) => Err("'compare' needs two reports: BEFORE.json AFTER.json".into()),
         ("diff", [a, b]) => compare::sounds(Path::new(a), Path::new(b)),
@@ -114,7 +132,8 @@ fn run(args: Vec<OsString>) -> Result<bool, String> {
         ("cards", []) => cards(),
         ("scripts" | "cards", _) => Err("there is too much behind the command. 'deck-play help' explains it".into()),
         ("", _) => {
-            Err("it needs a command: run, keys, compare, diff, scripts or cards. 'deck-play help' explains them".into())
+            Err("it needs a command: run, keys, load, find, compare, diff, scripts or cards. 'deck-play help' explains them"
+                .into())
         }
         _ => Err(format!(
             "there is no command '{}'. 'deck-play help' lists them",

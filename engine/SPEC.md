@@ -287,12 +287,13 @@ Everything is in `engine/`, as one Rust workspace.
 | `core` | The engine: position, step, loops, blends | Knows nothing about files, screens or sound cards |
 | `stretch` | Key lock, behind a small interface | The library inside can be swapped |
 | `decode` | Turns a file into numbers | Runs on its own thread, and gives the first seconds before the whole file is ready |
+| `load` | Brings a song from a stick to a deck: gives the track as soon as its first second is ready, and says at the end whether the file is the expected one ([how](play/README.md#how-a-song-loads)) | One thread reads the file, once. The decoder and the checksum get the same bytes. Whoever asks never waits. So far, only `play` uses it |
 | `beat-finder` | Finds the tempo and the beats of a whole track, or says that there is no steady tempo ([how](notes/06-beat-finder.md)) | Runs on its own thread, never in the engine. Uses no other library |
 | `bar-finder` | Listens to a track with the AI model Beat This!. It helps `beat-finder` to choose the grid, and knows the first beat of the bar | Runs on its own thread. The file of the model is not in git: it lies next to the program, and everything else works without it |
 | `bench` | Presses buttons from a script, saves the sound, measures it | Runs without a sound card and faster than real time |
 | `live` | Runs the engine in real time: gives each press its moment, tells the window what is heard now, counts what is late | Knows no window and no sound card. Same rules as `core` |
 | `app` | A plain test window for the Mac | Only for trying things. Not the design of chapter 4 |
-| `play` | Plays and times a track without a window, from a script or the keyboard, and compares two versions ([how](play/README.md)) | Runs the engine through `live`, as the window does. Uses only the interface that every version since step 5 has |
+| `play` | Plays and times a track without a window, from a script or the keyboard, and compares two versions ([how](play/README.md)). It also plays a song from a stick of the [music library](../library/README.md), with the beats that are on it | Runs the engine through `live`, as the window does. Only reads the stick. Looks for beats only when it is asked to, with `beat-finder`, and never when somebody may have said something about them. Uses only the interface that every version since step 5 has |
 
 - **The track** is held as 32-bit floats, left and right. It records how much is decoded so far, because playing can start before the end is ready. Reading past that point gives silence and adds to a count of missing sound.
 - **The beats** are a list of positions. A steady tempo is a list with equal gaps. That way, live drums need no new code later.
@@ -404,7 +405,7 @@ Each one becomes a test.
 | Slip | A scratch inside a slip loop, and a loop under a slip scratch. A loop that was on before. Tempo moves and nudges meanwhile. Pause, then Play much later. The ghost at the end of the track. Cue, a new track and slip off in the middle of it. A backspin that goes on after the hand has left |
 | Nudge | A turn during a blend, a stop, a start and a move of the tempo. Across 0%. More than the limit. Both keys. A key held while a new track comes |
 | Tracks | Mono. 48 and 96 kHz files on a 44.1 kHz output, and the reverse. 1 second and 3 hours long. Silence. Full volume. Live drums. No beats at all |
-| Files | MP3, AAC, ALAC, FLAC, WAV, AIFF. Cut in the middle. Damaged. Wrong extension. Empty. MP3 with silence added at the start by its encoder |
+| Files | MP3, AAC, ALAC, FLAC, WAV, AIFF. Cut in the middle. Damaged. Wrong extension. Empty. MP3 with silence added at the start by its encoder. Tags with a picture after the sound of an MP3: they are never played |
 | Sound card | Blocks of 1, 64, 127, 512, and sizes that change. Sample rate that changes. Card unplugged |
 | Random | Thousands of random scripts, repeatable from a seed. After each one: no bad value, no click above the target, a position inside the track, and the same result at every block size |
 

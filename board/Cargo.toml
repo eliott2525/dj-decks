@@ -1,0 +1,27 @@
+[workspace]
+resolver = "3"
+members = ["message", "watch", "tapes"]
+# The program for the board itself is built for another processor, with its own versions.
+exclude = ["firmware"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.95"
+license = "MIT"
+publish = false
+
+[workspace.dependencies]
+board-message = { path = "message" }
+board-watch = { path = "watch" }
+deck-core = { path = "../engine/core" }
+
+[workspace.lints.rust]
+unused_must_use = "deny"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+
+# The tests press buttons for hours of pretend time, so they run optimised, with the checks still on.
+[profile.dev]
+opt-level = 2

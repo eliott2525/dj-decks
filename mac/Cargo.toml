@@ -1,0 +1,35 @@
+[package]
+name = "decks-prep"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.95"
+license = "MIT"
+publish = false
+
+[dependencies]
+# Its library is `decks_sync`: what `decks-library write` does, without the words around it.
+decks-library = { path = "../library/cli" }
+decks-home = { path = "../library/home" }
+decks-types = { path = "../library/types" }
+decks-wave = { path = "../library/wave" }
+decks-analyse = { path = "../library/analyse" }
+decks-store = { path = "../library/store" }
+decks-stick = { path = "../library/stick" }
+decks-cover = { path = "../library/cover" }
+deck-core = { path = "../engine/core" }
+deck-decode = { path = "../engine/decode" }
+deck-live = { path = "../engine/live" }
+stretch-own = { path = "../engine/stretch/own" }
+mixer-core = { path = "../mixer/core" }
+base64 = "0.23.1"
+serde_json = "1"
+# Moves a finished export in one step, which the standard library can't. MIT or Apache 2.0.
+rustix = { version = "1.1.4", features = ["fs"] }
+# Sends a cover to the page. MIT or Apache 2.0. `decks-cover` reads covers with it.
+png = "0.18.1"
+
+[build-dependencies]
+cc = "1"
+
+[profile.dev]
+opt-level = 1
