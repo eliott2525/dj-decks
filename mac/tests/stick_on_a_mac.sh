@@ -167,7 +167,8 @@ echo "== The music"
 open "$app"
 reads "Add music" 60 || stop "the window opens"
 press "Add music"
-sleep 2
+# Without another input, as window_on_a_mac.sh says.
+reads "music to analyse" 40 || result "the panel for folders comes by itself" NO
 script 'tell application "System Events" to keystroke "g" using {command down, shift down}'
 sleep 2
 script "tell application \"System Events\" to keystroke \"$desk/music\""

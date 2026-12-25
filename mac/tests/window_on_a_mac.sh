@@ -132,7 +132,15 @@ shot start
 
 echo "== A folder"
 press "Add music"
-sleep 2
+# Nothing touches the mouse or the keys until the panel stands there. On a Mac with Intel and macOS 26 it came only with the
+# next movement of the mouse (run 51729649522), and typing hid that.
+from=$SECONDS
+if reads "music to analyse" 20; then
+    result "the panel for folders comes by itself" "yes, seen after $((SECONDS - from)) seconds"
+else
+    shot no-panel
+    result "the panel for folders comes by itself" "NO, not in $((SECONDS - from)) seconds"
+fi
 script 'tell application "System Events" to keystroke "g" using {command down, shift down}'
 sleep 2
 script "tell application \"System Events\" to keystroke \"$desk/music\""
