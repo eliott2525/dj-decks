@@ -22,8 +22,21 @@ impl Clock {
     }
 }
 
-/// How long so many frames last.
-pub fn nanos(frames: u64, rate: u32) -> Nanos {
-    let nanos = u128::from(frames) * 1_000_000_000 / u128::from(rate.max(1));
+/// How long so many frames last for a card whose clock is `drift` millionths too fast.
+pub fn nanos(frames: u64, rate: u32, drift: i32) -> Nanos {
+    let millionths = u128::from(1_000_000_u32.saturating_add_signed(drift).max(1));
+    let nanos = u128::from(frames) * 1_000_000_000_000_000 / (u128::from(rate.max(1)) * millionths);
     Nanos::try_from(nanos).unwrap_or(Nanos::MAX)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_clock_that_is_too_fast_has_shorter_seconds() {
+        assert_eq!(nanos(48_000, 48_000, 0), 1_000_000_000);
+        assert_eq!(nanos(48_000 * 7200, 48_000, 100), 7_199_280_071_992);
+        assert_eq!(nanos(48_000, 48_000, -100), 1_000_100_010);
+    }
 }

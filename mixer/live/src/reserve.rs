@@ -46,8 +46,7 @@ pub(crate) struct Look {
     pub(crate) start: u64,
     pub(crate) open: bool,
     pub(crate) refused: u32,
-    /// How many frames there were after the last piece, and when, in microseconds.
-    count: u64,
+    /// When the last piece of them arrived, in microseconds.
     moment: u32,
 }
 
@@ -57,7 +56,7 @@ impl Look {
     pub(crate) fn sent(&self, now: Nanos, rate: u32) -> (f64, f64) {
         let micros = ((now / 1000) as u32).wrapping_sub(self.moment) as i32;
         let since = f64::from(micros) * f64::from(rate) / 1e6;
-        (self.count as f64, since)
+        (self.written as f64, since)
     }
 }
 
@@ -86,13 +85,14 @@ impl Reserve {
         let mark = self.mark.load(Ordering::Acquire);
         let written = self.written.load(Ordering::Acquire);
         let start = self.start.load(Ordering::Acquire);
+        // A piece counts from the moment when its mark is there too. So everything in a look belongs together, and the same
+        // two numbers always give the same sound.
         let behind = (written as u32).wrapping_sub((mark >> 32) as u32);
         Look {
-            written,
+            written: written.saturating_sub(u64::from(behind)),
             start,
             open: self.open.load(Ordering::Relaxed),
             refused: self.refused.load(Ordering::Relaxed),
-            count: written.saturating_sub(u64::from(behind)),
             moment: mark as u32,
         }
     }
@@ -227,7 +227,7 @@ mod tests {
         let (mut done, mut block) = (0, [[0.0; 2]; 97]);
         while done < ALL {
             let look = reserve.look();
-            assert!(look.count <= look.written && look.written <= done + 1024);
+            assert!((done..=done + 1024).contains(&look.written));
             let n = (look.written - done).min(97) as usize;
             reserve.copy(done, &mut block[..n]);
             for (i, x) in block[..n].iter().enumerate() {
