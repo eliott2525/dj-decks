@@ -1,5 +1,6 @@
 name: Playlists on a Mac
-# Only for branches playlist-check/RUN/...: takes the app of that earlier run and makes playlists in it with a mouse.
+# playlist-check/RUN/... takes the app of that earlier run and makes playlists in it with a mouse. playlist-check/window/...
+# tries only the window.
 on:
   push:
     branches: ['playlist-check/**']
@@ -10,7 +11,26 @@ concurrency:
   group: playlist-check-${{ github.ref }}
   cancel-in-progress: true
 jobs:
+  # The real window with a pretend program, on the Macs that are free at once. They can't start the app itself.
+  window:
+    if: ${{ startsWith(github.ref, 'refs/heads/playlist-check/window/') }}
+    strategy:
+      fail-fast: false
+      matrix:
+        on: [macos-15-intel, macos-26-intel]
+    runs-on: ${{ matrix.on }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+      - run: bash mac/tests/edge_on_a_mac.sh "$RUNNER_TEMP/pictures"
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: Window-pictures-${{ matrix.on }}
+          path: ${{ runner.temp }}/pictures
+          retention-days: 7
   mac:
+    if: ${{ !startsWith(github.ref, 'refs/heads/playlist-check/window/') }}
     strategy:
       fail-fast: false
       matrix:

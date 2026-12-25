@@ -47,7 +47,14 @@ setInterval(() => {
   // The first one that is all on the screen. In the document the rows can stand in any order.
   const list = document.getElementById('list').getBoundingClientRect(), seen = Array.from(document.querySelectorAll('.row'), row => [row, row.getBoundingClientRect()])
     .filter(([, box]) => box.top >= list.top && box.bottom <= list.bottom).sort(([, a], [, b]) => a.top - b.top)
-  if (seen.length) at.song = middle(seen[0][0])
+  if (seen.length) {
+    at.song = middle(seen[0][0])
+    at.plus = middle(seen[0][0].querySelector('[data-add]'))
+  }
+  at.title = middle(document.getElementById('ownTitle'))
+  const fresh = document.querySelector('#listMenu:not([hidden]) > button:last-child'), create = document.querySelector('#listMenu:not([hidden]) .naming button')
+  if (fresh) at.fresh = middle(fresh)
+  if (create) at.create = middle(create)
   const volume = document.querySelector('#sound [role=slider]')
   at.volume = middle(volume)
   at.Effects = middle(document.querySelector('[aria-controls=effects]'))
@@ -232,6 +239,23 @@ wait
 check "a song in the hand of a Mac goes into a playlist" "dict(s['lists'])['Warm-up'] == 41"
 hand key 6 command
 check "Command-Z takes it out again, once" "dict(s['lists'])['Warm-up'] == 40 and dict(s['lists'])['Friday at the Cellar'] == 24"
+# The + of a song, New playlist, and a name. A click elsewhere keeps it, and so does the button. Only Escape doesn't.
+naming() {
+    hand click $(at plus)
+    true_soon "'fresh' in s['at']" && hand click $(at fresh)
+    true_soon "'create' in s['at'] and s['typing']" || echo "No field for the name: $(ask "{k: s[k] for k in s if k != 'at'}")"
+    for code in "$@"; do hand key "$code"; done
+}
+naming 0 13 0 16
+shot naming
+hand click $(at title)
+check "a new playlist from the + of a song stays after a click elsewhere" "dict(s['lists']).get('away') == 1"
+naming 11 13
+hand click $(at create)
+check "and with the button Create" "dict(s['lists']).get('bw') == 1"
+naming 7
+hand key 53
+check "Escape makes none" "not s['typing'] and len(s['lists']) == 8"
 # In the WebKit of Playwright 1.56 a window keeps the rules of its first width, because the page also uses `vh`. Here a hand
 # pulls the corner over that border and back, and then the window gets its size at once.
 corner() { local x y w h; read -r x y w h <<< "$(bounds)" && hand drag $((w - 2)) $((h - 2)) "$1" "$2" && sleep 0.5; }
