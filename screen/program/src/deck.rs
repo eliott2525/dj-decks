@@ -17,6 +17,8 @@ use std::{
 /// A lost stick: this many beats before the end of what was read, the deck starts a loop of [`LOST_LOOP`] beats (D10).
 const LOST_BEATS: f64 = 8.0;
 const LOST_LOOP: f64 = 4.0;
+/// A loop begins on the nearest beat, so up to half a beat later. The rest is for the time until the press counts.
+const LOST_SPARE: f64 = 0.75;
 /// A jump lands at least this many seconds before the end of what was read.
 const AHEAD: f64 = 0.2;
 /// The deck has done a press after this time, and `Status` knows it.
@@ -111,6 +113,24 @@ impl Real {
             None => gone,
         })
     }
+}
+
+/// The loop that keeps a track going when the rest of it never comes (D10), all of it inside what was read. The place is
+/// at beat number `at`, and what was read ends at `end`. When the stick went late, there is no room for the whole loop
+/// after the place. Then the deck first jumps back, a whole number of bars, so that the music goes on in time. Only when
+/// that isn't there either, the loop gets shorter. No press at all: the deck plays to the end of what it has.
+fn lost_loop(at: f64, end: f64, exists: impl Fn(f64) -> bool) -> Vec<Press> {
+    let left = end - at - LOST_SPARE;
+    if left >= LOST_LOOP {
+        return vec![Press::LoopBeats(LOST_LOOP)];
+    }
+    let back = if left >= 0.0 { LOST_LOOP } else { 2.0 * LOST_LOOP };
+    // A jump on beats that aren't steady lands a little beside.
+    if exists(at - back - 0.25) {
+        return vec![Press::Jump(-back), Press::LoopBeats(LOST_LOOP)];
+    }
+    let short = [LOST_LOOP / 2.0, LOST_LOOP / 4.0, LOST_LOOP / 8.0].into_iter().find(|size| left >= *size);
+    short.map(Press::LoopBeats).into_iter().collect()
 }
 
 /// Who holds a button down: the board, a keyboard with its window, the robot. Each has its own number.
@@ -661,13 +681,17 @@ impl Inside {
             && beat(status.position).zip(beat(read as f64)).is_some_and(|(at, end)| at < end && end - at <= LOST_BEATS);
         // Once each time it comes close, so that the loop can also be left.
         let save = near && !one.saved && status.state == State::Playing && status.looping.is_none();
+        let place = |number: f64| one.beats().and_then(|beats| beats.place(number, None));
+        let own = beat(status.position)
+            .zip(beat(read as f64))
+            .filter(|_| save)
+            .map(|(at, end)| lost_loop(at, end, |to| place(to).is_some_and(|to| to >= 0.0)));
         one.saved = near && (one.saved || save);
         // A stick that hangs never says that the track ends here, and the deck would play silence.
         let over = one.lost && one.track.len().is_none() && status.position >= read as f64;
         let stop = over && !one.stopped && status.state == State::Playing;
         one.stopped = over && (one.stopped || stop);
-        let own = save.then_some(Press::LoopBeats(LOST_LOOP)).into_iter().chain(stop.then_some(Press::Play));
-        for press in presses.into_iter().chain(own) {
+        for press in presses.into_iter().chain(own.unwrap_or_default()).chain(stop.then_some(Press::Play)) {
             self.remote.press(press, now);
         }
     }
