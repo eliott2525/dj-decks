@@ -373,11 +373,12 @@ def test_songs_are_dropped_on_decks(page):
         page.mouse.move(*middle(row))
         page.mouse.down()
         page.mouse.move(*middle(page.locator(place)), steps=5)
-        expect(page.locator('.back.over')).to_have_count(1)
+        # The whole deck, or only its waveform when that part takes songs by itself.
+        expect(page.locator('#decks .over')).to_have_count(1)
         picture(page, f'drop{n}')
         page.mouse.up()
         until(page, f'app.decks[{n}]?.id === "2"')
-        expect(page.locator('.back.over')).to_have_count(0)
+        expect(page.locator('#decks .over')).to_have_count(0)
     # The cover of the song, and a plain place for one without a cover.
     until(page, '!!document.querySelector(".art.a img").src')
     expect(page.locator('.art.a img')).to_be_visible()
