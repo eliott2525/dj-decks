@@ -149,6 +149,8 @@ One line per choice. If we change our mind, the old line moves to "Replaced" wit
 | 2026-12-25 | All finished programs go into `main` when their tests pass, also before the owner has tried them. A part that isn't good enough comes out again with one `git revert` | Fifteen pieces of work waited side by side, and new work started from versions without them. Nothing here runs anywhere but at home, so a mistake in `main` costs little |
 | 2026-12-25 | Builds and tests run on rented machines and on GitHub. The owner's server does checks under a minute and time measurements. The rule is in [AGENTS.md](AGENTS.md#where-builds-and-tests-run) | On 23 and 24 December a build was waiting for about 10 of 37 hours, and twelve agents together would have waited even more |
 | 2026-12-25 | The screen of the player shows the beats of every track that nobody prepared, also when the finder isn't sure ([rule D8](screen/SPEC.md)). Only a track without a steady beat gets none. The first beat of the bar stays with the Mac app | The owner opened a raw track and got no beats and no BPM. On 50 one-minute pieces of electronic music, showing only the sure answers gave beats to 20, and showing all gives them to 43, with 1 wrong tempo. Songs from the Mac app already showed theirs with a doubt |
+| 2026-12-25 | Keep our Rust sound engine and move to chapter 3, the music library | The owner passed the [last test of chapter 2](chapters/02-the-sound-engine/README.md#the-30-minute-test) on the Mac |
+| 2026-12-25 | Try the playlist export with real tracks once the redesigned Mac app supports it | The old screens are being replaced. The test should cover the controls the owner will use |
 
 ## Still open
 
