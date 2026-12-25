@@ -1,5 +1,5 @@
 """The new window plays two songs through the real program, and what comes out is measured."""
-from session import expect, near, run
+from session import MAC, expect, near, run
 
 
 async def test_transition(s):
@@ -23,6 +23,33 @@ async def test_transition(s):
     await s.page.evaluate('app.load(1, [...app.songs.keys()][0])')
     await expect(s.page.locator('#say')).to_contain_text('Deck B is playing')
     assert await s.page.evaluate('app.decks[1].title') == 'Beta'
+    await s.quit()
+
+
+async def test_the_hands_and_words_of_the_mac(s):
+    """A Mac can't run Playwright, so mix_on_a_mac.sh asks this page where its controls are, and pulls at them."""
+    await s.page.evaluate('() => { ' + (MAC / 'tests/mix_on_a_mac.js').read_text() + ' }')
+
+    async def said(first):
+        names = await s.page.evaluate('app.playlists.map(one => one.name)')
+        return dict(word.split('=') for word in next(n for n in names if n.startswith(first)).split()[1:] if '=' in word)
+    await s.until('app.playlists.some(one => one.name.startsWith("places playA="))')
+    places = {name: [int(n) for n in at.split(',')] for name, at in (await said('places')).items()}
+    for name in ['playA', 'playB', 'ear']:
+        await s.page.mouse.click(*places[name])
+    for name, way in [('volume', -50), ('low', 45), ('filter', -45)]:
+        x, y = places[name]
+        await s.page.mouse.move(x, y)
+        await s.page.mouse.down()
+        await s.page.mouse.move(x, y + way, steps=8)
+        await s.page.mouse.up()
+    await s.page.wait_for_timeout(2500)
+    told = await said('mix')
+    print('       ', told)
+    # How many gaps there are says something only on a Mac.
+    assert told['playing'] == '2' and told['ear'] == '1' and told['gaps'].isdigit() and int(told['blocks']) > 100
+    assert float(told['volume']) > .2 and float(told['low']) < -.3 and float(told['filter']) > .3
+    assert float(told['room']) > .05 and float(told['phones']) > .05
     await s.quit()
 
 

@@ -111,10 +111,10 @@ moves() {
 }
 
 swiftc -o "$TMPDIR/hand" "$here/tests/hand.swift" || exit 1
-# Four minutes of kicks at 120 BPM, and two short songs.
+# Four minutes of kicks at 120 BPM, a second long song for the mix, and a short one.
 python3 -B - "$desk/music/Set" <<'PYTHON' || exit 1
 import array, math, sys, wave
-for name, seconds, bpm in [('Long Night', 240, 120), ('Paper Moon', 20, 125), ('Quiet Hour', 20, 100)]:
+for name, seconds, bpm in [('Long Night', 240, 120), ('Paper Moon', 120, 125), ('Quiet Hour', 20, 100)]:
     beat = array.array('h', (round(26000 * math.exp(-n / 3000) * math.sin(360 * (1 - math.exp(-n / 900)) * .16))
                              for n in range(44100 * 60 // bpm))).tobytes()
     with wave.open(f'{sys.argv[1]}/{name}.wav', 'wb') as out:

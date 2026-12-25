@@ -395,6 +395,11 @@ jobs:
         if: ${{ !cancelled() && needs.package.outputs.page == 'window' }}
         timeout-minutes: 9
         run: tests/window_on_a_mac.sh "$RUNNER_TEMP/app/Decks.app" "$RUNNER_TEMP/pictures"
+      # It needs the songs that the step before left in the library.
+      - name: Two decks and the hands of a DJ
+        if: ${{ !cancelled() && needs.package.outputs.page == 'window' }}
+        timeout-minutes: 4
+        run: tests/mix_on_a_mac.sh "$RUNNER_TEMP/app/Decks.app" "$RUNNER_TEMP/pictures"
       - name: The edge of the window, its menu, and a song in the hand
         if: ${{ !cancelled() && needs.package.outputs.page == 'window' }}
         timeout-minutes: 5
