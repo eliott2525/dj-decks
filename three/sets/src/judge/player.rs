@@ -36,7 +36,8 @@ pub(super) struct Seen {
 pub(super) struct Pulse {
     begun: Nanos,
     least: f64,
-    before: Option<f64>,
+    /// The second before: when it began, and its least. It is long ago when no pieces came in between.
+    before: Option<(Nanos, f64)>,
 }
 
 pub(super) struct Player {
@@ -270,8 +271,8 @@ impl Pulse {
         if now.saturating_sub(self.begun) < 1_000_000_000 {
             return None;
         }
-        let moved = self.before.map(|before| (self.least - before, self.begun.saturating_sub(1_500_000_000)));
-        (self.begun, self.before, self.least) = (now, Some(self.least), late);
+        let moved = self.before.map(|(since, least)| (self.least - least, since));
+        (self.begun, self.before, self.least) = (now, Some((self.begun, self.least)), late);
         moved
     }
 }
