@@ -178,6 +178,8 @@ window.hands = (() => {
   // The ids that this list must show now, as the program knows them. Null when only the program can say it.
   function wanted() {
     const key = open(), list = truth.playlists.find(one => one.key === key), text = words()
+    // The songs to check are a choice of the window. The program doesn't know it.
+    if (Array.from(document.querySelectorAll('[aria-pressed=true]')).some(e => /to check/i.test(name(e)) && shown(e))) return null
     if (!text) return list ? list.ids : [...truth.songs.keys()]
     if (program) return program.answers.search({ words: text, playlist: list?.key }).ids
     const { args, ids } = truth.found ?? {}
@@ -328,6 +330,18 @@ window.hands = (() => {
   }
 
   // Words over other words, and words that stick out of their button.
+  // Whether an opaque sheet lies over all of these words. Then nobody sees them.
+  function hidden({ left, right, top, bottom, e }) {
+    if (getComputedStyle(e).pointerEvents === 'none') return false
+    return [.02, .25, .5, .75, .98].every(part => {
+      let over = document.elementFromPoint(left + (right - left) * part, (top + bottom) / 2)
+      for (; over && !over.contains(e); over = over.parentElement) {
+        const color = getComputedStyle(over).backgroundColor
+        if (/^rgb\(/.test(color) && !e.contains(over)) return true
+      }
+      return false
+    })
+  }
   function writing() {
     const faults = [], found = [], walk = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT)
     for (let node = walk.nextNode(); node; node = walk.nextNode()) {
@@ -351,7 +365,7 @@ window.hands = (() => {
       for (let j = i + 1; j < found.length; j++) {
         const a = found[i], b = found[j]
         const wide = Math.min(a.right, b.right) - Math.max(a.left, b.left), tall = Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top)
-        if (wide > 3 && tall > .45 * Math.min(a.bottom - a.top, b.bottom - b.top))
+        if (wide > 3 && tall > .45 * Math.min(a.bottom - a.top, b.bottom - b.top) && !hidden(a) && !hidden(b))
           faults.push({ kind: 'words over words', what: `“${a.text}” and “${b.text}”`, part: part(b.e) })
       }
     }

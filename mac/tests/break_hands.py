@@ -47,7 +47,7 @@ ATTACK = ContextVar('attack', default='')
 
 class Report:
     def __init__(self):
-        self.faults, self.numbers, self.missing, self.held = {}, [], {}, Counter()
+        self.faults, self.numbers, self.missing, self.held, self.late = {}, [], {}, Counter(), []
 
     def fault(self, attack, kind, what, part, way):
         # Many controls under one message, and many words that press the same keys, are one fault.
@@ -140,8 +140,18 @@ class Window:
         """Everything that must always be true, at once or after the time that the program needs."""
         limit = most + (2 * self.slow + 100 if self.slow else 0)
         found = await self.js('most => hands.settle(most)', limit)
+        same = lambda one: (one['kind'], re.split(' stands at | says | has no value|, and the program', one['what'])[0])
+        if any(one['kind'] in ['wrong knob', 'wrong list'] for one in found['faults']):
+            # What comes late on a slow computer is another thing than what never comes.
+            await asyncio.sleep(2)
+            still = {same(one) for one in (await self.js('most => hands.settle(most)', limit))['faults']}
+            for one in found['faults']:
+                if one['kind'] in ['wrong knob', 'wrong list'] and same(one) not in still:
+                    one['late'] = True
+                    self.run.report.numbers.append(f'late, and right 2 s later: {one["what"]}, {self.name}')
         for one in found['faults']:
-            self.fault(one['kind'], one['what'], one['part'], way)
+            if not one.get('late'):
+                self.fault(one['kind'], one['what'], one['part'], way)
         await self.errors(way)
         self.held('looks at the whole window')
         return found
@@ -457,7 +467,9 @@ async def slow(run, wait):
     w = await Window(run, f'answers after {wait} ms').open(size=(1440, 900), slow=wait, songs=600)
     patient = 6 * wait + 1500
     try:
-        rows = await w.rows()
+        rows = await w.rows(5)
+        if not rows:
+            return w.fault('wrong list', f'no song that a hand can take {(2500 + 2 * wait) / 1000:.1f} s after the start', 'Songs')
         # A double click while pictures of the covers arrive, on one song after the other.
         for n in range(1, 5 if wait < 1000 else 2):
             n %= len(rows)
@@ -538,7 +550,7 @@ async def slow(run, wait):
         # Songs into one playlist, one after the other, without waiting.
         await w.open_list('All music')
         await asyncio.sleep(wait / 1000 + .1)
-        rows, place = await w.rows(), await w.find(LIST, called(own[2]['name']), True)
+        rows, place = await w.rows(4), await w.find(LIST, called(own[2]['name']), True)
         since, wants = await w.mark(), []
         for n in range(-1, -(4 if wait < 1000 else 3), -1):
             await w.carry(rows[n], place, 3)
@@ -1377,7 +1389,12 @@ async def copying(run, case):
             return w.lacks('a copy to a stick', 'Music out')
         await w.js("pretend.pace = 40; pretend.plug('GIG 32')")
         await w.put(0, 1)
-        await w.press('button', '^play, deck a$', True)
+        for _ in range(3):
+            await w.press('button', '^play, deck a$', True)
+            if await w.until("hands.truth().decks[0]?.state === 'playing'", 800):
+                break
+        else:
+            return w.fault('stopped', 'deck A doesn’t play, so nothing was tried', 'Breaker of hands', case)
         await w.open_list((await w.own())[0]['name'])
         if case == 'two sticks':
             await w.js("pretend.plug('OLD 16', {had: {ids: ['7', '8', '9'], lists: ['Last summer']}})")
@@ -1391,7 +1408,7 @@ async def copying(run, case):
             n = await w.counted(since, 'exportStart', 1)
             if n != 1:
                 fault('lost press' if not n else 'doubled', f'a double-click on Copy starts {n} copies')
-            if await w.sent(since, 'cancel'):
+            if stopped := await w.sent(since, 'cancel'):
                 fault('lost press', 'the second click of a double-click on Copy stops the copy that the first one began')
             other = [one['op'] for one in await w.sent(since) if CHANGES.match(one['op']) and one['op'] != 'exportStart']
             if other:
@@ -1404,7 +1421,7 @@ async def copying(run, case):
             if not await w.js('hands.truth().decks[1]'):
                 fault('lost press', 'no song can be loaded while a copy runs')
             await w.settle(way=case)
-            if not await w.until("/is ready|“GIG 32” is ready/.test(document.body.innerText) || null", 4000):
+            if not stopped and not await w.until("/is ready|“GIG 32” is ready/.test(document.body.innerText) || null", 4000):
                 fault('says nothing', 'the copy ended, and the window doesn’t say it')
         elif case == 'pulled out in the middle':
             await w.mouse.click(at['x'], at['y'])
@@ -1866,8 +1883,14 @@ async def whole(o, engine, browser, made):
     piece, pieces = map(int, o.part.split('/'))
     # With several branches, each machine takes some of the branches, and not some of the attacks.
     plan = attacks(run, o)[piece - 1::pieces] if len(o.ref) < 2 else attacks(run, o)
-    await asyncio.gather(*[one(*what) for what in plan])
-    if report.faults and not o.shrink and not o.once:
+    tasks = {asyncio.create_task(one(*what)): what[1] for what in plan}
+    # A run that is stopped from outside says nothing. This one says what it found, and what it had no time for.
+    _, late = await asyncio.wait(tasks, timeout=o.most)
+    for task in late:
+        task.cancel()
+        report.late.append(tasks[task])
+    await asyncio.gather(*tasks, return_exceptions=True)
+    if report.faults and not o.shrink and not o.once and not late:
         run.report, gate = Report(), asyncio.Semaphore(max(1, o.pages // 2))
         names = {fault['plan'] for fault in report.faults.values()}
         await asyncio.gather(*[one(*what) for what in plan if what[1] in names])
@@ -1909,6 +1932,8 @@ def show(engine, report, faults):
             print('    also:', more)
         if len(what['also']) > 5:
             print(f"    and {len(what['also']) - 5} more like it")
+    if report.late:
+        print('NOT TRIED, no time left:', ', '.join(report.late))
     for what, part in report.missing.items():
         print(f'[{part}] not there yet: {what}')
     for words in report.numbers:
@@ -1929,6 +1954,7 @@ def options():
     ask.add_argument('--program', default=os.getenv('DECKS_PROGRAM') or HERE.parent / 'target/debug/decks-prep')
     ask.add_argument('--shots', type=Path, help='a folder for pictures')
     ask.add_argument('--shrink', action='store_true', help='look for the shortest way to each fault of the robot')
+    ask.add_argument('--most', type=float, help='stop after so many seconds in each branch, and say what was not tried')
     ask.add_argument('--once', action='store_true', help='don’t try each fault again')
     ask.add_argument('--say', action='store_true', help='print what the robot did')
     o = ask.parse_args()
@@ -1992,7 +2018,8 @@ async def main():
                         faults = {key: what for key, what in faults.items() if key not in old.faults}
                         print(f'\n{engine}: {len(report.faults) - len(faults)} faults of {o.ref[0]} are here too. Gone here: '
                               + ('; '.join(f'[{what["part"]}] {what["kind"]}, {what["what"][:90]}' for key, what in old.faults.items() if key not in report.faults) or 'none'))
-                    failed += len(faults)
+                    # What was not tried is no success.
+                    failed += len(faults) + len(report.late)
                     show(engine, report, faults)
             for browser in browsers.values():
                 await browser.close()
