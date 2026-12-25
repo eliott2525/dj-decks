@@ -7,6 +7,10 @@ rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
 
+[lib]
+name = "mixer_program"
+path = "src/lib.rs"
+
 [[bin]]
 name = "deck-mixer"
 path = "src/main.rs"

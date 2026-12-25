@@ -24,8 +24,6 @@ const GRACE: Duration = Duration::from_millis(40);
 const LOOK: Duration = Duration::from_millis(5);
 /// A growing waveform is shown at most this often.
 const PIECES: Duration = Duration::from_millis(100);
-/// From here on, the finder is sure. The Mac and `deck-play` have the same number.
-const SURE: f64 = 0.8;
 /// Samples a second that a music file can have. A damaged one can say 4 billion.
 const RATES: std::ops::RangeInclusive<u32> = 4_000..=768_000;
 /// The two sizes of a cover, in pixels.
@@ -306,8 +304,9 @@ fn memory() -> u64 {
     })
 }
 
-/// Looks for the beats, as `deck-play` does. Without the model that listens, nobody knows where the bars begin.
+/// Looks for the beats. Also when the finder has a doubt, as with the songs of the Mac (rule D8). Without the model that
+/// listens, nobody knows where the bars begin.
 fn find(track: &Track) -> Option<Found> {
-    let found = beat_finder::find(track).filter(|found| found.sure >= SURE)?;
+    let found = beat_finder::find(track)?;
     Found::new(found.bpm, found.first.max(0.0), false, track.rate(), track.decoded())
 }

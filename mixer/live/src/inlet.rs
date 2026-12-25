@@ -318,6 +318,12 @@ impl Inlet {
         self.reserve.longest()
     }
 
+    /// How many frames had arrived at the last look, and with which one the newest stream began. The same pieces with the
+    /// same looks give the same sound, so a test can play a recorded evening again.
+    pub fn noticed(&self) -> [u64; 2] {
+        [self.seen, self.start]
+    }
+
     /// The frame of the player that is read next, with the part of the way to the one after it.
     pub fn place(&self) -> f64 {
         self.at as f64 + self.part
