@@ -12,9 +12,9 @@ The track plays at 120 beats per minute (BPM). That puts the kicks half a second
 
 ## Try a playlist
 
-1. In [Decks](../../mac/README.md#playlists-and-covers), add a folder of about ten tracks you know. Make a short playlist in an order you can remember.
-2. Use [Test export](../../mac/README.md#test-export) to copy the playlist into a new folder. For this first test the folder takes the place of a USB stick.
-3. Drop the exported folder onto [Deck Screen](../../screen/README.md). Press **B**, open **Playlist** and check the order. Choose a song with the arrow keys, press **Enter** to load it and **Space** to play.
+This test waits for the [redesigned Mac app](../../DECISIONS.md#decided). Make a short playlist of familiar tracks and export it to a folder. The folder takes the place of a USB stick for this first test.
+
+Open the folder in [Deck Screen](../../screen/README.md). Check that the tracks appear in the order you chose and that each one plays.
 
 ## The decision and the test
 

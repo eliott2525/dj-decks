@@ -4,11 +4,10 @@
 
 ## Next step
 
-[Take a playlist to the player](chapters/03-the-music-library/README.md#try-a-playlist) using a folder on the Mac. This first test checks the order and playback. The [chapter test](chapters/03-the-music-library/README.md#the-decision-and-the-test) also covers search and beat timing.
+Finish the [new Mac app layout](DECISIONS.md#decided). Once it supports making and exporting playlists, [try a playlist](chapters/03-the-music-library/README.md#try-a-playlist) with familiar tracks.
 
 ## Waiting for the owner
 
-- Try the playlist with about ten familiar tracks.
 - On a CDJ, with a loop on: pull the first kick back with the wheel. Do you hear what is before the loop, or its end?
 - How does the song list open on a player without a keyboard? A touch on the source tile, or a button of its own. Until then nobody can load a first song there.
 
