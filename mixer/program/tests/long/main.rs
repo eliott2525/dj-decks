@@ -250,7 +250,7 @@ fn evening(seed: u64, kind: Kind, wrong: Wrong, until: Option<Rule>) -> (Sums, F
             sums.click = sums.click.max(measured.db);
             if measured.db > CLICK {
                 let at = (from + measured.frame) as u64 * S / u64::from(RATE);
-                judges[0].find(Rule::Click, at, || format!("{:.1} dB", measured.db));
+                judges[0].find(Rule::Click, at, || format!("{:.1} dB. {}", measured.db, worlds[0].plan.tell(at)));
             }
         }
     }

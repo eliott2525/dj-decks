@@ -1,7 +1,7 @@
 //! Everything on the panel together.
 
 use crate::effect::Effect;
-use crate::hand::{HAND_MS, Hand, Kind, VOLUME_MS};
+use crate::hand::{HAND_MS, Hand, Kind, SLIDER_MS};
 use crate::lights::{held, level};
 use crate::say::{Say, Says};
 use crate::{Marks, Micros};
@@ -41,7 +41,7 @@ fn kind(knob: Knob) -> Kind {
 }
 
 fn fastest(knob: Knob) -> f64 {
-    if matches!(knob, Knob::FilterA | Knob::FilterB | Knob::Amount) { HAND_MS } else { VOLUME_MS }
+    if matches!(knob, Knob::SliderA | Knob::SliderB) { SLIDER_MS } else { HAND_MS }
 }
 
 /// The first of the mixer's controls that a knob moves. [`Knob::Amount`] moves both effects, so that the one that rings out

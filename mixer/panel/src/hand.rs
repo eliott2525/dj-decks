@@ -2,12 +2,12 @@
 
 use crate::Micros;
 
-/// No volume moves faster than from end to end in this time: a gain, an EQ knob, a slider, Blend. So whatever arrives late or
-/// all at once makes no click, and a hand that cuts a track with the slider isn't held back.
-pub const VOLUME_MS: f64 = 10.0;
+/// A slider moves no faster than from end to end in this time. So whatever arrives late or all at once makes no click, and a
+/// hand that cuts a track isn't held back.
+pub const SLIDER_MS: f64 = 10.0;
 
-/// The same for the filter and `LEVEL/DEPTH`, which make more sound of their own. The mixer is measured with this hand
-/// (`mixer/SPEC.md`, "Clicks").
+/// The same for every knob. The mixer is measured with this hand (`mixer/SPEC.md`, "Clicks"), and nobody turns one faster. With
+/// 10 ms, Gain that closed while the cable was out for a moment was 4 dB over the limit when High was up.
 pub const HAND_MS: f64 = 50.0;
 
 /// After the board was away, a control that would get louder walks to the hand. From end to end it needs this time.

@@ -121,6 +121,32 @@ pub struct Plan {
     pub note: (usize, f64),
 }
 
+impl Plan {
+    /// What the hands did in the last half second before this moment, and where the knobs of the channel that plays are going.
+    /// For whoever plays an evening again.
+    pub fn tell(&self, t: u64) -> String {
+        let near = |at: u64| (t.saturating_sub(S / 2)..=t + 20 * MS).contains(&at);
+        let mut said = format!("{} Hz in channel {}, blocks of {}.", self.note.1, ["A", "B"][self.note.0], self.block);
+        for (i, moves) in self.moves.iter().enumerate() {
+            let name = Knob::from_number(i as u8).map(|knob| format!("{knob:?}")).unwrap_or_default();
+            let mut place = self.start[i];
+            for m in moves.iter().take_while(|m| m.at <= t + 20 * MS) {
+                if near(m.at) || near(m.at + m.long) {
+                    said += &format!(" {name} {place:.3} -> {:.3} from {} ms in {} ms.", m.to, m.at / MS, m.long / MS);
+                }
+                place = m.to;
+            }
+            if i / 6 == self.note.0 || i >= 12 {
+                said += &format!(" {name} {place:.2}.");
+            }
+        }
+        for (at, touch) in self.touches.iter().filter(|(at, touch)| near(*at) && !matches!(touch, Touch::Pin(..))) {
+            said += &format!(" {touch:?} at {} ms.", at / MS);
+        }
+        said
+    }
+}
+
 /// A slider that a hand closed stands below this part of its way.
 pub const SHUT: f64 = 0.03;
 
