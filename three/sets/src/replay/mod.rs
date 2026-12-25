@@ -334,6 +334,7 @@ impl Found {
             "right": self.is_right(), "lives": self.lives.iter().map(life).collect::<Vec<_>>(), "judge": judge,
             "players": self.sent.iter().map(|sent| json!({
                 "who": format!("{:?}", sent.channel), "life": sent.life, "right": sent.is_right(), "unknown": sent.unknown, "gave_up": sent.gave_up,
+                "guessed": sent.guessed.get(),
                 "frames": sent.frames, "same": sent.same, "earlier": sent.earlier, "holes": sent.holes, "placed": sent.placed,
                 "moved": sent.moved.iter().map(|(step, later)| json!([step.at, format!("{:?}", step.what), later])).collect::<Vec<_>>(),
                 "first": sent.first.as_ref().map(|other| json!({ "frame": other.frame, "at": other.at })),

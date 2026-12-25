@@ -97,7 +97,12 @@ fn a_busy_computer_explains_what_it_did() {
             );
         }
         wrong += usize::from(!sent.is_right());
-        println!("seed {seed}: {} holes, {} placed, moved {:?}", sent.holes.len(), sent.placed, sent.moved);
+        println!(
+            "seed {seed}: {} holes, {:.0} s guessed, moved {:?}",
+            sent.holes.len(),
+            sent.guessed.get(),
+            sent.moved
+        );
         holes += sent.holes.len();
         moved += sent.moved.len();
         placed += sent.placed;

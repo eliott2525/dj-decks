@@ -47,8 +47,8 @@ const NEAR: u64 = RATE as u64 / 20;
 const BEFORE: u64 = 8;
 const AFTER: usize = 40;
 /// To find out what a slow computer did, the life is played again from its beginning for each guess. After so many seconds of
-/// sound in one life that was enough, and nothing more is said about it.
-const ENOUGH: u64 = 24 * 3600;
+/// sound in one life that was enough, and nothing more is said about it. That takes some minutes.
+const ENOUGH: f64 = 8.0 * 3600.0;
 /// The first sound of the calculated deck is looked for this many frames after the one of the player.
 const LATEST: u64 = RATE as u64 / 10;
 
@@ -74,6 +74,8 @@ pub struct Sent {
     pub unknown: bool,
     /// The computer was so slow that nothing is said about what came after this second of the set.
     pub gave_up: Option<f64>,
+    /// So many seconds of sound were played once more to find out what the computer did.
+    pub guessed: Cell<f64>,
 }
 
 impl Sent {
@@ -90,6 +92,7 @@ impl Sent {
             first: None,
             unknown: false,
             gave_up: None,
+            guessed: Cell::new(0.0),
         }
     }
 }
@@ -109,7 +112,7 @@ pub struct Other {
 
 impl Sent {
     pub fn is_right(&self) -> bool {
-        self.first.is_none() && self.life > 0
+        (self.first.is_none() || self.gave_up.is_some()) && self.life > 0
     }
 }
 
@@ -194,8 +197,6 @@ struct Comparing {
     /// Blocks were left out just before the first sound. So its press may have counted at another moment, and only the next
     /// press shows how much earlier all of them count.
     doubt: bool,
-    /// So many frames were played to find something out.
-    guessed: Cell<u64>,
     /// Pieces until that is looked at again.
     look: usize,
     sent: Sent,
@@ -240,7 +241,7 @@ fn compare(channel: Channel, lives: &[Life], songs: &[Song], from: &Receiver<Tel
                         least: f64::INFINITY,
                         late: BTreeMap::new(),
                         doubt: false,
-                        guessed: Cell::new(0),
+
                         look: 0,
                         sent,
                     }
@@ -299,7 +300,7 @@ impl Comparing {
 
     /// One piece. `least` is how late this one or one of the next came, at least.
     fn piece(&mut self, piece: &Piece, least: f64, next: &VecDeque<Piece>, sticks: &[(bool, f64)]) {
-        if self.sent.unknown || self.sent.first.is_some() || self.sent.gave_up.is_some() {
+        if self.sent.unknown || self.sent.first.is_some() {
             return;
         }
         if self.look == 0 {
@@ -346,13 +347,17 @@ impl Comparing {
         let bits = |frame: &Frame| frame.map(f32::to_bits);
         match ours.iter().zip(&piece.sound).position(|(ours, theirs)| bits(ours) != bits(theirs)) {
             None => self.sent.same += piece.sound.len() as u64,
-            Some(_) if self.guessed.get() > ENOUGH * u64::from(RATE) => self.sent.gave_up = Some(piece.at),
             Some(at) => match self.find_moved(piece, at, next, sticks) {
                 Some(deck) => {
                     self.deck = Some(deck);
                     self.sent.same += piece.sound.len() as u64;
                 }
-                None => self.differs(piece, at, ours[at]),
+                None => {
+                    self.differs(piece, at, ours[at]);
+                    if !self.may_guess() {
+                        self.sent.gave_up = Some(piece.at);
+                    }
+                }
             },
         }
     }
@@ -375,6 +380,10 @@ impl Comparing {
             let more = part(from * BLOCK, self.least / BLOCK);
             self.least += if more > 0.5 { more - 1.0 } else { more } * BLOCK;
         }
+    }
+
+    fn may_guess(&self) -> bool {
+        self.sent.guessed.get() < ENOUGH
     }
 
     /// So many blocks less were left out, counted from the newest ones.
@@ -402,7 +411,7 @@ impl Comparing {
 
     /// Plays this life from its beginning, and gives the sound from one piece to before another, and the deck after it.
     fn play(&self, life: &Life, from: u64, to: u64, sticks: &[(bool, f64)]) -> (Vec<Frame>, Deck) {
-        self.guessed.set(self.guessed.get() + to);
+        self.sent.guessed.set(self.sent.guessed.get() + to as f64 / f64::from(RATE));
         let mut deck = Deck::new(life, self.shelf.clone());
         let mut sound = Vec::new();
         let mut piece = [SILENCE; PIECE];
@@ -446,6 +455,9 @@ impl Comparing {
         for number in holes.into_iter().flat_map(|hole| [hole, hole.saturating_sub(PIECE as u64)]) {
             let late = self.late.get(&number).copied();
             for tenths in [-1, 1, -2, 2, -3, 3, -5, 5] {
+                if !self.may_guess() {
+                    return None;
+                }
                 let other = late.unwrap_or(moment(self.sent.earlier)).saturating_add_signed(tenths * 100_000);
                 self.late.insert(number, other.min((0.99 * BLOCK * 1e9) as Nanos));
                 if differ(&self.play(&self.life, from, to, sticks).0, &came).is_none() {
@@ -458,6 +470,9 @@ impl Comparing {
             };
         }
         for i in near.into_iter().take(3) {
+            if !self.may_guess() {
+                return None;
+            }
             let mut life = self.life.clone();
             let step = life.steps.remove(i);
             let (without, _) = self.play(&life, from, to, sticks);
