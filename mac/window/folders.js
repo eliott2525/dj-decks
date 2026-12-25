@@ -438,7 +438,7 @@ app.part('folders', () => {
         <button tabindex="0" class="bare quiet" aria-label="Close">${CLOSE}</button></header><div class="body"></div></div>`, document.body)
     const [back, head, close] = root.firstElementChild.children, body = root.lastElementChild
     // The song that is shown alone, the place that is about to be forgotten, and how many rows each list has.
-    let one = null, leaving = null, most = {}, from = null, late = false, drawn = ''
+    let one = null, leaving = null, most = {}, from = null, late = false, pressed = false, drawn = ''
 
     const isOpen = () => !root.hidden
 
@@ -675,13 +675,15 @@ app.part('folders', () => {
     function draw(now) {
       if (!isOpen()) return
       const active = document.activeElement
-      // A list of keys that is open would close under the hand.
-      late = !now && active?.tagName === 'SELECT' && root.contains(active)
+      // A list of keys that is open would close under the hand, and a button that is pressed would do nothing.
+      late = !now && (pressed || active?.tagName === 'SELECT' && root.contains(active))
       if (late) return
       if (one && !app.songs.has(one)) one = null
       // While Decks prepares, this is asked four times in a second, and mostly nothing here is different.
       const about = id => { const song = app.songs.get(id); return [id, song.title, song.issues, song.wheel, song.keyEdited] }
-      const next = JSON.stringify([music, troubles, gone, !!run.asked, app.model, doubts.length, faults.length,
+      // The answer about the missing songs can come before the list that has them again.
+      const lost = music.missing.map(one => app.songs.get(one.id)?.available)
+      const next = JSON.stringify([music, lost, troubles, gone, !!run.asked, app.model, doubts.length, faults.length,
         ...one ? [app.songs.get(one)] : [...doubts.slice(0, most.doubts ?? 30), ...faults.slice(0, most.faults ?? 30)].filter(id => app.songs.has(id)).map(about)])
       if (!now && next === drawn) return
       drawn = next
@@ -698,6 +700,10 @@ app.part('folders', () => {
     back.onclick = () => show()
     close.onclick = shut
     body.addEventListener('focusout', () => { if (late) setTimeout(redraw) })
+    body.addEventListener('pointerdown', () => { pressed = true })
+    // After the click that belongs to it.
+    const released = () => { pressed = false; if (late) setTimeout(draw) }
+    for (const what of ['pointerup', 'pointercancel', 'blur']) addEventListener(what, released, true)
     holds(root, shut)
     // The decks stay free: a song can be repaired there while this list is open.
     addEventListener('pointerdown', event => {
