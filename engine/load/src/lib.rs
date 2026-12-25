@@ -438,7 +438,9 @@ mod tests {
         let mut load = with(30_000_000);
         let track = track(&mut load);
         let seconds = |frames: u64| frames / 44_100;
-        assert!(track.expected_len().is_some_and(|guess| seconds(guess) > 100), "{:?}", track.expected_len());
+        // The guess is gone once the song was read to its end, and a fast computer is there before anybody can look.
+        let guess = track.expected_len();
+        assert!(guess.is_some_and(|guess| seconds(guess) > 100) || track.len().is_some(), "{guess:?}");
         while !matches!(step(&mut load), Step::End(Outcome { cut: false, .. })) {}
         assert_eq!(track.len().map(seconds), Some(22));
         // Also with the most that an MP3 packs into a second, this one is too long.
