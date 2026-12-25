@@ -58,8 +58,37 @@ const AFTER: usize = 40;
 const ENOUGH: f64 = 8.0 * 3600.0;
 /// When a computer left something out so often in the last five seconds, a difference says more about it than about the player.
 const RESTLESS: usize = 3;
+/// How exactly it is known when a processor stood still, and when a block was made, in seconds.
+const AROUND: f64 = 0.005;
+/// While other programs take all processors, a thread of the player can wait for so long that somebody else is served.
+const TURNS: f64 = 0.02;
+/// After a hole, a press can count so late: the player waits for four blocks, and then the next one gets it.
+const HELD: f64 = 6.0 * BLOCK;
+/// So many frames, 2 ms, a thread can wake up late without anything that others see.
+const AWAKE: u64 = RATE as u64 / 500;
 /// The first sound of the calculated deck is looked for this many frames after the one of the player.
 const LATEST: u64 = RATE as u64 / 10;
+
+/// What was seen from outside just when something counted too late, so that the player isn't to blame.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Why {
+    /// The player had left out blocks just before.
+    Hole,
+    /// A processor stood still.
+    Stood,
+    /// Other programs had taken all processors, as the plan wanted it.
+    Busy,
+}
+
+/// Something that a hand did and that counted too late.
+#[derive(Debug, Clone, Copy)]
+pub struct Late {
+    /// In seconds of the set, when it was done.
+    pub at: f64,
+    /// By so many frames. Below 0 it was earlier.
+    pub frames: i64,
+    pub why: Why,
+}
 
 /// What came of one life.
 #[derive(Debug, Clone)]
@@ -70,16 +99,29 @@ pub struct Sent {
     /// Frames that were compared, and that were the same in every bit.
     pub frames: u64,
     pub same: u64,
+    /// Every time that it left out blocks although no processor was seen standing still just then: the moment in seconds of
+    /// the set, and how many frames.
+    pub alone: Vec<(f64, u64)>,
     /// Every press counts so many frames earlier than on a computer that never wakes up late.
     pub earlier: u64,
     /// Blocks that the player left out: the frame before which they are missing, and how many frames.
     pub holes: Vec<(u64, u64)>,
     /// So many times a press said that the holes before it were others than the pieces said.
     pub placed: usize,
-    /// Presses that counted at another moment: which one, and how many frames later. Below 0 it was earlier.
-    pub moved: Vec<(Step, i64)>,
-    /// So many times a hand on the wheel was read too late, because the thread that reads it got no processor.
-    pub late_hands: usize,
+    /// Presses that counted at another moment.
+    pub moved: Vec<(Step, Late)>,
+    /// Every time that a hand on the wheel was read too late, because the thread that reads it got no processor.
+    pub late_hands: Vec<Late>,
+    /// Pieces that never came: from which frame on, and how many frames. Only the ones with later pieces after them.
+    pub lost: Vec<(u64, u64)>,
+    /// When the first and the last piece came, in seconds of the set.
+    pub came: Option<(f64, f64)>,
+    /// When the plan wants this life to begin and to end.
+    pub planned: (f64, f64),
+    /// Its program was started.
+    pub started: bool,
+    /// Frames that came, compared or not.
+    pub arrived: u64,
     pub first: Option<Other>,
     /// The beginning didn't reach the mixer, so nobody can say what the calculated deck has to do.
     pub unknown: bool,
@@ -97,11 +139,17 @@ impl Sent {
             life,
             frames: 0,
             same: 0,
+            alone: Vec::new(),
             earlier: 0,
             holes: Vec::new(),
             placed: 0,
             moved: Vec::new(),
-            late_hands: 0,
+            late_hands: Vec::new(),
+            lost: Vec::new(),
+            came: None,
+            planned: (0.0, 0.0),
+            started: true,
+            arrived: 0,
             first: None,
             unknown: false,
             gave_up: None,
@@ -124,22 +172,66 @@ pub struct Other {
 }
 
 impl Sent {
+    /// `None` when nobody can say it: the pieces that would show it never came, or the computer was too slow just then.
+    pub fn right(&self) -> Option<bool> {
+        let open = self.unknown || self.gave_up.is_some() || self.came.is_none();
+        if self.life > 0 && open { None } else { Some(self.first.is_none() && self.life > 0) }
+    }
+
+    /// Everything that came was compared, and is right.
     pub fn is_right(&self) -> bool {
-        (self.first.is_none() || self.gave_up.is_some()) && self.life > 0
+        self.right() == Some(true)
     }
 }
 
 /// All moments are seconds of the set.
 enum Tells {
     Starts { life: usize, at: f64 },
+    Stood(Stood),
     Stick { out: bool, at: f64 },
     Piece { connection: u64, piece: Piece },
+}
+
+/// No program was served in this time. When `busy`, other programs only wanted all processors, and got them again and again.
+#[derive(Debug, Clone, Copy)]
+struct Stood {
+    from: f64,
+    to: f64,
+    busy: bool,
+}
+
+/// What happened around the players, as somebody else has seen it.
+#[derive(Default)]
+struct Around {
+    sticks: Vec<(bool, f64)>,
+    stood: Vec<Stood>,
 }
 
 struct Piece {
     number: u64,
     at: f64,
     sound: Box<[Frame]>,
+}
+
+impl Around {
+    /// Whether a thread that wanted to run at `from` can have slept until the block before `to`.
+    fn stood(&self, from: f64, to: f64) -> Option<Why> {
+        let (mut until, mut why) = (from, None);
+        // Often it stands still again right after it went on.
+        while let Some(stood) =
+            self.stood.iter().find(|stood| !stood.busy && stood.from - AROUND <= until && until < stood.to)
+        {
+            (until, why) = (stood.to, Some(Why::Stood));
+        }
+        if self.stood.iter().any(|stood| stood.busy && stood.from - AROUND <= from && from <= stood.to + AROUND) {
+            (until, why) = (until.max(from + TURNS), why.or(Some(Why::Busy)));
+        }
+        // It may have wanted to run just after the standstill, when somebody else was served first.
+        if why.is_none() && self.stood.iter().any(|stood| stood.from <= from && from <= stood.to + AROUND) {
+            why = Some(Why::Stood);
+        }
+        why.filter(|_| to <= until + AROUND + BLOCK)
+    }
 }
 
 /// Both players. Each one is compared on a thread of its own.
@@ -173,6 +265,20 @@ impl Players {
 
     pub fn stick(&self, channel: Channel, out: bool, at: f64) {
         self.tell(channel, Tells::Stick { out, at });
+    }
+
+    fn around(&self, stood: Stood) {
+        Channel::ALL.into_iter().for_each(|channel| self.tell(channel, Tells::Stood(stood)));
+    }
+
+    /// A processor did nothing for a program that wanted to run. It may be told up to 3 s of the set late.
+    pub fn stood(&self, from: f64, to: f64) {
+        self.around(Stood { from, to, busy: false });
+    }
+
+    /// Other programs take all processors from now on. When it is over, it is told again with its end.
+    pub fn busy(&self, from: f64, to: f64) {
+        self.around(Stood { from, to, busy: true });
     }
 
     pub fn piece(&self, channel: Channel, connection: u64, number: u64, sound: &[Frame], at: f64) {
@@ -214,8 +320,6 @@ struct Comparing {
     doubt: bool,
     /// The piece that should come next.
     seen: u64,
-    /// The pieces that didn't reach the mixer: from this frame to before that one.
-    lost: Vec<(u64, u64)>,
     /// Of every piece that came and was the same. A guess has to make all of them again, and not only what comes next.
     came: Hash,
     /// Pieces until that is looked at again.
@@ -225,7 +329,7 @@ struct Comparing {
 
 fn compare(channel: Channel, lives: &[Life], songs: &[Song], from: &Receiver<Tells>) -> Vec<Sent> {
     let mut starts: Vec<(usize, f64)> = Vec::new();
-    let mut sticks: Vec<(bool, f64)> = Vec::new();
+    let mut around = Around::default();
     let mut waiting: VecDeque<Piece> = VecDeque::new();
     let mut now: Option<Comparing> = None;
     let (mut connection_now, mut expected) = (None, 0);
@@ -237,7 +341,13 @@ fn compare(channel: Channel, lives: &[Life], songs: &[Song], from: &Receiver<Tel
                 continue;
             }
             Tells::Stick { out, at } => {
-                sticks.push((out, at));
+                around.sticks.push((out, at));
+                continue;
+            }
+            Tells::Stood(stood) => {
+                // The end of something that was told before.
+                around.stood.retain(|old| !(old.busy && old.from == stood.from));
+                around.stood.push(stood);
                 continue;
             }
             Tells::Piece { connection, piece } => (connection, piece),
@@ -248,11 +358,11 @@ fn compare(channel: Channel, lives: &[Life], songs: &[Song], from: &Receiver<Tel
             let life = starts.iter().rev().find(|(_, at)| at + made <= piece.at).map(|(life, _)| *life);
             if life != now.as_ref().map(|now| now.sent.life) || piece.number < expected {
                 if let Some(mut old) = now.take() {
-                    old.go_on(&mut waiting, &sticks, true);
+                    old.ends(&mut waiting, &around);
                     done.push(old.sent);
                 }
                 now = life.and_then(|life| Some((life, lives.get(life.checked_sub(1)?)?))).map(|(number, life)| {
-                    let sent = Sent { unknown: piece.number > 0, ..Sent::new(channel, number) };
+                    let sent = Sent { planned: (life.at, life.until), ..Sent::new(channel, number) };
                     let shelf = Shelf::new(songs);
                     Comparing {
                         life: life.clone(),
@@ -264,7 +374,6 @@ fn compare(channel: Channel, lives: &[Life], songs: &[Song], from: &Receiver<Tel
                         slept: BTreeMap::new(),
                         doubt: false,
                         seen: 0,
-                        lost: Vec::new(),
                         came: Hash::default(),
 
                         look: 0,
@@ -277,7 +386,7 @@ fn compare(channel: Channel, lives: &[Life], songs: &[Song], from: &Receiver<Tel
         expected = piece.number + piece.sound.len() as u64;
         waiting.push_back(piece);
         if let Some(now) = &mut now {
-            now.go_on(&mut waiting, &sticks, false);
+            now.go_on(&mut waiting, &around, false);
         } else {
             nobody += waiting.drain(..).map(|piece| piece.sound.len() as u64).sum::<u64>();
         }
@@ -286,21 +395,28 @@ fn compare(channel: Channel, lives: &[Life], songs: &[Song], from: &Receiver<Tel
         done.push(Sent { frames: nobody, ..Sent::new(channel, 0) });
     }
     if let Some(mut last) = now {
-        last.go_on(&mut waiting, &sticks, true);
+        last.ends(&mut waiting, &around);
         done.push(last.sent);
+    }
+    // Nobody can say anything about a life of which nothing came, so it is told.
+    for (life, number) in lives.iter().zip(1..) {
+        if !done.iter().any(|sent| sent.life == number) {
+            let started = starts.iter().any(|(life, _)| *life == number);
+            done.push(Sent { planned: (life.at, life.until), started, ..Sent::new(channel, number) });
+        }
     }
     done
 }
 
 impl Comparing {
     /// Compares the pieces for which it is known what came after them.
-    fn go_on(&mut self, waiting: &mut VecDeque<Piece>, sticks: &[(bool, f64)], all: bool) {
+    fn go_on(&mut self, waiting: &mut VecDeque<Piece>, around: &Around, all: bool) {
         while let (Some(first), Some(last)) = (waiting.front(), waiting.back())
             && (all || last.at >= first.at + WAIT)
         {
             let least = waiting.iter().map(lag).fold(f64::INFINITY, f64::min);
             if let Some(piece) = waiting.pop_front() {
-                self.piece(&piece, least, waiting, sticks);
+                self.piece(&piece, least, waiting, around);
             }
         }
     }
@@ -310,16 +426,40 @@ impl Comparing {
         self.sent.holes.iter().take_while(|(at, _)| *at <= number).map(|(_, count)| count).sum()
     }
 
+    /// When the block with this frame was made, or would have been, in seconds of the set.
+    fn when(&self, number: u64) -> f64 {
+        self.least + BLOCK + (number + self.gone(number)) as f64 / f64::from(RATE)
+    }
+
+    /// Why something counted too late that a hand did at `from`, and that the player had by `to` at last. Without anything
+    /// that somebody else has seen just then, it is a fault of the player.
+    fn why(&self, from: f64, to: f64, around: &Around) -> Option<Why> {
+        // While the player isn't sure about the time after a hole, it holds presses back. What comes right before the hole
+        // counts after it too.
+        let mut until = from;
+        for (at, count) in &self.sent.holes {
+            let ends = self.when(*at);
+            if ends - *count as f64 / f64::from(RATE) - 2.0 * BLOCK - AROUND <= until && from <= ends + HELD {
+                until = until.max(ends + HELD);
+            }
+        }
+        if until > from && to <= until { Some(Why::Hole) } else { around.stood(from, to) }
+    }
+
+    fn is_lost(&self, number: u64) -> bool {
+        self.sent.lost.iter().any(|(from, count)| (*from..from + count).contains(&number))
+    }
+
     /// How many blocks after its moment this piece came.
     fn is_late(&self, piece: &Piece) -> f64 {
         (lag(piece) - self.least) / BLOCK - (self.gone(piece.number) / PIECE as u64) as f64
     }
 
     /// The calculated deck makes its piece with this number.
-    fn step(&self, deck: &mut Deck, number: u64, sticks: &[(bool, f64)], out: &mut [Frame]) {
+    fn step(&self, deck: &mut Deck, number: u64, around: &Around, out: &mut [Frame]) {
         let time = moment(number + self.gone(number));
         let at = self.least + time as f64 / 1e9;
-        deck.stick_is_out(sticks.iter().rev().find(|(_, since)| *since <= at).is_some_and(|(out, _)| *out));
+        deck.stick_is_out(around.sticks.iter().rev().find(|(_, since)| *since <= at).is_some_and(|(out, _)| *out));
         if let Some(since) = self.slept.get(&number) {
             deck.hands_until(*since);
         }
@@ -327,14 +467,16 @@ impl Comparing {
     }
 
     /// One piece. `least` is how late this one or one of the next came, at least.
-    fn piece(&mut self, piece: &Piece, least: f64, next: &VecDeque<Piece>, sticks: &[(bool, f64)]) {
+    fn piece(&mut self, piece: &Piece, least: f64, next: &VecDeque<Piece>, around: &Around) {
+        self.sent.arrived += piece.sound.len() as u64;
+        self.sent.came = Some((self.sent.came.map_or(piece.at, |(first, _)| first), piece.at));
+        if self.seen < piece.number {
+            self.sent.lost.push((self.seen, piece.number - self.seen));
+        }
+        self.seen = piece.number + PIECE as u64;
         if self.sent.unknown || self.sent.first.is_some() {
             return;
         }
-        if self.seen < piece.number {
-            self.lost.push((self.seen, piece.number));
-        }
-        self.seen = piece.number + PIECE as u64;
         if self.look == 0 {
             self.look = LOOK;
             self.usual(least, next);
@@ -345,7 +487,7 @@ impl Comparing {
             // Many pieces came late one after the other, and that looked like a hole.
             let holes = self.sent.holes.clone();
             self.fewer(1);
-            if !self.again(piece.number, sticks) {
+            if !self.again(piece.number, around) {
                 // A press has shown that it was one. Then a piece comes earlier now.
                 self.sent.holes = holes;
                 self.least += missing(self) * BLOCK;
@@ -355,6 +497,10 @@ impl Comparing {
         let blocks = (missing(self) + SAME).floor();
         if blocks >= 1.0 {
             self.sent.holes.push((piece.number, blocks as u64 * PIECE as u64));
+            let (from, to) = (self.when(piece.number) - blocks * BLOCK, self.when(piece.number));
+            if around.stood(from, to).is_none() {
+                self.sent.alone.push((to, blocks as u64 * PIECE as u64));
+            }
         }
         let late = self.is_late(piece);
         if late > SAME && piece.number > 0 {
@@ -370,14 +516,14 @@ impl Comparing {
                     self.sent.same += piece.sound.len() as u64;
                     return;
                 }
-                Some(at) => self.begin(piece, at, sticks),
+                Some(at) => self.begin(piece, at, next, around),
             },
         };
         let Some(mut deck) = deck else { return };
         let mut ours = [SILENCE; PIECE];
         // What didn't reach the mixer was played too.
         while self.next <= piece.number {
-            self.step(&mut deck, self.next, sticks, &mut ours);
+            self.step(&mut deck, self.next, around, &mut ours);
             self.next += PIECE as u64;
         }
         self.deck = Some(deck);
@@ -388,14 +534,14 @@ impl Comparing {
                 self.came.sound(&piece.sound);
                 self.sent.same += piece.sound.len() as u64;
             }
-            Some(at) => match self.find_moved(piece, at, next, sticks) {
+            Some(at) => match self.find_moved(piece, at, next, around) {
                 Some(deck) => {
                     self.deck = Some(deck);
                     self.came.sound(&piece.sound);
                     self.sent.same += piece.sound.len() as u64;
                 }
                 None => {
-                    self.differs(piece, at, ours[at]);
+                    self.differs(piece, at, ours[at], around);
                 }
             },
         }
@@ -442,9 +588,9 @@ impl Comparing {
 
     /// The deck as it is before this piece, now that something else is known about what it did before. Not when it would have
     /// made something else than what came then.
-    fn again(&mut self, number: u64, sticks: &[(bool, f64)]) -> bool {
+    fn again(&mut self, number: u64, around: &Around) -> bool {
         if self.deck.is_some() {
-            let Some((_, deck)) = self.play(&self.life, number, number, number, sticks) else { return false };
+            let Some((_, deck)) = self.play(&self.life, number, number, number, around) else { return false };
             self.deck = Some(deck);
             self.next = number;
         }
@@ -453,14 +599,14 @@ impl Comparing {
 
     /// Plays this life from its beginning, and gives the sound from one piece to before another, and the deck after it. `None`
     /// when a piece before `now` isn't the same as the one that came.
-    fn play(&self, life: &Life, from: u64, now: u64, to: u64, sticks: &[(bool, f64)]) -> Option<(Vec<Frame>, Deck)> {
+    fn play(&self, life: &Life, from: u64, now: u64, to: u64, around: &Around) -> Option<(Vec<Frame>, Deck)> {
         self.sent.guessed.set(self.sent.guessed.get() + to as f64 / f64::from(RATE));
         let mut deck = Deck::new(life, self.shelf.clone());
         let (mut sound, mut came) = (Vec::new(), Hash::default());
         let mut piece = [SILENCE; PIECE];
         for number in (0..to).step_by(PIECE) {
-            self.step(&mut deck, number, sticks, &mut piece);
-            if number < now && !self.lost.iter().any(|(from, to)| (from..to).contains(&&number)) {
+            self.step(&mut deck, number, around, &mut piece);
+            if number < now && !self.is_lost(number) {
                 came.sound(&piece);
             }
             if number >= from {
@@ -472,7 +618,7 @@ impl Comparing {
 
     /// Something is different at a frame of this piece. Looks for a hole that is in the wrong place, or for a press that
     /// counted at another moment. Gives a deck that has just made this piece.
-    fn find_moved(&mut self, piece: &Piece, at: usize, next: &VecDeque<Piece>, sticks: &[(bool, f64)]) -> Option<Deck> {
+    fn find_moved(&mut self, piece: &Piece, at: usize, next: &VecDeque<Piece>, around: &Around) -> Option<Deck> {
         let frame = piece.number + at as u64;
         // What came, as far as nothing is missing in it and nothing else happened to the computer. What was before this piece
         // was the same as in the calculated deck.
@@ -490,7 +636,7 @@ impl Comparing {
         near.sort_by_key(|i| counts(&self.life.steps[*i]).abs_diff(frame));
         near.retain(|i| counts(&self.life.steps[*i]).abs_diff(frame) < NEAR);
         let now = piece.number;
-        let (with, _) = self.play(&self.life, from, now, to, sticks)?;
+        let (with, _) = self.play(&self.life, from, now, to, around)?;
         let before = &with[..(piece.number - from) as usize];
         let came = [before, &came].concat();
         let differ = |a: &[Frame], b: &[Frame]| {
@@ -498,10 +644,10 @@ impl Comparing {
         };
         // Whether the player would have made all that came, with what is known about it now.
         let explains = |now_known: &Self, life: &Life| {
-            now_known.play(life, from, now, to, sticks).is_some_and(|(sound, _)| differ(&sound, &came).is_none())
+            now_known.play(life, from, now, to, around).is_some_and(|(sound, _)| differ(&sound, &came).is_none())
         };
         // The deck that has just made this piece.
-        let after = |now_known: &Self| Some(now_known.play(&now_known.life, now, now, now + PIECE as u64, sticks)?.1);
+        let after = |now_known: &Self| Some(now_known.play(&now_known.life, now, now, now + PIECE as u64, around)?.1);
         // The thread that reads the hands got no processor for more than 1 ms, just before a block was made. What the hand did
         // since then comes with the next block. A hand on the wheel says every 48 frames where it is, so one guess between two of these moments
         // is enough. The block before is tried too, because its sound can be the same by chance. A thread that slept for many
@@ -518,23 +664,27 @@ impl Comparing {
             let still = self.slept.get(&number.saturating_sub(PIECE as u64)).copied();
             let begins = number + self.gone(number);
             for since in still.into_iter().chain((0..8).map(|n| moment((begins + 24).saturating_sub(48 * n)))) {
-                if !moves || !self.may_guess() {
+                let made = self.when(number);
+                let done = made - (moment(begins).saturating_sub(since)) as f64 / 1e9;
+                let Some(why) = self.why(done, made, around).filter(|_| moves) else { continue };
+                if !self.may_guess() {
                     break;
                 }
                 let before = self.slept.clone();
                 self.slept.extend((0..blocks).map(|n| (number + n * PIECE as u64, since)));
-                if let Some((sound, _)) = self.play(&self.life, from, now, to, sticks) {
+                if let Some((sound, _)) = self.play(&self.life, from, now, to, around) {
                     let right = differ(&sound, &came).map_or(u64::MAX, |at| at as u64);
                     if right > best.0 {
-                        best = (right, Some(self.slept.clone()));
+                        let frames = ((made - done) * f64::from(RATE)) as i64;
+                        best = (right, Some((self.slept.clone(), Late { at: done, frames, why })));
                     }
                 }
                 self.slept = before;
             }
         }
-        if let (_, Some(slept)) = best {
+        if let (_, Some((slept, late))) = best {
             self.slept = slept;
-            self.sent.late_hands += 1;
+            self.sent.late_hands.push(late);
             return after(self);
         }
         // A hand on the wheel says every millisecond where it is. When blocks were left out, it matters between which two of
@@ -564,13 +714,16 @@ impl Comparing {
             }
             let mut life = self.life.clone();
             let step = life.steps.remove(i);
-            let Some((without, _)) = self.play(&life, from, now, to, sticks) else { continue };
+            let Some((without, _)) = self.play(&life, from, now, to, around) else { continue };
             let (Some(planned), Some(really)) = (differ(&with, &without), differ(&came, &without)) else { continue };
             // The player had left out fewer or more blocks by then than it seemed: a slow computer can bring all pieces late for
             // seconds. Then every press after it is moved by whole blocks too.
             let later = really - planned;
             let blocks = later / PIECE as i64;
-            if later % PIECE as i64 == 0 && blocks != 0 {
+            let pressed = self.when(0) + step.at - self.life.at;
+            let counted_at = pressed + later as f64 / f64::from(RATE);
+            let slow = self.sent.holes.last().is_some_and(|(at, _)| self.when(*at) + WAIT >= pressed);
+            if later % PIECE as i64 == 0 && blocks != 0 && slow {
                 let holes = self.sent.holes.clone();
                 if blocks > 0 {
                     self.fewer(blocks as u64);
@@ -596,12 +749,8 @@ impl Comparing {
             // until four blocks agree about the new time. Or its hand was brought so late that the block was already made: then
             // it counts at the beginning of the next one.
             let counted = counts(&step).saturating_add_signed(later);
-            let hole = self
-                .sent
-                .holes
-                .iter()
-                .any(|(at, _)| (counted.saturating_sub(HOLD)..=counted + PIECE as u64).contains(at));
-            if !hole && (later < 0 || (counted + 2) % PIECE as u64 > 4) {
+            let Some(why) = self.why(pressed.min(counted_at), pressed.max(counted_at), around) else { continue };
+            if why != Why::Hole && (later < 0 || (counted + 2) % PIECE as u64 > 4) {
                 continue;
             }
             for more in [0, 1, -1, 2, -2] {
@@ -610,7 +759,7 @@ impl Comparing {
                 life.steps[i].at += later as f64 / f64::from(RATE);
                 if explains(self, &life) {
                     self.life = life;
-                    self.sent.moved.push((step, later));
+                    self.sent.moved.push((step, Late { at: step.at, frames: later, why }));
                     return after(self);
                 }
             }
@@ -618,11 +767,20 @@ impl Comparing {
         None
     }
 
-    fn differs(&mut self, piece: &Piece, at: usize, calculated: Frame) {
+    fn differs(&mut self, piece: &Piece, at: usize, calculated: Frame, around: &Around) {
         let frame = piece.number + at as u64;
         let since = frame.saturating_sub(5 * u64::from(RATE));
-        let restless = self.sent.holes.iter().rev().take_while(|(at, _)| *at >= since).count() >= RESTLESS;
-        self.sent.gave_up = (restless || !self.may_guess()).then_some(piece.at);
+        // Only holes that the computer has made say something about it. The player can leave out blocks by itself too.
+        let holes = self.sent.holes.iter().rev().take_while(|(at, _)| *at >= since);
+        let stood = |(at, count): &&(u64, u64)| {
+            let to = self.when(*at);
+            around.stood(to - *count as f64 / f64::from(RATE), to).is_some()
+        };
+        let restless = holes.filter(stood).count() >= RESTLESS;
+        // And when all tries are used up, only something that was seen at this very moment is an excuse.
+        let now = self.when(piece.number);
+        let tired = !self.may_guess() && self.why(now - 2.0 * BLOCK, now, around).is_some();
+        self.sent.gave_up = (restless || tired).then_some(piece.at);
         let seconds = self.life.at + (frame + self.gone(frame)) as f64 / f64::from(RATE);
         self.sent.first = Some(Other {
             frame,
@@ -635,33 +793,87 @@ impl Comparing {
 
     /// The first sound came, `at` frames after the beginning of this piece. Finds out by how much every press counts earlier,
     /// and gives a deck that is as far as the player was before this piece.
-    fn begin(&mut self, piece: &Piece, at: usize, sticks: &[(bool, f64)]) -> Option<Deck> {
+    fn begin(&mut self, piece: &Piece, at: usize, next: &VecDeque<Piece>, around: &Around) -> Option<Deck> {
         let sounds = piece.number + at as u64;
+        let first = self.sounds(0, sounds + LATEST, around);
+        // When its beginning is missing, its first sound may have been in there.
+        if first.is_some_and(|(first, _)| first < sounds && self.is_lost(first)) {
+            self.sent.unknown = !self.tries(piece, next, around);
+        } else {
+            // No thread wakes up too early, so the player is never the later one. And whole blocks are left out.
+            let earlier = first.and_then(|(first, _)| first.checked_sub(sounds)).filter(|earlier| {
+                let to = self.when(0) + *earlier as f64 / f64::from(RATE);
+                *earlier <= AWAKE || *earlier < PIECE as u64 && around.stood(self.when(0), to).is_some()
+            });
+            let Some(earlier) = earlier else {
+                self.differs(piece, at, SILENCE, around);
+                return None;
+            };
+            self.sent.earlier = earlier;
+            self.doubt = self.sent.holes.iter().any(|(at, _)| (*at..*at + HOLD).contains(&sounds));
+        }
+        if self.sent.unknown {
+            return None;
+        }
         let mut deck = Deck::new(&self.life, self.shelf.clone());
         let mut ours = [SILENCE; PIECE];
-        let mut number = 0;
-        let first = loop {
-            self.step(&mut deck, number, sticks, &mut ours);
-            if let Some(at) = ours.iter().position(|frame| *frame != SILENCE) {
-                break Some(number + at as u64);
-            }
-            number += PIECE as u64;
-            if number > sounds + LATEST {
-                break None;
-            }
-        };
-        // No thread wakes up too early, so the player is never the later one.
-        let Some(earlier) = first.and_then(|first| first.checked_sub(sounds)) else {
-            self.differs(piece, at, SILENCE);
-            return None;
-        };
-        self.sent.earlier = earlier;
-        self.doubt = self.sent.holes.iter().any(|(at, _)| (*at..*at + HOLD).contains(&sounds));
-        let mut deck = Deck::new(&self.life, self.shelf.clone());
         while self.next < piece.number {
-            self.step(&mut deck, self.next, sticks, &mut ours);
+            self.step(&mut deck, self.next, around, &mut ours);
             self.next += PIECE as u64;
         }
         Some(deck)
+    }
+
+    /// The first sound that the calculated deck makes in this part, and at which frame.
+    fn sounds(&self, from: u64, to: u64, around: &Around) -> Option<(u64, Frame)> {
+        let mut deck = Deck::new(&self.life, self.shelf.clone());
+        let mut ours = [SILENCE; PIECE];
+        (0..to).step_by(PIECE).find_map(|number| {
+            self.step(&mut deck, number, around, &mut ours);
+            let at = ours.iter().position(|frame| *frame != SILENCE).filter(|_| number >= from)?;
+            Some((number + at as u64, ours[at]))
+        })
+    }
+
+    /// Nobody has seen how late the first block woke up, but it was less than a block. So each number of frames is tried, until
+    /// what came is what the calculated deck plays.
+    fn tries(&mut self, piece: &Piece, next: &VecDeque<Piece>, around: &Around) -> bool {
+        let mut came = piece.sound.to_vec();
+        let mut last = piece.number;
+        for piece in next.iter().take(AFTER) {
+            last += PIECE as u64;
+            if last != piece.number || self.is_late(piece) >= SAME {
+                break;
+            }
+            came.extend_from_slice(&piece.sound);
+        }
+        let to = piece.number + came.len() as u64;
+        (0..PIECE as u64).any(|earlier| {
+            self.sent.earlier = earlier;
+            self.may_guess()
+                && self.play(&self.life, piece.number, piece.number, to, around).is_some_and(|(sound, _)| {
+                    sound.iter().zip(&came).all(|(a, b)| a.map(f32::to_bits) == b.map(f32::to_bits))
+                })
+        })
+    }
+
+    /// Nothing comes any more. When nothing was ever heard, the calculated deck has to be silent too.
+    fn ends(&mut self, waiting: &mut VecDeque<Piece>, around: &Around) {
+        self.go_on(waiting, around, true);
+        let Some((_, at)) = self.sent.came else { return };
+        if self.deck.is_some() || self.sent.first.is_some() || self.sent.unknown {
+            return;
+        }
+        let mut from = 0;
+        while let Some((frame, calculated)) = self.sounds(from, self.seen, around) {
+            if !self.is_lost(frame) {
+                self.sent.same = self.sent.same.min(frame);
+                let at = at - (self.seen - frame) as f64 / f64::from(RATE);
+                let after = self.life.steps.iter().rev().find(|step| step.at <= at).copied();
+                self.sent.first = Some(Other { frame, at, sent: SILENCE, calculated, after });
+                return;
+            }
+            from = frame - frame % PIECE as u64 + PIECE as u64;
+        }
     }
 }
