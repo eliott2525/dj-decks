@@ -26,7 +26,9 @@ AROUND, JUST_BEFORE, JUST_AFTER = 0.3, 0.06, 0.025
 # A player that lost its place in the mixer is heard again so soon. Whatever is away for longer than that and the standstill
 # together has another reason.
 HEARD_AGAIN = 0.3
-# So many bytes more or less can a player need with another song. Measured: 0.5 million at most.
+# With each byte of a song a player needs this part of one more, for what it knows about the song. Measured with 146 songs of 227
+# to 305 million bytes in six sets of two hours. What is left differs by 0.7 million at most from the line, up or down.
+WITH_SONG = 0.031
 SONGS = 1_000_000
 # Shorter lives say nothing about growth: so many samples, one a second.
 ENOUGH = 60
@@ -443,7 +445,7 @@ def _needs(evening, samples):
             # A song needs a hundred times more memory than everything else, and each one has another length.
             if one.get("songs") is None:
                 continue
-            one = {**one, "private": one["private"] - one["songs"]}
+            one = {**one, "private": one["private"] - (1 + WITH_SONG) * one["songs"]}
         asked.setdefault((one["who"], one["life"]), []).append(one)
 
     holes = []

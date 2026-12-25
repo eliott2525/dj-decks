@@ -410,6 +410,19 @@ class Growth(unittest.TestCase):
         self.assertEqual([name for name, *_ in watch.grows(self.some(lambda at: at * 700))], ["private"])
         one_more = [{**one, "files": 12 + at // 300} for at, one in enumerate(self.some(lambda at: 0))]
         self.assertEqual([name for name, *_ in watch.grows(one_more)], ["files"])
+        # A cable was out for a while, twice, and then there is one file more than ever before.
+        cable = [{**one, "files": 10 if 300 < at < 600 or 700 < at < 720 else 12} for at, one in enumerate(self.some(lambda at: 0))]
+        self.assertEqual(watch.grows(cable), [])
+        leaks = [{**one, "files": one["files"] + (at > 600)} for at, one in enumerate(cable)]
+        self.assertEqual([name for name, *_ in watch.grows(leaks)], ["files"])
+
+    def test_a_long_song_needs_more_than_its_sound(self):
+        plan = small.plan(SONGS, 1200)
+        songs = lambda at: 227_000_000 if at < 700 else 305_000_000
+        for step, right in [(0, True), (4000, False)]:
+            samples = self.lives("mixer", "B") + self.lives("A", songs=songs, private=lambda at: 14_000_000 + int(1.031 * songs(at)) + step * at)
+            check = self.needs(plan, samples)[self.MORE]
+            self.assertIs(check.right, right, check)
 
     def test_the_songs_dont_hide_it(self):
         plan = small.plan(SONGS, 1200)

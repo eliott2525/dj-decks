@@ -75,11 +75,15 @@ MORE = {"private": 300_000, "threads": 0, "files": 0}
 
 def grows(samples, songs=0):
     """What a program needs more of in the last quarter of these samples than in the second one: name, before, after. `songs` is
-    how many bytes its songs can change by themselves. They are the values in the middle, so a short peak changes nothing. A slow growth moves all of them."""
+    how many bytes its songs can change by themselves. They are the values in the middle, so a short peak changes nothing. A slow growth moves all of them.
+    A cable that is pulled takes some files away, and they come again with it. So files and threads are more only when there are
+    more than ever before for a twentieth of the first half."""
     quarter = len(samples) // 4
     found = []
     for name, more in MORE.items():
         before, after = (statistics.median(one[name] for one in part) for part in (samples[quarter : 2 * quarter], samples[-quarter:]))
+        if name != "private":
+            before = sorted(one[name] for one in samples[: 2 * quarter])[-1 - quarter // 10]
         if after - before > more + (songs if name == "private" else 0):
             found.append((name, before, after))
     return found
