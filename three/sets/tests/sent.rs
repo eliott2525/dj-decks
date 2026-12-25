@@ -115,11 +115,12 @@ fn a_busy_computer_explains_what_it_did() {
 #[test]
 fn one_frame_that_is_different_is_found() {
     let plan = plan(1, 30.0);
-    let mut pieces = player(&plan, &plan.lives[0][0], &mut Dice::new(1), 2.0);
+    let mut pieces = player(&plan, &plan.lives[0][0], &mut Dice::new(1), 1.0);
     let at = (pieces.len() / 2..).find(|at| pieces[*at].2[77][0].abs() > 0.01).unwrap();
     pieces[at].2[77][0] = f32::from_bits(pieces[at].2[77][0].to_bits() ^ 1);
     let sent = compare(&plan, &pieces);
     assert_eq!(sent.first.map(|first| first.frame), Some(pieces[at].0 + 77), "{sent:?}");
+    assert!(!sent.is_right() && !sent.holes.is_empty(), "{sent:?}");
 }
 
 #[test]
@@ -134,6 +135,7 @@ fn a_press_at_another_moment_is_found() {
         other.steps[2].at += frames / f64::from(RATE);
         let sent = compare(&plan, &player(&plan, &other, &mut Dice::new(2), 0.0));
         let first = sent.first.unwrap_or_else(|| panic!("{frames}: {sent:?}"));
+        assert!(!sent.is_right(), "{frames}: {sent:?}");
         assert!((first.at - other.at - 14.0).abs() < 0.05, "{frames}: {sent:?}");
     }
 }

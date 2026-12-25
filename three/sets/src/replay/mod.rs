@@ -281,7 +281,7 @@ impl std::fmt::Display for Found {
             if let Some(at) = sent.gave_up {
                 writeln!(
                     f,
-                    "    after {at:.3} s nobody compared it: the computer was too slow to find out what it did"
+                    "    from {at:.3} s on nothing is said: something is different, and the computer was too slow to find out why"
                 )?;
             }
             for (step, later) in &sent.moved {
