@@ -60,6 +60,8 @@ struct Hands {
     dice: Dice,
     held: Vec<&'static str>,
     on_board: Vec<&'static str>,
+    /// They were down when the board lost its cable. Down when it comes back, they do nothing until they came up.
+    stuck: Vec<&'static str>,
     plugged: bool,
     /// Play and Cue can start or stop the music: when they were last touched, in seconds.
     play: f64,
@@ -75,9 +77,15 @@ struct Hands {
     plays: usize,
     /// How high the picture is. With the drawn controls around the screen, a finger can hit Play, Cue and the wheel too.
     high: u64,
+    /// How often the edge turned a paused deck while buttons were pressed.
+    turns: usize,
     /// The source can go away.
     folder: Option<String>,
     there: bool,
+}
+
+fn held_down(hands: &Hands, button: &str) -> bool {
+    [&hands.held, &hands.on_board, &hands.stuck].iter().any(|held| held.contains(&button))
 }
 
 /// A press has done its work after this time.
@@ -91,6 +99,7 @@ impl Hands {
             dice: Dice::new(seed),
             held: Vec::new(),
             on_board: Vec::new(),
+            stuck: Vec::new(),
             plugged: false,
             play: far,
             cue: far,
@@ -99,6 +108,7 @@ impl Hands {
             chosen: far,
             before: None,
             plays: 0,
+            turns: 0,
             high: 720,
             folder: None,
             there: true,
@@ -107,6 +117,7 @@ impl Hands {
 
     fn say(&mut self, order: &str) {
         let now = self.robot.say(order).time();
+        self.stuck.retain(|button| *order != format!("board up {button}") && *order != format!("board tap {button}"));
         if order.ends_with("play") {
             self.play = now;
         }
@@ -219,7 +230,8 @@ impl Hands {
                 let what = dice.one(&["loop", "jump"]);
                 self.say(&format!("{what} {beats}"));
             }
-            80..=94 => self.board(),
+            80..=87 => self.board(),
+            88..=94 => self.turn_and_press(),
             95..=96 => {
                 let ms = dice.one(&[100, 700, 1500]);
                 self.say(&format!("freeze {ms}"));
@@ -246,7 +258,7 @@ impl Hands {
             0 => {
                 self.plugged = false;
                 self.say("board unplug");
-                self.on_board.clear();
+                self.stuck.append(&mut self.on_board);
             }
             1..=4 => {
                 let place = dice.roll(101);
@@ -271,6 +283,111 @@ impl Hands {
                     self.say(&format!("board down {button}"));
                 }
             }
+        }
+    }
+
+    /// The edge turns a deck that stands still, and buttons are pressed meanwhile (rule B13). Then it is known where the deck
+    /// must be: on the cue point after Cue, and as many beats further after a jump. The rest of the turn moves nothing.
+    fn turn_and_press(&mut self) {
+        let drawn = self.high > 720 && self.dice.often(50);
+        if !drawn && !self.plugged {
+            self.plugged = true;
+            self.say("board plug");
+            self.robot.wait(150);
+        }
+        if self.plugged {
+            self.say("board wheel 0");
+        }
+        self.robot.wait(300);
+        // A track can have ended by itself meanwhile.
+        self.look();
+        let Some(seen) = &self.before else { return };
+        let busy = !seen.at("/coming").is_null() || seen.yes("/deck/hand") || seen.asks();
+        if seen.text("/deck/state") != "paused" || busy || held_down(self, "cue") || held_down(self, "hand") {
+            return;
+        }
+        self.turns += 1;
+        // Seconds of the track in a second.
+        let speed: f64 = self.dice.one(&[0.1, 0.3, 0.9, 2.0]) * self.dice.one(&[1.0, -1.0]);
+        // The middle of the drawn wheel. 700 steps of a scroll are one turn.
+        let scroll = format!("scroll 103.6 884 {}", speed / 1.8 * 700.0 * 0.016);
+        let ms = 150 + self.dice.roll(150) as u32;
+        let wait = |hands: &mut Hands, ms: u32| match drawn {
+            true => (0..ms.div_ceil(16)).for_each(|_| {
+                hands.say(&scroll);
+                hands.robot.wait(16);
+            }),
+            false => hands.robot.wait(ms),
+        };
+        if !drawn {
+            self.say(&format!("board wheel {}", speed / 1.8));
+        }
+        wait(self, ms);
+        let mut before = self.robot.deck();
+        // The first press ends the turn, so after that the place is exactly known.
+        let mut turns = true;
+        for _ in 0..=self.dice.roll(3) {
+            let board = if drawn || self.dice.often(30) { "" } else { "board " };
+            let button = self.dice.one(&["cue", "cue", "jump-ahead", "jump-back", "loop-in", "four", "loop-out"]);
+            if held_down(self, button) {
+                continue;
+            }
+            self.say(&format!("{board}down {button}"));
+            let ms = self.dice.one(&[20, 60, 110]);
+            wait(self, ms);
+            self.say(&format!("{board}up {button}"));
+            let still = self.dice.one(&[0, 5, 30]);
+            wait(self, still);
+            // The rest of the way until the first press counts: blocks, the delay of a hand, and what runs out.
+            let slack = if std::mem::take(&mut turns) && button != "cue" { speed.abs() * 0.15 } else { 0.0 };
+            // Nothing is on its way after this.
+            wait(self, 150);
+            let seen = self.robot.deck();
+            let story = |what: &str| {
+                let (was, is) = (before.at("/deck"), seen.at("/deck"));
+                format!("{what} {speed} {button} {slack}\nwas {was}\nis {is}\n{}", self.robot.story())
+            };
+            assert_eq!(seen.text("/deck/state"), "paused", "{}", story("it doesn't stand still"));
+            let (cue, place) = (seen.number("/deck/cue"), seen.place());
+            let far = match button {
+                "cue" => {
+                    assert_eq!(place, cue, "{}", story("Cue, and the deck isn't on the cue point"));
+                    0.0
+                }
+                "jump-ahead" | "jump-back" if !seen.at("/deck/beat").is_null() => {
+                    let by = seen.number("/deck/jump") * if button == "jump-back" { -1.0 } else { 1.0 };
+                    let far = seen.beat() - before.beat();
+                    let beat = 60.0 / 80.0;
+                    // Outside the track, or where it wasn't read yet, it does nothing. A loop must fit too.
+                    let more = seen.loop_beats().map_or(1.0, |beats| beats + 1.0);
+                    let (low, high) = (before.beat() + by - more, before.beat() + by + more);
+                    let end = seen.number("/deck/read").min(seen.number("/deck/length"));
+                    let fits = low >= 0.0 && high * beat < end;
+                    let near = |a: f64| a.abs() < 0.01 + slack / 0.3;
+                    assert!(near(far - by) || !fits && near(far), "{}", story("a jump that doesn't go by its beats"));
+                    0.0
+                }
+                // Half a loop takes the place along, by whole laps, and quantize brings it to a beat.
+                _ if !before.at("/deck/loop").is_null() || seen.yes("/deck/quantize") => 0.0,
+                _ => place - before.place(),
+            };
+            assert!(far.abs() <= slack + 0.0001, "{}", story("the edge moves it after a press"));
+            before = seen;
+        }
+        self.say(if drawn { "wait 0" } else { "board wheel 0" });
+        self.robot.wait(200);
+        let after = self.robot.deck();
+        let story = || format!("{}\n{}\n{}", before.at("/deck"), after.at("/deck"), self.robot.story());
+        assert!(turns || after.place() == before.place(), "the rest of a turn moves it\n{}", story());
+        // A held Cue plays from there, and goes back to it.
+        if after.place() == after.number("/deck/cue") && after.place() < after.number("/deck/length") - 1.0 {
+            self.say("down cue");
+            self.robot.wait(200);
+            let state = self.robot.deck().text("/deck/state").to_string();
+            self.say("up cue");
+            self.robot.wait(200);
+            assert_eq!(state, "previewing", "a held Cue is silent\n{}", self.robot.story());
+            assert_eq!(self.robot.deck().place(), after.place());
         }
     }
 
@@ -398,7 +515,10 @@ impl Hands {
         assert!(!seen.asks());
         self.play_works();
         let loads = self.robot.deck().at("/deck/load").clone();
-        eprintln!("  {loads} songs, and it played after {} steps", self.plays);
+        eprintln!(
+            "  {loads} songs, and it played after {} steps, and the edge turned {} times",
+            self.plays, self.turns
+        );
     }
 
     /// Play plays, and pauses.

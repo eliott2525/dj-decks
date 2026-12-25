@@ -331,6 +331,21 @@ fn a_throw_over_the_start_begins_the_track_soon() {
     }
 }
 
+/// Cue ends a throw also when it comes right after the finger left the wheel. The board waits 3 ms before it believes that,
+/// and until then the hand is still on (rule B5).
+#[test]
+fn cue_right_after_a_throw_goes_to_the_cue_point() {
+    for ms in 3..=16 {
+        let mut robot = Robot::start(&["--songs", "50", "--scale", "0.1"]);
+        robot.all(&["wait 100", "board plug", "wait 150", "tap browse", "wait 400", "board tap knob", "wait 200"]);
+        robot.all(&["board tap play", "wait 5000", "board down hand", "wait 100", "board wheel -3 20", "wait 50"]);
+        robot.all(&["board up hand", &format!("wait {ms}"), "board tap cue", "wait 300"]);
+        let deck = robot.deck();
+        let seen = (deck.text("/deck/state"), deck.place(), deck.number("/deck/cue"), deck.yes("/deck/hand"));
+        assert_eq!(seen, ("paused", 0.0, 0.0, false), "{ms} ms after the throw");
+    }
+}
+
 /// The wheel still turns from a throw of the last track, and the sound card breaks. The new card must not take the wheel for
 /// a hand on the new track.
 #[test]
