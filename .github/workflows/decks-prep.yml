@@ -7,24 +7,22 @@ concurrency:
   cancel-in-progress: true
 jobs:
   mac:
+    name: Edge ${{ matrix.try }}
+    strategy:
+      fail-fast: false
+      # 0: as it is. 3: the page gets every move and the end of a press itself.
+      matrix:
+        try: [0, 3]
     runs-on: macos-15-intel
-    timeout-minutes: 20
+    timeout-minutes: 12
     defaults:
       run:
         working-directory: mac
     steps:
       - uses: actions/checkout@v5
-      - run: EDGE_SHORT=1 bash tests/edge_on_a_mac.sh "$RUNNER_TEMP/pictures/as-it-is"
-        continue-on-error: true
-      - run: |
-          pkill -x Decks || true; defaults delete io.github.dj-decks.edge || true; sleep 1
-          EDGE_FLAGS=-DLET_GO=1 bash tests/edge_on_a_mac.sh "$RUNNER_TEMP/pictures"
-        continue-on-error: true
-      - run: |
-          pkill -x Decks || true; defaults delete io.github.dj-decks.edge || true; sleep 1
-          EDGE_SHORT=1 EDGE_FLAGS=-DLET_GO=2 bash tests/edge_on_a_mac.sh "$RUNNER_TEMP/pictures/always"
+      - run: EDGE_FLAGS=-DLET_GO=${{ matrix.try }} bash tests/edge_on_a_mac.sh "$RUNNER_TEMP/pictures"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: edge
+          name: edge-${{ matrix.try }}
           path: ${{ runner.temp }}/pictures

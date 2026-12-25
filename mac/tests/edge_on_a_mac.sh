@@ -187,7 +187,7 @@ true_soon() {
     done
     return 1
 }
-check() { if true_soon "$2"; then result "$1" yes; else result "$1" "NO: $(ask "{k: s[k] for k in s if k not in ('at', 'events')}")"; fi; }
+check() { if true_soon "$2"; then result "$1" yes; else result "$1" "NO: $(ask "{k: s[k] for k in s if k != 'at' and k != 'events'}")"; fi; }
 at() { ask "'%d %d' % tuple(s['at']['$1'])"; }
 seen=0
 log() { sleep 0.3; echo "EVENTS after $1: [$(cat "$work/native" 2>/dev/null)] $(rm -f "$work/native"; ask "'  '.join(s['events'][$seen:])")"; seen=$(ask "len(s['events'])"); }
@@ -227,44 +227,45 @@ fi
 echo "Window: $(bounds). Page: $(ask "s['size']"). Middles of the three buttons, from the top left: $(cat "$work/buttons" 2>&1)"
 check "the page has the whole window, also under the title bar" "s['size'][1] == $(bounds | cut -d' ' -f4)"
 check "both decks play" "s['playing'] == 2"
-# Name, from, to. Then the hand moves without its button over the same control, and presses a quiet place. The page must turn
-# nothing, and hear a new press.
+# Name, from, to, and where the main volume and the volume of deck A must stand then. After it the hand presses a quiet
+# place, which the page must hear as a new press.
 after() {
     hand drag $2 $3 $4 $5; log "$1"
-    local before=$(ask "[s['main'], s['up']]")
-    hand hover $2 $3 $(($2 + ${6:-25})) $(($3 + ${7:-0})); sleep 0.3
-    local then=$(ask "[s['main'], s['up']]")
-    result "nothing turns without a hand after: $1" "$([[ $before == "$then" ]] && echo "yes ($then)" || echo "NO: $before became $then")"
+    local value=$(ask "'%.2f %.2f' % (s['main'], s['up'])")
+    result "$1 turns to $6 $7" "$([[ $value == "$6 $7" ]] && echo yes || echo "NO: $value")"
+    hand hover $2 $3 $(($2 + 25)) $(($3 - 25)); sleep 0.3
+    local then=$(ask "'%.2f %.2f' % (s['main'], s['up'])")
+    result "nothing turns without a hand after: $1" "$([[ $value == "$then" ]] && echo yes || echo "NO: $then")"
+    rm -f "$work/native"
     hand click 50 105; sleep 0.3
     result "a press after: $1" "$(ask "'yes' if any(one.startswith('pointerdown') for one in s['events'][$seen:]) else 'NO'")"
-    log "the press after $1"
+    seen=$(ask "len(s['events'])")
 }
 wide=$(ask "s['size'][0]")
 read x y <<< "$(at Main)"; read ex ey <<< "$(at Effects)"; read lx ly <<< "$(at Library)"; read fx fy <<< "$(at fader)"
-after "the volume, sideways" $x $y $((x - 20)) $y
-after "the volume, let go in the page" $x $y $((x + 10)) 200
-after "the volume, let go above the window" $x $y $x -20
-after "the volume, let go near the right edge" $x $y $((wide - 9)) 83
-after "Effects, let go in the page" $ex $ey $ex 300
-after "Library, let go in the page" $lx $ly $((lx - 40)) $((ly + 60))
-after "Library, let go near the edge" $lx $ly $((lx + 40)) $((ly + 60))
-after "Library, let go near the edge again" $lx $ly $((lx + 40)) $((ly + 60))
-after "the fader, let go in the page" $fx $fy $fx $((fy + 40)) 0 -25
-after "the fader, let go in the top bar" $fx $fy $fx 23 0 25
-after "the fader, let go near the right edge" $fx $fy $((wide - 9)) $fy 0 25
-after "the fader, let go outside of the window" $fx $fy $((wide + 40)) $fy 0 25
-after "the empty top bar, which moves the window" $(at empty) $(at empty | awk '{ print $1 + 20, $2 + 20 }')
+after "the volume, along the bar" $x $y $((x - 20)) $y 0.72 1.00
+after "the volume, let go in the page" $x $y $((x - 20)) 200 0.44 1.00
+after "the volume, let go above the window" $x $y $((x + 10)) -20 0.58 1.00
+after "the volume, let go outside on the left" $x $y -30 300 0.00 1.00
+after "the volume, let go near the right edge" $x $y $((wide - 9)) 83 1.00 1.00
+after "Library, let go in the page" $lx $ly $((lx - 40)) $((ly + 60)) 1.00 1.00
+after "the fader, let go in the page" $fx $fy $fx $((fy + 40)) 1.00 0.60
+after "the fader, let go in the top bar" $fx $fy $fx 23 1.00 1.00
+after "the fader, let go outside of the window" $fx $fy $((wide + 40)) $((fy + 40)) 1.00 0.60
+after "the empty top bar, which moves the window" $(at empty) $(at empty | awk '{ print $1 + 20, $2 + 20 }') 1.00 0.60
 hand double $(at empty); log "a zoom"; sleep 1
 hand click 50 105; sleep 0.3
 result "a press after: a zoom" "$(ask "'yes' if any(one.startswith('pointerdown') for one in s['events'][$seen:]) else 'NO'")"
 log "the press after a zoom"
-[[ -n ${EDGE_SHORT:-} ]] && exit $missed
 hand double $(at empty); log "a zoom back"; sleep 1
-hand click 50 105; log "a press"
+hand click 50 105; sleep 0.3
+result "a press after: a zoom back" "$(ask "'yes' if any(one.startswith('pointerdown') for one in s['events'][$seen:]) else 'NO'")"
+log "a press"
 rate() { sleep 2.2; echo "Pictures a second, $1: $(ask "s['rate']")"; }
 rate "two decks"
 shot two
 if moved "the sidebar" 130 20; then result "the top of the sidebar moves the window" yes; else result "the top of the sidebar moves the window" NO; fi
+log "the sidebar"
 if moved "the top bar" $(at empty); then result "the empty top bar moves the window" yes; else result "the empty top bar moves the window" NO; fi
 hand click $(at Library)
 check "a click on Library in the title bar opens it" "s['view'] == 'music'"

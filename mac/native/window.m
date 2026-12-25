@@ -79,7 +79,7 @@ static double least(double a, double b) { return a < b ? a : b; }
 #if LET_GO == 1
         if (!held) return;
 #endif
-#if LET_GO
+#if LET_GO == 1 || LET_GO == 2
         edge_note("repair");
         [self.web mouseUp:[NSEvent mouseEventWithType:NSEventTypeLeftMouseUp location:self.window.mouseLocationOutsideOfEventStream
             modifierFlags:0 timestamp:NSProcessInfo.processInfo.systemUptime windowNumber:self.window.windowNumber context:nil
@@ -247,6 +247,16 @@ static double least(double a, double b) { return a < b ? a : b; }
             [self letGo];
             return event;
         }];
+#if LET_GO == 3
+        // A press in the top edge lies on the toolbar. AppKit gives it to the page, but not what the hand does after it has
+        // left the toolbar.
+        [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskLeftMouseDragged | NSEventMaskLeftMouseUp handler:^NSEvent *(NSEvent *event) {
+            if (!held || event.window != self.window) return event;
+            if (event.type == NSEventTypeLeftMouseUp) [self.web mouseUp:event];
+            else [self.web mouseDragged:event];
+            return nil;
+        }];
+#endif
     } else {
         self.window.contentMinSize = (NSSize){960, 560};
         [self.window setFrameAutosaveName:@"Library"];
