@@ -376,10 +376,7 @@ impl Plan {
                 (_, Some(_)) => 1.0,
                 _ => make.target(knob),
             };
-            let closes = slider.map_or(&[][..], |s| &mut {
-                closes[s].sort_unstable();
-                &closes[s][..]
-            });
+            let closes = slider.map_or(&[][..], |s| &closes[s]);
             self.moves[i] = make.knob(knob, self.start[i], 0..end, closes, open);
         }
         let all = [Key::CueA, Key::CueB, Key::Effect, Key::Effect, Key::Tap, Key::Shorter, Key::Longer];

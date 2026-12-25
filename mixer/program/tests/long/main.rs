@@ -135,8 +135,12 @@ const NOTHING: f32 = 1e-20;
 /// can be seen.
 fn are_same(one: &[f32], two: &[f32], phones: bool, again: bool) -> bool {
     let from = if phones { 2 } else { 0 };
-    let mut both =
-        one.chunks_exact(4).zip(two.chunks_exact(4)).flat_map(|(a, b)| a[from..from + 2].iter().zip(&b[from..]));
+    let mut both = one
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .zip(two.as_chunks::<4>().0)
+        .flat_map(|(a, b)| a[from..from + 2].iter().zip(&b[from..]));
     both.all(|(a, b)| a.to_bits() == b.to_bits() || again && (a - b).abs() < NOTHING)
 }
 
@@ -157,6 +161,7 @@ fn evening(seed: u64, kind: Kind, wrong: Wrong, until: Option<Rule>) -> (Sums, F
     let mut judges: Vec<Judge> = worlds.iter().map(|_| Judge::new()).collect();
     // How many frames of each channel were the same in both runs since the last ones that weren't.
     let mut same = [u64::MAX / 2; 2];
+    let mut differed = [0; 2];
     let mut compared = true;
     let mut uncued = 0;
     // A channel is open again after it had another sound.
@@ -182,7 +187,9 @@ fn evening(seed: u64, kind: Kind, wrong: Wrong, until: Option<Rule>) -> (Sums, F
         if kind == Kind::Notes {
             for (phones, heard) in heard.iter_mut().enumerate() {
                 // 0 dB is one track at full volume, so what comes out is doubled.
-                heard.extend(worlds[0].out.chunks_exact(4).map(|f| [f[2 * phones] * 2.0, f[2 * phones + 1] * 2.0]));
+                heard.extend(
+                    worlds[0].out.as_chunks::<4>().0.iter().map(|f| [f[2 * phones] * 2.0, f[2 * phones + 1] * 2.0]),
+                );
             }
         }
         let [one, two, three] = &worlds[..] else { continue };
@@ -198,8 +205,9 @@ fn evening(seed: u64, kind: Kind, wrong: Wrong, until: Option<Rule>) -> (Sums, F
                 same[channel] += block;
                 again |= same[channel] < u64::MAX / 4 && one.shut[channel].is_none();
                 // The hand opens it, and the two runs weren't the same for long enough.
-                compared &=
-                    one.shut[channel].is_some() || same[channel] > World::quiet_frames() || one.is_shut(channel);
+                compared &= one.shut[channel].is_some()
+                    || same[channel] > World::quiet_frames()
+                    || one.stood_open[channel] <= differed[channel];
                 continue;
             };
             if same[channel] > block
@@ -207,17 +215,15 @@ fn evening(seed: u64, kind: Kind, wrong: Wrong, until: Option<Rule>) -> (Sums, F
             {
                 sums.soonest = sums.soonest.min(one.frames - block - since + first as u64);
             }
-            same[channel] = 0;
+            (same[channel], differed[channel]) = (0, t);
             sums.others += block * S / u64::from(RATE);
             if one.at(mixer_core::Control::Cue(mixer_core::Channel::ALL[channel])) != 0.0 {
                 uncued = one.frames + 3 * u64::from(RATE);
             }
         }
-        for channel in 0..2 {
+        for (same, channel) in same.iter().zip(mixer_core::Channel::ALL) {
             // What is still in the EQ is heard when Cue comes on.
-            if same[channel] < World::quiet_frames()
-                && one.at(mixer_core::Control::Cue(mixer_core::Channel::ALL[channel])) != 0.0
-            {
+            if *same < World::quiet_frames() && one.at(mixer_core::Control::Cue(channel)) != 0.0 {
                 uncued = one.frames + 3 * u64::from(RATE);
             }
         }

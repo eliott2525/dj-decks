@@ -127,3 +127,36 @@ jobs:
       - name: All places
         if: ${{ !cancelled() && matrix.part < 2 }}
         run: MIXER_FULL=1 cargo test --locked --no-fail-fast -p mixer-bench ${{ matrix.part == 0 && '--test leaks --test silence' || '--test eq --test filter --test effects' }} -- --nocapture
+
+  # Hours of hands, buttons, cables that come out and programs that stand still, from the voltages of the knobs to the four
+  # outputs. A failure names its number, and LONG_SEED=... plays that evening again.
+  long:
+    name: Long evenings, ${{ matrix.name }}
+    if: ${{ !startsWith(github.ref_name, 'mixer-check/random/') }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: Linux, on: ubuntu-24.04, from: 0 }
+          - { name: Linux ARM, on: ubuntu-24.04-arm, from: 500000 }
+    runs-on: ${{ matrix.on }}
+    timeout-minutes: 40
+    env:
+      LONG_THREADS: 4
+      # A change gets 12 minutes, which are about 15 hours, and a check that somebody asks for gets 30. Each run has evenings
+      # that no other run had.
+      LONG_MINUTES: ${{ startsWith(github.ref_name, 'mixer-check/') && 30 || 12 }}
+    steps:
+      - uses: actions/checkout@v5
+      - *rust
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: mixer
+          key: long-${{ runner.arch }}
+          save-if: ${{ !startsWith(github.ref, 'refs/heads/mixer-check/') }}
+      - run: cargo test --locked -p mixer-program --test long --no-run
+      - name: Random hands and failures
+        shell: bash
+        run: |
+          LONG_FROM=$((GITHUB_RUN_NUMBER * 1000000 + ${{ matrix.from }})) cargo test --locked -p mixer-program --test long random -- --nocapture | tee long.txt
+          { echo '```'; grep -E 'evenings|standstills|Worst|LONG_SEED' long.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"

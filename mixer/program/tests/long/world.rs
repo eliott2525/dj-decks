@@ -162,6 +162,8 @@ pub struct World {
     known: Arc<Known>,
     shared: Arc<Shared>,
     pub desk: Desk,
+    /// Of the mixer itself, in frames.
+    delay: usize,
     question: Option<Nanos>,
     next_block: Nanos,
     pub made: Made,
@@ -173,7 +175,7 @@ pub struct World {
     pub frames: u64,
     /// When each slider last stood open, and when a converter was last wrong. A slider that was open for a moment while the
     /// program stood still may be news that hasn't come yet, and then the 0 in the mixer is an old one.
-    stood_open: [u64; 2],
+    pub stood_open: [u64; 2],
     unseen: u64,
     fault: Option<Fault>,
     pub messages: u64,
@@ -189,6 +191,7 @@ impl World {
         let blocks = Blocks { piece: PIECE, card: plan.block, late: 96 };
         let [(a, from_a), (b, from_b)] = [input(RATE, blocks), input(RATE, blocks)];
         let mixer = LiveMixer::new(RATE, [from_a, from_b].map(|inlet| Source::Own(Box::new(inlet))));
+        let delay = mixer.delays()[0] - blocks.line(RATE);
         let shared = mixer.shared();
         let known = Arc::new(Known::default());
         let fault = (wrong != Wrong::Nothing).then(|| Fault {
@@ -249,6 +252,7 @@ impl World {
             known,
             desk: Desk::new(mixer, t * 1_000),
             shared,
+            delay,
             question: None,
             next_block: t * 1_000,
             made: Made::default(),
@@ -328,7 +332,7 @@ impl World {
         }
         // Both threads, in any order. Now and then one of them has to wait.
         let order = self.order.below(16);
-        if order != 0 && order % 2 == 0 {
+        if order != 0 && order.is_multiple_of(2) {
             self.knobs();
         }
         if order != 1 {
@@ -450,8 +454,10 @@ impl World {
     /// Whether this channel may get another sound now: its slider has been closed for so long that nothing of it is left when
     /// the piece arrives in the mixer, and no hand is about to open it.
     fn gets_another(&self, channel: usize) -> bool {
-        let reserve = (self.desk.mixer.delays()[channel] - 72 - PIECE - 24) as u64;
-        let shut = self.shut[channel].is_some_and(|(_, since)| self.frames - since + reserve >= FOLLOWS + 192);
+        // A piece can't be heard before it has gone through the reserve. The last frame of a block is read a block earlier.
+        let line = self.desk.mixer.delays()[channel] - self.delay;
+        let reserve = (line - PIECE - self.plan.block - 24) as u64;
+        let shut = self.shut[channel].is_some_and(|(_, since)| self.frames - since + reserve >= FOLLOWS + 96);
         let known = self.fresh > (self.stood_open[channel] + 10 * MS).max(self.unseen + 30 * MS);
         (shut && known || self.players[channel].other) && self.stood_open[channel] < self.t && !self.is_quiet(channel)
     }
@@ -618,10 +624,8 @@ impl World {
                         fault.turned[i] ^= true;
                     }
                 }
-                Wrong::OldPresses => {
-                    if reached {
-                        fault.turned[i] ^= std::mem::take(&mut fault.unseen[i]) % 2 == 1;
-                    }
+                Wrong::OldPresses if reached => {
+                    fault.turned[i] ^= std::mem::take(&mut fault.unseen[i]) % 2 == 1;
                 }
                 _ => {}
             }
@@ -644,7 +648,7 @@ impl World {
         let shut = self.shut.map(|since| since.is_some_and(|(_, since)| self.frames - since > 2 * FOLLOWS));
         let Some(fault) = self.fault.as_mut().filter(|_| open) else { return };
         let channels = self.desk.mixer.channels();
-        for (i, out) in self.out.chunks_exact_mut(OUTS).enumerate() {
+        for (i, out) in self.out.as_chunks_mut::<OUTS>().0.iter_mut().enumerate() {
             match fault.wrong {
                 Wrong::Broken if i == 7 => out[3] = f32::NAN,
                 Wrong::Loud => out.iter_mut().for_each(|x| *x *= 3.0),
