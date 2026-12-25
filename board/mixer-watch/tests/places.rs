@@ -209,7 +209,7 @@ fn a_slider_is_told_less_than_3_ms_late() {
     for ms in [50.0, 100.0, 200.0, 500.0] {
         let (board, mixer) = behind(ms, 0.5);
         println!("{ms:>7} ms {board:>17.2} ms {mixer:>20.2} ms");
-        assert!(board < 3.0 && (ms > 50.0 || mixer < 4.0));
+        assert!(board < 3.0 && (ms > 50.0 || mixer < 3.0));
     }
 }
 
