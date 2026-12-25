@@ -1,17 +1,19 @@
-/* The hands, the cover, the name, the tools and the facts of each deck. Where they stand is in window.css. */
+/* The hands, the cover, the name, the tools and the facts of each deck. Where they stand is in window.css, and the pieces
+   that all parts share are in base.css. */
 #decks .back { pointer-events: none; border-radius: 14px } #decks .back.over { box-shadow: inset 0 0 0 2px var(--head); z-index: 3 }
-:is(.hands, .tools, .facts) [aria-disabled=true] { opacity: .4; cursor: default }
+:is(.tools, .facts) [aria-disabled=true] { opacity: .45; cursor: default }
 :is(.hands, .usual, .facts).waits { opacity: .5; transition: opacity .15s .15s }
+:is(.tools, .facts).away { visibility: hidden }
 
 .hands { display: flex; gap: 8px; align-items: center; justify-content: center }
 .round { width: 44px; height: 44px; border-radius: 13px; padding: 0; display: grid; place-items: center; font-size: 11px; font-weight: 700; flex: none; touch-action: none }
 .round svg { width: 18px; height: 18px }
-.round.play, .round.play[aria-pressed=true] { background: #29292c; color: #fff } .round.play:hover { background: #000 }
+.round.play, .round.play[aria-pressed=true] { background: var(--dark); color: #fff } .round.play:hover { background: #000 }
 .round.play[aria-pressed=true] .go, .round.play[aria-pressed=false] .rest { display: none }
-.round.cue.held { background: var(--on); color: #fff }
+.round[aria-disabled=true], .round[aria-disabled=true]:hover { background: var(--up); color: #b4b4ba; cursor: default }
 
 .art { position: relative; overflow: hidden; background: #ececee; display: grid; place-items: center; border-radius: 9px }
-.art svg { width: 26%; fill: none; stroke: #c6c6cb; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round }
+.art .icon { width: 26%; height: auto; stroke-width: 1.4; color: #85858c }
 .art .cover { position: absolute; inset: 0; width: 100%; height: 100%; border-radius: inherit }
 
 .name { position: relative; min-width: 0; align-self: center }
@@ -19,51 +21,39 @@
 .name span { color: var(--soft); overflow: hidden; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 1; word-break: break-word }
 /* A message takes the place of the artist, on two lines. */
 .name.said span { -webkit-line-clamp: 2; font-size: 12px; line-height: 15px; color: var(--ink) }
-.name.empty b { color: var(--soft); font-weight: 600 }
 /* The deck that the keys work on */
-.name.active::before { content: ""; position: absolute; left: -10px; top: 9px; width: 5px; height: 5px; border-radius: 3px; background: var(--faint) }
+.name.active::before { content: ""; position: absolute; left: -10px; top: 9px; width: 5px; height: 5px; border-radius: 3px; background: #85858c }
 
-.tools { display: flex; align-items: center; justify-content: flex-end }
+.tools { display: flex; align-items: center; justify-content: flex-end } .tools button { touch-action: none }
 .kit { display: flex; gap: 6px; align-items: center; justify-content: flex-end }
-.tools button { touch-action: none } .tools button.held { background: var(--on); color: #fff }
-.tools .set { display: flex }
-.tools .set button { border-radius: 0; padding: 0 8px }
-.tools .set button:first-child { border-radius: 9px 0 0 9px; padding-left: 11px } .tools .set button:last-child { border-radius: 0 9px 9px 0; padding-right: 11px }
 .tools [data-do=loop] { min-width: 66px }
 .one .tools .pair { display: none }
 /* The repair of the beat lines takes the place of the other tools, so it covers neither the lines nor the music. */
-.repair { flex-wrap: wrap; gap: 4px 6px; width: 384px }
-.repair button, .repair input { height: 27px; padding: 0 9px }
-.repair .set em { font-style: normal; background: var(--up); color: var(--faint); line-height: 27px }
+.repair { flex-wrap: wrap; gap: 4px 6px; width: 396px }
+.repair button, .repair input { height: 27px } .repair > button { padding: 0 9px }
+.repair em { font-style: normal; background: var(--up); color: var(--faint); line-height: 27px }
 .repair input { width: 56px; border-radius: 0; padding: 0 2px; text-align: center; background: #fff; box-shadow: inset 0 0 0 1px var(--edge) }
 
 .facts { display: flex; gap: 16px; align-items: center; justify-content: flex-end }
-.facts > * { text-align: right; min-width: 54px } .facts > .key { min-width: 38px } .facts > .time { min-width: 62px }
-.facts > button { height: auto; padding: 4px 6px; margin: 0 -6px; min-width: 66px; background: none; border-radius: 9px } .facts > .key { min-width: 50px }
-.facts > button:hover, .facts > button[aria-expanded=true] { background: var(--up) }
-.facts > button[aria-pressed=true] { background: none; color: inherit } .facts > button[aria-pressed=true]:hover { background: var(--up) }
-.facts b { display: block; font-size: 18px; font-weight: 600; letter-spacing: -.02em; line-height: 1.15; min-height: 21px } .facts small { display: block; color: var(--faint); font-size: 11.5px }
-.facts .key[aria-pressed=true] small { color: var(--ink); font-weight: 600 }
+.facts > * { min-width: 62px } .facts > .key { min-width: 54px } .facts > .time { text-align: right }
+.facts b { display: block; font-size: 18px; font-weight: 600; letter-spacing: -.02em; line-height: 1.15; min-height: 21px } .facts small { color: var(--faint); font-size: 11.5px; line-height: 15px }
 
-.pace { position: fixed; z-index: 8; width: 300px; padding: 12px; background: var(--float); border: 1px solid var(--line); border-radius: 14px; box-shadow: 0 16px 40px #0003 }
-.pace p { display: flex; align-items: center; gap: 8px } .pace p + p { margin-top: 10px }
-.pace b { font-size: 18px; font-weight: 600; letter-spacing: -.02em; min-width: 68px } .pace span { color: var(--soft) } .pace [data-do=zero] { margin-left: auto }
-.pace [data-do=less], .pace [data-do=more] { width: 32px; padding: 0 } .pace p:last-child button { flex: 1 }
-.pace .slide { position: relative; flex: 1; height: 32px; cursor: ew-resize; touch-action: none; border-radius: 9px }
-.pace .slide::before { content: ""; position: absolute; left: 4px; right: 4px; top: 14px; height: 4px; background: var(--up); border-radius: 2px }
-.pace .slide u { position: absolute; left: calc(50% - 1px); top: 9px; width: 2px; height: 14px; border-radius: 1px; background: #d0d0d5 }
-.pace .slide i { position: absolute; top: 2px; width: 16px; height: 28px; border-radius: 6px; background: #29292c } .pace .slide i::after { content: ""; position: absolute; top: 6px; bottom: 6px; left: 7px; width: 2px; background: #fff; border-radius: 1px }
+/* The tempo. It lies in the page itself, because the decks would cut it off. */
+.pop.pace { position: fixed; z-index: 8; right: auto }
+.pace > .entry:first-child b { min-width: 62px; text-align: right; font-weight: 600 } .pace > .entry:first-child span { color: var(--soft) }
+.pace .slide { flex: 1; width: auto } .pace :is([data-do=less], [data-do=more]) { width: 32px; padding: 0 } .pace .ends { margin: -8px 40px 0 }
+.pace .grow p { font-weight: 400 }
 
 /* A narrow window: the tools stand on two lines, and the repair of the beat lines takes the place of the facts. In a very
    narrow one the title is worth more than the key and the cover. */
 @container (max-width: 1060px) {
-  .two .usual { flex-wrap: wrap; gap: 4px 6px; width: 212px }
+  .two .usual { flex-wrap: wrap; gap: 4px 6px; width: 212px } .two .usual .wide { display: none } .two .facts { gap: 14px }
   :is(.one, .two) .facts.repairing { display: none } :is(.one, .two) .tools.repairing { grid-column: 4 / 6 }
 }
 @container (max-width: 960px) { .art.repairing { display: none } :is(.one, .two) .name.repairing { grid-column: 2 / 4 } }
 @container (max-width: 900px) {
   .facts .key { display: none }
   /* The repair is wider than what it replaces. It takes that from the title, so the buttons of the other deck stay in place. */
-  :is(.one, .two) .tools.repairing { margin-left: -40px } :is(.one, .two) .name.repairing { margin-right: 40px }
+  :is(.one, .two) .tools.repairing { margin-left: -56px } :is(.one, .two) .name.repairing { margin-right: 56px }
 }
 @container (max-width: 860px) { .art { display: none } :is(.one, .two) .name, .music .name.a { grid-column: 2 / 4 } .music .name.b { grid-column: 6 / 8 } }
