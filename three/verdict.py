@@ -17,12 +17,12 @@ Check = namedtuple("Check", "what right measured")
 # 0.1 s to be sure that a player is gone and 0.2 s for its card, and a new player 0.2 s until its first sound.
 BACK, SAYS = 1.0, 0.5
 # A piece may come 10 ms late, and a block of the card lasts 2.7 ms. When a processor of the computer stood still for longer
-# than that, a gap says nothing about the programs.
-STOOD_PIECE, STOOD_BLOCK = 0.005, 0.0025
-# How far around such a moment its effect can be seen.
-AROUND = 0.3
-# So many bytes more or less can a player need with another song. Measured: 2.5 million at most.
-SONGS = 3_000_000
+# than that, a gap says nothing about the programs. A piece is missed up to so many seconds later. A block is counted by the
+# mixer, and the hands ask it every 0.02 s.
+STOOD_PIECE, STOOD_BLOCK = 0.005, watch.LATE
+AROUND, JUST_BEFORE = 0.3, 0.06
+# So many bytes more or less can a player need with another song. Measured: 0.5 million at most.
+SONGS = 1_000_000
 # Shorter lives say nothing about growth: so many samples, one a second.
 ENOUGH = 240
 
@@ -165,7 +165,9 @@ class Evening:
             if changed(lambda look: look["players"][player]["connections"]):
                 one.proof = True
             elif f"player {one.who}" not in self.missing(first) and any(a <= one.begins < b for a, b in self.lives[one.who]):
-                one.proof = False
+                # A cable that is out until the end of the set never connects again.
+                gone = any(at["look"]["players"][player]["state"] != "playing" for at in after)
+                one.proof = gone and self._until(one) > self.end - BACK
         if one.kind in ("card", "card_stalls") and first:
             if changed(lambda look: look["losses"]) or any("the sound card" in self.missing(at) for at in after):
                 one.proof = True
@@ -213,8 +215,19 @@ class Evening:
                 until = max(until, at + AROUND)
         return some / max(self.end, 1)
 
-    def reason(self, at, players="AB", stood=STOOD_PIECE):
+    def lost_a_block(self, at):
+        """Why the card can have missed a block that the mixer has counted by now."""
+        # While nobody was connected, nobody asked.
+        away = [one.begins for one in self.failures if one.kind == "hands" and one.begins is not None and one.begins <= at <= self._until(one) + BACK]
+        stood = self.stood(min([at - JUST_BEFORE, *away]), at + 0.005) >= STOOD_BLOCK
+        return self.planned(at, "AB") or ("busy" if stood else None)
+
+    def reason(self, at, players="AB"):
         """Why something can be missing at this moment: `planned`, `busy` when the computer had no time, or None."""
+        return self.planned(at, players) or ("busy" if self.stood(at - AROUND, at + AROUND) > STOOD_PIECE else None)
+
+    def planned(self, at, players):
+        """Why something can be missing at this moment, when somebody planned it: `planned`, or None."""
         for one in self.failures:
             if one.begins is not None and set(one.players()) & set(players) and one.begins - 0.01 <= at <= self._until(one) + BACK:
                 return "planned"
@@ -222,8 +235,6 @@ class Evening:
         moments = [moment for who in players for life in self.lives[who] for moment in life] + self.mixers
         if any(-0.05 <= at - moment <= BACK for moment in moments):
             return "planned"
-        if self.stood(at - AROUND, at + AROUND) > stood:
-            return "busy"
         return None
 
 
@@ -248,7 +259,7 @@ def _surprises(evening):
                     found.append((after["at"], f"player {who} {text}", reason))
         for count, text in [("losses", "the card was gone"), ("left_out", "the card got no block"), ("late", "a block came too late")]:
             if after["look"][count] > before["look"][count]:
-                reason = evening.reason(after["at"], "AB", STOOD_BLOCK)
+                reason = evening.lost_a_block(after["at"])
                 if reason != "planned":
                     found.append((after["at"], text, reason))
     return sorted(found, key=lambda one: one[0])

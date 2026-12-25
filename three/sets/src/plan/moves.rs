@@ -637,9 +637,9 @@ impl Dj {
                 c.moment(beat(then) + real * self.dice.between(0.0, 0.8), Moment::TinyLoop, main);
                 let mut out = 16.0;
                 if self.dice.chance(0.3) {
-                    // And bigger again. Never quite at the end of a round, where nobody could say which half comes next.
+                    // And bigger again. Never close to the end of a lap, where some milliseconds decide which half comes next.
                     for double in 0..4 {
-                        c.press(beat(10.0 + f64::from(double) + 1.0 / 64.0), main, Do::LoopDouble, &self.songs);
+                        c.press(beat(10.0 + f64::from(double) + 1.0 / 128.0), main, Do::LoopDouble, &self.songs);
                     }
                 } else if self.dice.chance(0.5) {
                     out = 12.0;

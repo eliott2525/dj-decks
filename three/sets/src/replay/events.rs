@@ -251,7 +251,7 @@ impl Events {
                     self.stick(place()?, at, true);
                 }
                 // Shorter ones cost neither a block nor a piece.
-                "stands" if number(&event, "late")? > 0.0025 => self.stood.push((at - number(&event, "late")?, at)),
+                "stands" if number(&event, "late")? > 0.0016 => self.stood.push((at - number(&event, "late")?, at)),
                 "failed" if event["proof"] == false => self.never.push(place()?),
                 "mended" => {
                     if let Some(times) = self.times.get_mut(&place()?) {

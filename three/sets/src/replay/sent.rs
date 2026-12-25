@@ -49,6 +49,8 @@ const AFTER: usize = 40;
 /// To find out what a slow computer did, the life is played again from its beginning for each guess. After so many seconds of
 /// sound in one life that was enough, and nothing more is said about it. That takes some minutes.
 const ENOUGH: f64 = 8.0 * 3600.0;
+/// When a computer left something out so often in the last five seconds, a difference says more about it than about the player.
+const RESTLESS: usize = 3;
 /// The first sound of the calculated deck is looked for this many frames after the one of the player.
 const LATEST: u64 = RATE as u64 / 10;
 
@@ -72,7 +74,8 @@ pub struct Sent {
     pub first: Option<Other>,
     /// The beginning didn't reach the mixer, so nobody can say what the calculated deck has to do.
     pub unknown: bool,
-    /// The computer was so slow that nothing is said about what came after this second of the set.
+    /// The computer was so slow that nobody can say why something is different at this second of the set. What came after it
+    /// wasn't compared.
     pub gave_up: Option<f64>,
     /// So many seconds of sound were played once more to find out what the computer did.
     pub guessed: Cell<f64>,
@@ -354,9 +357,6 @@ impl Comparing {
                 }
                 None => {
                     self.differs(piece, at, ours[at]);
-                    if !self.may_guess() {
-                        self.sent.gave_up = Some(piece.at);
-                    }
                 }
             },
         }
@@ -531,6 +531,9 @@ impl Comparing {
 
     fn differs(&mut self, piece: &Piece, at: usize, calculated: Frame) {
         let frame = piece.number + at as u64;
+        let since = frame.saturating_sub(5 * u64::from(RATE));
+        let restless = self.sent.holes.iter().rev().take_while(|(at, _)| *at >= since).count() >= RESTLESS;
+        self.sent.gave_up = (restless || !self.may_guess()).then_some(piece.at);
         let seconds = self.life.at + (frame + self.gone(frame)) as f64 / f64::from(RATE);
         self.sent.first = Some(Other {
             frame,
