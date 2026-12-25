@@ -1,0 +1,68 @@
+name: Three programs
+# Two players and the mixer, each one as a program of its own (three/README.md). To try work in progress:
+#   git push origin HEAD:refs/heads/three-check/all/NAME        Linux and Linux ARM
+#   git push origin HEAD:refs/heads/three-check/linux/NAME      Linux only
+# The commit is public from then on. Delete the branch afterwards.
+on:
+  push:
+    branches: ["three-check/**"]
+  pull_request:
+    paths: [three/**, mixer/program/**, mixer/live/src/**, engine/play/src/**, .github/workflows/three.yml]
+permissions:
+  contents: read
+concurrency:
+  group: three-${{ github.ref }}
+  cancel-in-progress: true
+defaults:
+  run:
+    # With this line, a program that fails before a pipe fails the step.
+    shell: bash
+jobs:
+  test:
+    name: ${{ matrix.name }}
+    strategy:
+      fail-fast: false
+      matrix:
+        name: ${{ fromJSON(startsWith(github.ref_name, 'three-check/linux/') && '["Linux"]' || '["Linux","Linux ARM"]') }}
+    # The Raspberry Pi 5 has the same kind of processor as Linux ARM.
+    runs-on: ${{ matrix.name == 'Linux ARM' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+      - run: rustup toolchain install 1.100.1 --profile minimal --component clippy --component rustfmt && rustup default 1.100.1
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: |
+            engine
+            mixer
+          key: ${{ runner.arch }}
+          save-if: ${{ !startsWith(github.ref, 'refs/heads/three-check/') }}
+      - run: python3 three/test_look.py
+      - run: cargo fmt --check -p mixer-program && cargo clippy --locked -p mixer-program --all-targets -- -D warnings
+        if: ${{ !cancelled() }}
+        working-directory: mixer
+      - run: cargo test --locked -p mixer-program --no-fail-fast
+        if: ${{ !cancelled() }}
+        working-directory: mixer
+      - run: cargo fmt --check -p deck-play && cargo clippy --locked -p deck-play --all-targets -- -D warnings
+        if: ${{ !cancelled() }}
+        working-directory: engine
+      - run: cargo test --locked -p deck-play --bins --no-fail-fast
+        if: ${{ !cancelled() }}
+        working-directory: engine
+      - name: Build the three programs
+        if: ${{ !cancelled() }}
+        run: python3 three/run.py --build
+      # Three times, because these machines are shared and each run falls differently.
+      - name: Break them one after the other
+        if: ${{ !cancelled() }}
+        run: |
+          failed=0
+          for round in 1 2 3; do
+            python3 three/run.py --no-build --json "$RUNNER_TEMP/three-$round.json" 2>&1 | tee -a three.txt || failed=1
+          done
+          { echo '```'; cat three.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          exit $failed
+      - name: Everything as JSON
+        if: ${{ !cancelled() }}
+        run: cat "$RUNNER_TEMP"/three-*.json

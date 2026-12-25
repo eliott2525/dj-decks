@@ -249,6 +249,28 @@ mod terminal {
         options.open(path)
     }
 
+    /// A connection to another program on this computer.
+    pub type Socket = std::os::unix::net::UnixStream;
+
+    /// Connects to the program that listens at `path`. Writing to it never waits: what has no room is refused. `room` is
+    /// how many bytes may be on their way. Linux takes twice as many, and needs about half of that for its own notes.
+    pub fn connect(path: &Path, room: usize) -> std::io::Result<Socket> {
+        let socket = Socket::connect(path)?;
+        socket.set_nonblocking(true)?;
+        let room = libc::c_int::try_from(room).unwrap_or(libc::c_int::MAX);
+        // SAFETY: `room` lives as long as the call, and the length is its own.
+        let result = unsafe {
+            libc::setsockopt(
+                socket.as_raw_fd(),
+                libc::SOL_SOCKET,
+                libc::SO_SNDBUF,
+                (&raw const room).cast(),
+                size_of::<libc::c_int>() as libc::socklen_t,
+            )
+        };
+        if result == 0 { Ok(socket) } else { Err(std::io::Error::last_os_error()) }
+    }
+
     /// The terminal gives each key at once and doesn't show it, until this is dropped.
     pub struct KeyByKey(libc::termios);
 
@@ -323,6 +345,13 @@ mod no_terminal {
 
     pub fn open_to_write(path: &Path) -> std::io::Result<File> {
         File::options().create(true).append(true).open(path)
+    }
+
+    /// There is none here.
+    pub type Socket = File;
+
+    pub fn connect(_path: &Path, _room: usize) -> std::io::Result<Socket> {
+        Err(std::io::ErrorKind::Unsupported.into())
     }
 
     pub struct KeyByKey;

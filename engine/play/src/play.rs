@@ -6,6 +6,7 @@ use crate::keys::Keyboard;
 use crate::machine::{self, Busy, Cpu, Watch, percent_of_core};
 use crate::options::{Options, To};
 use crate::outputs::{Taken, write_report};
+use crate::plug::Cable;
 use crate::script::{BUILT_IN, Script};
 use crate::search::Finding;
 use crate::songs::{News, Songs};
@@ -73,6 +74,8 @@ struct Facts {
     problems: Vec<String>,
     /// Why the sound isn't in its file.
     not_saved: Option<String>,
+    /// What the mixer got, when it is a program of its own. Null without one.
+    mixer: Value,
     /// When each song was on the deck.
     placed: Vec<Placed>,
 }
@@ -266,6 +269,7 @@ pub fn play(options: &Options, keys: bool) -> Result<bool, String> {
         "late": facts.late,
         "missing_frames": facts.missing,
         "card_errors": {"xruns": facts.xruns, "other": facts.other_errors},
+        "mixer": facts.mixer,
         "time": time,
         "wake": wake,
         "sections": sections,
@@ -389,6 +393,7 @@ fn play_nowhere(
         notes: Vec::new(),
         problems,
         not_saved: played.not_saved,
+        mixer: Value::Null,
         placed: played.placed,
     })
 }
@@ -452,7 +457,10 @@ fn play_live(
         }
         None => (None, None),
     };
-    let live = Live::new(player, Arc::clone(script), Arc::clone(signs), rate, total, tape, options.priority);
+    let mut live = Live::new(player, Arc::clone(script), Arc::clone(signs), rate, total, tape, options.priority);
+    let (plug, cable) =
+        options.mixer.as_deref().map(|mixer| Cable::start(mixer, rate, block, options.priority)).unzip();
+    live.plug = plug;
     let memory_locked = options.priority > 0 && os::lock_memory();
 
     #[cfg(all(feature = "card", target_os = "linux"))]
@@ -663,6 +671,7 @@ fn play_live(
         notes,
         problems,
         not_saved,
+        mixer: cable.map_or(Value::Null, Cable::finish),
         placed: feeder.placed(),
     })
 }

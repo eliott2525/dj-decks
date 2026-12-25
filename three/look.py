@@ -1,0 +1,134 @@
+"""Looks at what a mixer kept with --save: every piece that came in, and every block that went out."""
+
+import struct
+from array import array
+from collections import namedtuple
+from operator import mul
+
+from tracks import FRAME, RATE
+
+HEAD = 32
+OUTS = 4
+ROOM, PHONES = 0, 2
+# How long a sound needs through the mixer: its reserve for pieces of 256 and blocks of 128, and its limiter. In frames.
+DELAY = 256 + 128 + 24 + 96 + 480 + 72
+
+# `at` is the moment when its last frame arrived, in seconds. All mixers and players share one clock here.
+Piece = namedtuple("Piece", "connection number count at sound")
+# `at` is the moment when the card asked for it. `open` is false when the mixer was silent on purpose.
+Block = namedtuple("Block", "number at count open sound")
+
+
+def _entries(path, width):
+    """Four whole numbers and a sound, again and again. The third number is the count of the frames."""
+    with open(path, "rb") as file:
+        data = memoryview(file.read())
+    at = 0
+    while at + HEAD <= len(data):
+        head = struct.unpack_from("<4Q", data, at)
+        end = at + HEAD + head[2] * width
+        if end > len(data):
+            # A crash cut this one.
+            return
+        yield head, data[at + HEAD : end]
+        at = end
+
+
+def pieces(path, start):
+    """What came in from one player. `start` is when the clock of this mixer was at 0."""
+    return [Piece(a, b, c, start + d / 1e9, sound) for (a, b, c, d), sound in _entries(path, FRAME)]
+
+
+def blocks(path, start):
+    return [Block(a, start + b / 1e9, c, bool(d), sound) for (a, b, c, d), sound in _entries(path, OUTS * 4)]
+
+
+def during(things, since, until):
+    return [one for one in things if since <= one.at < until]
+
+
+def is_silent(block):
+    """Every number is exactly 0."""
+    return not any(array("f", bytes(block.sound)))
+
+
+def in_a_row(came, track):
+    """Checks that these pieces are one stretch of the track: no frame is missing, twice, or changed, and none of the pieces
+    was lost on the way. Gives what is wrong, or None, and from where to where the stretch goes."""
+    if not came:
+        return "nothing came in", None
+    first = expected = None
+    for one in came:
+        place = track.piece(one.sound)
+        if place is None:
+            return f"the piece at {one.at:.3f} s isn't an unchanged part of {track.name}", None
+        if expected is not None and (one.connection, one.number, place) != expected:
+            return f"at {one.at:.3f} s it goes on at frame {place} of {track.name}, and not at {expected[2]}", None
+        first = place if first is None else first
+        expected = (one.connection, one.number + one.count, place + one.count)
+    return None, (first, expected[2])
+
+
+def went_on(before, after, track):
+    """Checks two pieces between which nobody listened: whether the deck played exactly as many frames as it made. Gives what
+    is wrong, or None, and how many frames that were."""
+    places = track.piece(before.sound), track.piece(after.sound)
+    if None in places:
+        return f"one of the two pieces isn't an unchanged part of {track.name}", 0
+    made, played = after.number - before.number, places[1] - places[0]
+    if made != played:
+        return f"it made {made} frames and is {played} further in {track.name}", made
+    return None, made
+
+
+def pace(came):
+    """How much later the last piece came than its number says, in seconds. It is above 0 when a player stood still."""
+    first, last = came[0], came[-1]
+    return (last.at - first.at) - (last.number + last.count - first.number - first.count) / RATE
+
+
+def _side(sound, width, side):
+    return array("f", bytes(sound))[side::width]
+
+
+def heard(out, came, track, output, since, length=2048, around=600):
+    """How much of a track is in an output at this moment: 1 when there is nothing else, and about 0 when it isn't there. Also
+    how many frames it needed to get there. It lays the numbers of the track over those of the output, at every place where
+    they could fit."""
+    window = []
+    for block in during(out, since, since + 0.4):
+        # Only blocks without a hole between them. The pretend card leaves one out when the computer is too busy.
+        window = [*window, block] if window and block.number == window[-1].number + 1 else [block]
+        if sum(one.count for one in window) >= length:
+            break
+    else:
+        raise ValueError(f"there is no stretch of {length} frames without a hole at {since:.3f} s")
+    sound = _side(b"".join(block.sound for block in window), OUTS, output)[:length]
+    # Where the player was at this moment. The piece that came the least late says it best.
+    known = [(one, track.piece(one.sound)) for one in came if abs(one.at - window[0].at) < 0.3]
+    ends = [one.at - (place + one.count) / RATE for one, place in known if place is not None]
+    if not ends:
+        raise ValueError(f"nothing of {track.name} came in at {since:.3f} s")
+    now = round((window[0].at - min(ends)) * RATE)
+    first = max(0, now - DELAY - around)
+    other = _side(track.sound()[first * FRAME : (first + 2 * around + length) * FRAME], 2, 0)
+    energy = sum(x * x for x in sound)
+    if energy == 0:
+        return 0.0, None
+    best, at = 0.0, None
+    for shift in range(len(other) - length):
+        part = other[shift : shift + length]
+        likeness = sum(map(mul, sound, part))
+        if likeness > best:
+            best, at = likeness, shift
+    if at is None:
+        return 0.0, None
+    part = other[at : at + length]
+    return best / (energy * sum(x * x for x in part)) ** 0.5, now - (first + at)
+
+
+def quietest(out, output):
+    """The quietest block of an output, compared with the middle one. A gap or a fade makes it small."""
+    peaks = [max(map(abs, _side(block.sound, OUTS, output)), default=0.0) for block in out]
+    middle = sorted(peaks)[len(peaks) // 2] if peaks else 0.0
+    return min(peaks) / middle if middle else 0.0
