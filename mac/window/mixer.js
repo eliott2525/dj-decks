@@ -310,7 +310,7 @@ app.part('mixer', () => {
     knob(rack, own.gain, 'Gain', deck)
     const turns = app.element('<div class="turns"></div>', rack)
     for (const [key, label] of [['high', 'High'], ['mid', 'Mid'], ['low', 'Low'], ['filter', 'Filter']]) knob(turns, own[key], label, deck)
-    const ride = app.element(`<div class="ride"><div class="fader" role="slider" tabindex="0" aria-orientation="vertical" aria-label="Volume, deck ${name}"><i></i></div>
+    const ride = app.element(`<div class="ride"><div class="fader" role="slider" tabindex="0" aria-orientation="vertical" aria-label="Volume, deck ${name}" title="Volume, deck ${name}"><i></i></div>
       <span class="level" aria-hidden="true"><u hidden></u></span></div>`, rack)
     const fader = ride.firstElementChild
     own.fader.face(value => fader.style.setProperty('--is', value.toFixed(4)))
@@ -346,7 +346,7 @@ app.part('mixer', () => {
     slider(ears.box, phones, 'Headphones volume'),
     slider(mix.box, blend, 'In the headphones: the next song, or the room', { middle: true,
       say: value => !value ? 'Only the next song' : value === 1 ? 'Only the room' : percent(value) + ' room' }),
-  ].map(element => ({ element, title: element.title }))
+  ].map(element => ({ element, title: element.title, name: element.getAttribute('aria-label') }))
   app.element('<small>Room</small>', mix.box)
 
   /* ---------- effects ---------- */
@@ -658,10 +658,10 @@ app.part('mixer', () => {
       show(rule, !!sentence)
       text(rule, sentence)
       const alone = !!output && state.listen !== 'room'
-      for (const { element, title } of apart) {
+      for (const { element, title, name } of apart) {
         mark(element, 'aria-disabled', !alone)
         mark(element, 'tabindex', alone ? 0 : -1)
-        element.title = alone ? title : 'Your headphones hear only what everyone hears. The button with the output changes it.'
+        element.title = alone ? title : name + '. It works after you give the headphones their own sound, at the button with the output.'
       }
       for (const { ear } of strips) ear.title = alone ? 'Hear this deck in the headphones' : 'For the headphones. Now this output plays only the room'
     }

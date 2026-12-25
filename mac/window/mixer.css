@@ -43,6 +43,8 @@
 }
 /* The Mac window ends at 1180. Only a small screen makes it narrower. */
 @media (max-width: 1179px) {
-  #sound .way .slide { width: 44px } #sound .way > small:not(.limits), #late { display: none } #sound > .opens { max-width: 110px }
+  #sound .way .slide { width: 44px } #late { display: none } #sound > .opens { max-width: 110px }
   #effects, #effects .fx { gap: 6px } #effects .slide { width: 40px } #effects .set > span { min-width: 56px }
 }
+/* No Mac has a screen this narrow. */
+@media (max-width: 1023px) { #sound .way > small:not(.limits) { display: none } }
