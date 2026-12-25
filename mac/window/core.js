@@ -135,6 +135,8 @@ const app = (() => {
         takeLists(answer)
         if ('canUndo' in answer) app.canUndo = answer.canUndo
         if (answer.track) takeSong(answer.track)
+        // So many songs came or went.
+        if ('songs' in answer) await app.refresh()
         return answer
       } catch (error) {
         unsaved = error

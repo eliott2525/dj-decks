@@ -223,7 +223,50 @@
     exportStart: async () => ({ ...await scan(), folder: '/Volumes/STICK/Decks', tracks: 24, bytes: 3e8, playlists: 1, failed: [] }),
   }
 
+  /* ---------- where the music is ---------- */
+  // `there` says whether the disk of a folder is connected. `lost` has the folder of a song without a file, when it isn't
+  // the first one. `chosen` is what the panel of the Mac gives: null when it is dismissed, or the look of the program.
+  const music = {
+    folders: count ? [{ place: '/Users/you/Music/Records', songs: tracks.length, there: true, waits: false }] : [],
+    files: [], lost: {}, chosen: { places: [], troubles: [], new: 0, changed: 1 },
+  }
+  const out = new Set(), everything = answers.list
+  async function takes(args) {
+    if (!music.chosen) return null
+    const answer = await scan()
+    if (args.find && !answer.stopped) tracks[args.find].available = true
+    return { ...answer, look: structuredClone(music.chosen) }
+  }
+  Object.assign(answers, {
+    list() {
+      const answer = everything()
+      return { ...answer, tracks: answer.tracks.filter(song => !out.has(song.id)) }
+    },
+    music: () => structuredClone({
+      folders: music.folders, files: music.files,
+      missing: tracks.filter(song => !song.available && !out.has(song.id)).map(({ id, title }) => {
+        const folder = music.lost[id] ?? music.folders[0]?.place ?? null
+        const away = music.folders.some(one => one.place === folder && !one.there)
+        return { id, places: [`${folder ?? ''}/2019/${title}.mp3`], folder, away }
+      }),
+    }),
+    choose: takes, dropped: takes,
+    takeOut({ ids }) {
+      for (const id of ids) out.add(id)
+      undo.push(() => { for (const id of ids) out.delete(id); return { ...lists(), songs: ids.length } })
+      return { ...lists(), songs: ids.length }
+    },
+    leave({ place }) {
+      const before = music.folders.length + music.files.length
+      music.folders = music.folders.filter(one => one.place !== place)
+      music.files = music.files.filter(one => one.place !== place)
+      if (before === music.folders.length + music.files.length) fail('This isn’t in the library.')
+      return { songs: 0 }
+    },
+  })
+
   window.pretend = { tracks, desk, answers, tell, asks: [], slow: 0 }
+  Object.assign(window.pretend, { music })
   const transport = {
     async postMessage(raw) {
       const { session: from, number, op, args } = JSON.parse(raw)
