@@ -120,7 +120,7 @@ impl Sound for Hum {
             let mut z = (self.seed.rotate_left(32) ^ self.at).wrapping_mul(0x9E37_79B9_7F4A_7C15);
             z = (z ^ (z >> 32)).wrapping_mul(0xD6E8_FEB8_6659_FD93);
             z ^= z >> 32;
-            let side = |bits: u64| (bits as u32 as f32 / 4_294_967_296.0 - 0.5) * 0.6;
+            let side = |bits: u64| (bits as u32 as f32 / 4_294_967_296.0 - 0.5) * 1.2;
             let turn = (self.at % 480) as f32 / 480.0;
             // A tone of 100 Hz made of straight lines.
             let tone = 1.6 * ((turn - 0.5).abs() - 0.25);

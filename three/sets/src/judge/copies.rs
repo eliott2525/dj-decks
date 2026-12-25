@@ -8,14 +8,16 @@
 //! - A **twin for the headphones** exists while Blend is at 0. Channels without Cue have other numbers there, and everything
 //!   that belongs to the room stands elsewhere. The headphones must not notice.
 //!
-//! All of it runs on a thread of its own, some blocks behind.
+//! All of it runs on threads of its own, some blocks behind. Three of them are the quickest way through one long set. One needs
+//! less work in all, because each thread has a copy, so it is better when many sets run side by side.
 
 use super::{Found, Wrong};
 use crate::dice::Dice;
 use mixer_core::{CEILING, Channel, Control, Frame, HEADROOM, Listen, Mixer, Move, Outputs, SILENCE};
 use mixer_live::Nanos;
 use mixer_program::OUTS;
-use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
+use std::sync::Arc;
+use std::sync::mpsc::{SyncSender, sync_channel};
 use std::thread::JoinHandle;
 
 /// Blocks that go to the other thread in one go, and how many such parcels may wait there.
@@ -62,11 +64,30 @@ pub(super) struct Parcel {
     out: Vec<f32>,
 }
 
+#[derive(Clone)]
 enum Work {
     /// A new mixer program begins.
     Mixer,
-    Blocks(Parcel),
+    Blocks(Arc<Parcel>),
 }
+
+/// What one of the threads looks at.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Share {
+    /// The bits, the zeros, the limiters, and the room while both sliders are open.
+    itself: bool,
+    /// The twins for a closed slider of A and of B.
+    room: [bool; 2],
+    ears: bool,
+}
+
+const ALL: Share = Share { itself: true, room: [true; 2], ears: true };
+const NONE: Share = Share { itself: false, room: [false; 2], ears: false };
+const SHARES: [Share; 3] = [
+    Share { itself: true, room: [true, false], ..NONE },
+    Share { room: [false, true], ..NONE },
+    Share { ears: true, ..NONE },
+];
 
 /// What the copies have found. Each list has the moments of the first mistakes.
 #[derive(Debug, Default)]
@@ -89,55 +110,84 @@ pub(super) struct Findings {
     pub twins: u64,
 }
 
+impl Findings {
+    /// Each kind of mistake was looked for by one thread only, apart from the leaks.
+    fn join(mut self, other: Findings) -> Findings {
+        let found = [
+            (&mut self.bits, other.bits),
+            (&mut self.leaks, other.leaks),
+            (&mut self.ears_in_room, other.ears_in_room),
+            (&mut self.room_in_ears, other.room_in_ears),
+            (&mut self.not_zero, other.not_zero),
+            (&mut self.loud, other.loud),
+            (&mut self.limiter, other.limiter),
+        ];
+        for (all, more) in found {
+            all.count += more.count;
+            all.first.extend(more.first);
+            all.first.sort();
+        }
+        self.loudest = self.loudest.max(other.loudest);
+        let sums = |all: &mut [u64], more: &[u64]| all.iter_mut().zip(more).for_each(|(all, more)| *all += more);
+        sums(&mut self.looked, &other.looked);
+        sums(&mut self.zeros, &other.zeros);
+        sums(&mut self.held, &other.held);
+        self.frames += other.frames;
+        self.twins += other.twins;
+        self
+    }
+}
+
 /// The end that the judge holds.
 #[derive(Debug)]
 pub(super) struct Copies {
-    to: Option<SyncSender<Work>>,
-    empty: Receiver<Parcel>,
-    thread: JoinHandle<Findings>,
+    threads: Vec<(SyncSender<Work>, JoinHandle<Findings>)>,
     now: Parcel,
 }
 
 impl Copies {
-    pub fn start(rate: u32, wrong: Option<Wrong>) -> Copies {
-        let (to, from) = sync_channel(PARCELS);
-        let (back, empty) = sync_channel(PARCELS + 2);
-        let thread = std::thread::spawn(move || {
-            let mut desk = Desk::new(rate, wrong.clone());
-            let mut findings = Findings::default();
-            for work in from {
-                match work {
-                    Work::Mixer => desk = Desk::new(rate, wrong.clone()),
-                    Work::Blocks(mut parcel) => {
-                        desk.parcel(&parcel, &mut findings);
-                        parcel.heads.clear();
-                        parcel.turns.clear();
-                        parcel.sound.iter_mut().for_each(Vec::clear);
-                        parcel.out.clear();
-                        let _ = back.try_send(parcel);
+    pub fn start(rate: u32, wrong: Option<Wrong>, quick: bool) -> Copies {
+        let shares: &[Share] = if quick { &SHARES } else { &[ALL] };
+        let start = |share: &Share| {
+            let (to, from) = sync_channel(PARCELS);
+            let (share, wrong) = (*share, wrong.clone());
+            let thread = std::thread::spawn(move || {
+                let mut desk = Desk::new(rate, wrong.clone(), share);
+                let mut findings = Findings::default();
+                for work in from {
+                    match work {
+                        Work::Mixer => desk = Desk::new(rate, wrong.clone(), share),
+                        Work::Blocks(parcel) => desk.parcel(&parcel, &mut findings),
                     }
                 }
-            }
-            findings
-        });
-        Copies { to: Some(to), empty, thread, now: Parcel::default() }
+                findings
+            });
+            (to, thread)
+        };
+        Copies { threads: shares.iter().map(start).collect(), now: Parcel::default() }
     }
 
-    fn send(&mut self, work: Work) {
-        if let Some(to) = &self.to {
-            to.send(work).expect("the copies of the mixer have ended too early");
+    fn send(&mut self, work: &Work) {
+        for (to, _) in &self.threads {
+            to.send(work.clone()).expect("the copies of the mixer have ended too early");
         }
     }
 
     fn pack(&mut self) {
-        let next = self.empty.try_recv().unwrap_or_default();
+        let n = self.now.out.len();
+        let next = Parcel {
+            heads: Vec::with_capacity(PARCEL),
+            turns: Vec::new(),
+            sound: [Vec::with_capacity(n / OUTS), Vec::with_capacity(n / OUTS)],
+            out: Vec::with_capacity(n),
+        };
         let full = std::mem::replace(&mut self.now, next);
-        self.send(Work::Blocks(full));
+        self.send(&Work::Blocks(Arc::new(full)));
     }
 
     pub fn mixer(&mut self) {
         self.pack();
-        self.send(Work::Mixer);
+        self.send(&Work::Mixer);
     }
 
     /// `turns` are the controls that this block found elsewhere than the one before, in the order of `Control::ALL`.
@@ -155,8 +205,12 @@ impl Copies {
 
     pub fn finish(mut self) -> Findings {
         self.pack();
-        self.to = None;
-        self.thread.join().expect("the copies of the mixer have failed")
+        let threads = std::mem::take(&mut self.threads);
+        let done = threads.into_iter().map(|(to, thread)| {
+            drop(to);
+            thread.join().expect("the copies of the mixer have failed")
+        });
+        done.reduce(Findings::join).unwrap_or_default()
     }
 }
 
@@ -317,6 +371,7 @@ struct Stands {
 
 struct Desk {
     rate: u32,
+    share: Share,
     copy: Copy,
     stands: [Stands; CONTROLS],
     for_room: [Option<Twin>; 2],
@@ -332,10 +387,11 @@ struct Desk {
 }
 
 impl Desk {
-    fn new(rate: u32, wrong: Option<Wrong>) -> Desk {
+    fn new(rate: u32, wrong: Option<Wrong>, share: Share) -> Desk {
         let room = || Room { room: Vec::new(), phones: Vec::new(), out: Vec::new() };
         Desk {
             rate,
+            share,
             copy: Copy::new(rate, wrong),
             stands: Control::ALL.map(|c| Stands { value: c.range().1, since: 0 }),
             for_room: [None, None],
@@ -398,22 +454,8 @@ impl Desk {
         }
         self.copy.block(head, sound, mine);
         let mine = &mine.out[..n * OUTS];
-        found.frames += n as u64;
-
-        // What the card got.
-        let first = if head.stale {
-            out.iter().position(|x| *x != 0.0)
-        } else {
-            out.iter().zip(mine).position(|(x, y)| x.to_bits() != y.to_bits())
-        };
-        if let Some(at) = first {
-            let what = || format!("output {} frame {}: {} in place of {}", at % OUTS + 1, at / OUTS, out[at], mine[at]);
-            found.bits.add(head.now, what);
-        }
-        let peak = out.iter().fold(0.0_f32, |peak, x| if x.is_finite() { peak.max(x.abs()) } else { f32::INFINITY });
-        found.loudest = found.loudest.max(peak);
-        if peak > CEILING {
-            found.loud.add(head.now, || format!("{peak}"));
+        if self.share.itself {
+            Desk::look_at_card(head, mine, out, found);
         }
 
         // The twins. They are compared with the copy, so that a fault after the mixer isn't called a leak: it is found above.
@@ -445,8 +487,29 @@ impl Desk {
                 found.room_in_ears.add(head.now, || format!("frame {at}"));
             }
         }
-        self.look_at_zeros(head, out, found);
-        self.look_at_limiters(head, found);
+        if self.share.itself {
+            self.look_at_zeros(head, out, found);
+            self.look_at_limiters(head, found);
+        }
+    }
+
+    /// What the card got, against what the copy has made.
+    fn look_at_card(head: &Head, mine: &[f32], out: &[f32], found: &mut Findings) {
+        found.frames += head.frames as u64;
+        let first = if head.stale {
+            out.iter().position(|x| *x != 0.0)
+        } else {
+            out.iter().zip(mine).position(|(x, y)| x.to_bits() != y.to_bits())
+        };
+        if let Some(at) = first {
+            let what = || format!("output {} frame {}: {} in place of {}", at % OUTS + 1, at / OUTS, out[at], mine[at]);
+            found.bits.add(head.now, what);
+        }
+        let peak = out.iter().fold(0.0_f32, |peak, x| if x.is_finite() { peak.max(x.abs()) } else { f32::INFINITY });
+        found.loudest = found.loudest.max(peak);
+        if peak > CEILING {
+            found.loud.add(head.now, || format!("{peak}"));
+        }
     }
 
     /// Before the turns of a block are made: which twins it needs.
@@ -459,7 +522,7 @@ impl Desk {
         for (i, c) in Channel::ALL.into_iter().enumerate() {
             if self.is_shut(Slider(c), 0) {
                 none = false;
-                if self.for_room[i].is_none() {
+                if self.for_room[i].is_none() && self.share.room[i] {
                     let free = ears | bits(knobs(c)) | bits([Echo(c), Reverb(c)]);
                     self.for_room[i] = Some(Twin::new(&self.copy, [i == 0, i == 1], free, self.seed));
                     (self.seed, found.twins) = (self.seed + 1, found.twins + 1);
@@ -468,14 +531,14 @@ impl Desk {
                 self.for_room[i] = None;
             }
         }
-        if !none {
+        if !none || !self.share.itself {
             self.for_side = None;
         } else if self.for_side.is_none() {
             self.for_side = Some(Twin::new(&self.copy, [false; 2], ears, self.seed));
             (self.seed, found.twins) = (self.seed + 1, found.twins + 1);
         }
 
-        if !self.is_shut(Blend, 0) {
+        if !self.share.ears || !self.is_shut(Blend, 0) {
             self.for_ears = None;
             return;
         }
@@ -529,8 +592,8 @@ impl Desk {
             if held < 1.0 {
                 found.held[i] += head.frames as u64;
             }
-            // The light falls slowly, so it is never below what the limiter has just seen.
-            if light * HEADROOM > CEILING {
+            // The light falls by less than a hundredth in a block, so it still shows what the limiter has just seen.
+            if light * HEADROOM > CEILING * 0.99 {
                 self.under[i] = frame;
             } else if held < 1.0 && frame > self.under[i] + LIMITER_RESTS_MS * u64::from(self.rate) / 1000 {
                 found.limiter.add(head.now, || format!("{held} left, and the light is at {light}"));
