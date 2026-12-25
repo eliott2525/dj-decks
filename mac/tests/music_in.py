@@ -342,6 +342,8 @@ async def owner(browser, root):
             # The next question is drawn a moment later, so wait for the button that belongs to it.
             sure = {'Check key': 'It’s ', 'Check beats': 'It’s right', 'Check first beat': 'It’s right'}.get(note)
             if sure:
+                # The button of the next question can stand in the same place, and a double-click is one click.
+                await page.wait_for_timeout(600)
                 await pop.get_by_text(sure).click()
             else:
                 # The deck does this: the owner puts the first beat of a bar under the line there.

@@ -26,9 +26,17 @@ def folders(page):
     return page.get_by_role('dialog', name='Folders')
 
 
-def to_check(page, n):
-    expect(page.locator('#folders')).to_have_attribute('aria-label', f'Folders, {n} to check')
-    expect(page.locator('#folders i')).to_be_visible()
+def no_file(page, n):
+    """So many songs have lost their file, and the sidebar says it under “Folders”."""
+    words = f'{n} file{"" if n == 1 else "s"} missing'
+    expect(page.locator('#folders')).to_have_attribute('aria-label', f'Folders, {words}' if n else 'Folders')
+    if n:
+        expect(page.locator('#folders small')).to_have_text(words)
+    expect(page.locator('#folders small')).to_be_visible(visible=bool(n))
+
+
+def unsure(page, n):
+    until(page, f'app.doubts().length === {n}')
 
 
 def doubt(page, song, *issues):
@@ -47,6 +55,11 @@ def question(page, song):
     }""", song)
     page.locator('#at').click()
     return page.locator('#question')
+
+
+def pause(page):
+    """Two clicks on the same place within half a second are one double-click. A hand that means two is slower."""
+    page.wait_for_timeout(600)
 
 
 def said(page):
@@ -135,6 +148,7 @@ def test_stop_and_go_on(page):
     # Song 7 waits for its analysis and song 8 for the model.
     line(page, 'Stopped', '2 songs wait')
     before = len(asked(page, 'continue'))
+    pause(page)
     page.get_by_role('button', name='Go on preparing music').click()
     until(page, f"pretend.asks.filter(([op]) => op === 'continue').length === {before + 1}")
     assert asked(page, 'continue')[-1] == {'look': True}
@@ -259,7 +273,7 @@ def test_a_folder_leaves_while_music_is_prepared(page):
 
 def test_a_song_without_a_file_is_found_again(page):
     # Song 6 has no file.
-    to_check(page, 2)
+    no_file(page, 1)
     dialog = folders(page)
     title = page.evaluate('app.songs.get("6").title')
     expect(dialog).to_contain_text('1 song without a file')
@@ -270,7 +284,7 @@ def test_a_song_without_a_file_is_found_again(page):
     assert asked(page, 'choose') == [{'find': '6'}]
     expect(said(page)).to_have_text(f'“{title}” is back.', timeout=8000)
     expect(dialog).not_to_contain_text('without a file')
-    to_check(page, 1)
+    no_file(page, 0)
 
 
 def test_a_song_without_a_file_is_taken_out_and_comes_back(page):
@@ -283,7 +297,7 @@ def test_a_song_without_a_file_is_taken_out_and_comes_back(page):
     page.evaluate("app.change('undo', {})")
     until(page, 'app.songs.has("6")')
     expect(dialog).to_contain_text('1 song without a file')
-    to_check(page, 2)
+    no_file(page, 1)
 
 
 def test_a_song_whose_place_nobody_knows(page):
@@ -300,6 +314,63 @@ def test_a_song_whose_place_nobody_knows(page):
     expect(page.get_by_role('dialog', name=title)).to_contain_text('Decks doesn’t know where it was.')
 
 
+def test_a_double_click_takes_one_song_out(page):
+    missing(page, '61', '62')
+    dialog = folders(page)
+    no_file(page, 3)
+    titles = page.evaluate("Object.fromEntries(['6', '61', '62'].map(id => [id, app.songs.get(id).title]))")
+    # The program answers at once, so another song is under the finger when it comes down again.
+    dialog.get_by_role('button', name=f'Take {titles["6"]} out of the library').hover()
+    box = dialog.get_by_role('button', name=f'Take {titles["6"]} out of the library').bounding_box()
+    at = box['x'] + box['width'] / 2, box['y'] + box['height'] / 2
+    page.mouse.click(*at)
+    until(page, '!app.songs.has("6")')
+    page.mouse.click(*at, click_count=2)
+    expect(said(page)).to_have_text(f'“{titles["6"]}” taken out. ⌘Z brings it back.')
+    no_file(page, 2)
+    assert asked(page, 'takeOut') == [{'ids': ['6']}]
+    # Now it takes its time. One double-click, and one more click that comes too late to belong to it.
+    page.evaluate("""() => {
+      const takeOut = pretend.answers.takeOut
+      pretend.answers.takeOut = async args => { await new Promise(next => setTimeout(next, 1500)); return takeOut(args) }
+    }""")
+    button = dialog.get_by_role('button', name=f'Take {titles["61"]} out of the library')
+    button.dblclick()
+    page.wait_for_timeout(700)
+    button.click()
+    expect(said(page)).to_have_text(f'“{titles["61"]}” taken out. ⌘Z brings it back.')
+    no_file(page, 1)
+    page.wait_for_timeout(300)
+    assert asked(page, 'takeOut') == [{'ids': ['6']}, {'ids': ['61']}]
+    page.evaluate("app.change('undo', {}).then(() => app.change('undo', {}))")
+    until(page, 'app.songs.has("6") && app.songs.has("61")')
+    no_file(page, 3)
+
+
+@opens(before=HELD)
+def test_a_double_click_is_one_click_everywhere_else(page):
+    add(page).dblclick()
+    until(page, 'looks.length === 1')
+    page.evaluate("step('Analysing', 3, 90)")
+    before = len(asked(page, 'continue'))
+    # “Go on” stands where “Stop” was.
+    page.get_by_role('button', name='Stop preparing music').dblclick()
+    page.evaluate('finish({}, { stopped: true })')
+    expect(page.get_by_role('button', name='Go on preparing music')).to_be_visible()
+    page.wait_for_timeout(200)
+    assert (len(asked(page, 'choose')), len(asked(page, 'cancel')), len(asked(page, 'continue'))) == (1, 1, before)
+    page.locator('#folders').dblclick()
+    dialog = page.get_by_role('dialog', name='Folders')
+    expect(dialog).to_be_visible()
+    dialog.get_by_role('button', name='Forget the folder Records').dblclick()
+    expect(dialog.get_by_role('button', name='Keep')).to_be_visible()
+    assert not asked(page, 'leave')
+    dialog.get_by_role('button', name='Forget', exact=True).dblclick()
+    until(page, "pretend.asks.some(([op]) => op === 'leave')")
+    page.wait_for_timeout(200)
+    assert len(asked(page, 'leave')) == 1
+
+
 def test_an_undo_right_after_taking_out(page):
     """Both within a quarter of a second, so the number of missing songs is the same as before."""
     dialog = folders(page)
@@ -311,14 +382,14 @@ def test_an_undo_right_after_taking_out(page):
     }""")
     page.wait_for_timeout(600)
     expect(dialog).to_contain_text('1 song without a file')
-    to_check(page, 2)
+    no_file(page, 1)
 
 
 def test_a_song_that_the_folders_know_before_the_list(page):
     """The answer about the missing songs comes first, and the list with the song in it a moment later."""
     dialog = folders(page)
     expect(dialog).to_contain_text('1 song without a file')
-    to_check(page, 2)
+    no_file(page, 1)
     page.evaluate("""async () => {
       const soon = ms => new Promise(next => setTimeout(next, ms))
       document.querySelector('[data-key="out 6"]').click()
@@ -332,25 +403,25 @@ def test_a_song_that_the_folders_know_before_the_list(page):
       await app.refresh()
     }""")
     expect(dialog).to_contain_text('1 song without a file')
-    to_check(page, 2)
+    no_file(page, 1)
 
 
 def test_a_click_counts_while_songs_arrive(page):
     """The panel isn't drawn again under a finger that is down."""
     dialog = folders(page)
-    to_check(page, 2)
+    unsure(page, 1)
     button = dialog.get_by_role('button', name='Forget the folder Records')
     button.hover()
     page.mouse.down()
     doubt(page, '20', 'No steady beat found.')
-    to_check(page, 3)
+    unsure(page, 2)
     page.mouse.up()
     expect(dialog.get_by_role('button', name='Keep')).to_be_visible()
     expect(dialog).to_contain_text('2 songs to check')
     dialog.get_by_role('heading', name='Where your music is').hover()
     page.mouse.down()
     doubt(page, '21', 'No steady beat found.')
-    to_check(page, 4)
+    unsure(page, 3)
     expect(dialog).to_contain_text('2 songs to check')
     page.mouse.up()
     expect(dialog).to_contain_text('3 songs to check')
@@ -365,8 +436,8 @@ def test_a_disk_that_is_away_is_not_a_wall_of_missing_songs(page):
     until(page, "pretend.asks.some(([op]) => op === 'music')")
     dialog = folders(page)
     expect(dialog).to_contain_text('60 songs wait for it. Connect its disk, or find the folder.')
-    # Only song 6 and the doubt about song 3.
-    to_check(page, 2)
+    # Only song 6. The disk brings the others back by itself.
+    no_file(page, 1)
     expect(dialog).to_contain_text('1 song without a file')
     picture(page, 'away')
     # The folder has another name now. All of its songs are found with one choice, and the old name leaves by itself.
@@ -408,6 +479,7 @@ def test_a_song_with_wrong_beats_opens_on_a_free_deck(page):
     expect(dialog).to_be_visible()
     page.evaluate("app.press(0, 'play')")
     until(page, 'app.decks[0].busy')
+    pause(page)
     dialog.get_by_role('button', name=f'Look at the beat lines of {title} on a deck').click()
     until(page, 'app.decks[1]?.id === "3"')
     assert deck(page, 0)['busy']
@@ -571,6 +643,32 @@ def test_nothing_is_cut_in_a_narrow_window(page):
     picture(page, 'narrow')
     for words in (page.locator('#add span'), row.locator('b')):
         assert words.evaluate('words => words.scrollWidth <= words.clientWidth'), words.text_content()
+
+
+def test_the_sidebar_says_that_files_are_missing(page):
+    """In words, close to “Folders”, and nothing beside it moves."""
+    place = "element => { const { left, right, top, bottom } = element.getBoundingClientRect(); return { left, right, top, bottom } }"
+    texts = "element => { const range = document.createRange(); range.selectNodeContents(element.firstChild); const { left, right, top, bottom } = range.getBoundingClientRect(); return { left, right, top, bottom } }"
+    word, note, music, side = page.locator('#folders'), page.locator('#folders small'), page.locator('#add span'), page.locator('#side')
+    for width, height in ((1440, 900), (1180, 760)):
+        page.set_viewport_size({'width': width, 'height': height})
+        page.evaluate("pretend.tracks[6].available = true; for (let id = 1000; id < 2203; id++) pretend.tracks[id].available = true; app.refresh()")
+        no_file(page, 0)
+        before = [one.evaluate(texts) for one in (word, music)]
+        page.evaluate("pretend.tracks[6].available = false; app.refresh()")
+        no_file(page, 1)
+        picture(page, f'missing-{width}')
+        page.evaluate("for (let id = 1000; id < 2203; id++) pretend.tracks[id].available = false; app.refresh()")
+        expect(note).to_have_text('1,204 files missing')
+        assert [one.evaluate(texts) for one in (word, music)] == before
+        small, edge = note.evaluate(texts), side.evaluate(place)
+        assert small['right'] <= edge['right'] - 8 and small['left'] >= edge['left'] + 8, (small, edge)
+        # Close under its word, and clear of “Add music”.
+        assert -3 <= small['top'] - before[0]['bottom'] <= 6, (small, before)
+        assert small['top'] >= before[1]['bottom'] - 4 or small['left'] >= before[1]['right'], (small, before)
+        assert small['bottom'] <= page.locator('#in').evaluate(place)['bottom'], small
+    note.click()
+    expect(page.get_by_role('dialog', name='Folders')).to_contain_text('1,204 songs without a file')
 
 
 def test_the_space_bar_stays_play_after_a_click(page):

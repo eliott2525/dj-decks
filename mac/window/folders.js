@@ -36,6 +36,25 @@ app.part('folders', () => {
     return [...found]
   }
 
+  // A double-click is one click. Its second half would ask twice, or meet the button of the next song, which moved up.
+  const SAME = 500
+  let clicked = { at: -SAME, x: 0, y: 0 }
+  function press(element, act) {
+    element.onclick = ({ detail, timeStamp: at, clientX: x, clientY: y }) => {
+      const second = detail && at - clicked.at < SAME && Math.hypot(x - clicked.x, y - clicked.y) < 6
+      if (detail) clicked = { at, x, y }
+      if (!second) act()
+    }
+  }
+  // The songs, places and answers of changes that the program hasn't answered yet. Nothing is asked for twice.
+  const sending = new Set()
+  async function once(names, change) {
+    const mine = names.filter(name => !sending.has(name))
+    if (!mine.length) return null
+    for (const name of mine) sending.add(name)
+    try { return await change(mine) } catch { return null } finally { for (const name of mine) sending.delete(name) }
+  }
+
   /* ---------- the sidebar ---------- */
 
   // It stands above the button, which stays: more music can be added while the first is prepared.
@@ -44,7 +63,7 @@ app.part('folders', () => {
   // Only where a new part begins. A screen reader would read each number.
   const spoken = app.element('<p class="unseen" role="status"></p>', box)
   const [add, open] = app.element(`<div class="pair"><button id="add" tabindex="0">${FOLDER}<span class="cut">Add music</span></button>
-    <button id="folders" tabindex="0" aria-haspopup="dialog" aria-expanded="false">Folders<i hidden></i></button></div>`, box).children
+    <button id="folders" tabindex="0" aria-haspopup="dialog" aria-expanded="false">Folders<small hidden></small></button></div>`, box).children
   const [words, how, toggle, far] = job.children
 
   // `calls` are the looks that haven't answered, and `asked` those of them that the owner waits for. `halted`: the owner
@@ -77,11 +96,11 @@ app.part('folders', () => {
     drawFirst()
   }
 
-  toggle.onclick = () => {
+  press(toggle, () => {
     if (run.halted && !run.stage && !run.listening) return quietly()
     run.halted = true
     app.call('cancel').catch(error => app.say(error.message))
-  }
+  })
 
   // Counts what there is to do, not more than four times in a second: while Decks prepares, songs change all the time.
   let tallies = 0, came = false
@@ -115,12 +134,13 @@ app.part('folders', () => {
   }
 
   function drawCount() {
-    // Songs on a disk that isn't connected come back with it.
-    const here = music.missing.filter(one => !one.away && app.songs.get(one.id)?.available === false)
-    const all = here.length + doubts.length
-    open.lastElementChild.hidden = !all
-    open.title = all ? `${count(all)} to check` : ''
-    open.setAttribute('aria-label', all ? `Folders, ${count(all)} to check` : 'Folders')
+    // Songs on a disk that isn't connected come back with it. The list itself counts the songs to check.
+    const n = music.missing.filter(one => !one.away && app.songs.get(one.id)?.available === false).length
+    const note = open.lastElementChild, words = n ? files(n) + ' missing' : ''
+    text(note, words)
+    note.hidden = !n
+    open.title = n ? n === 1 ? 'Find it, or take its song out' : 'Find them, or take their songs out' : ''
+    open.setAttribute('aria-label', n ? 'Folders, ' + words : 'Folders')
   }
 
   let asking = null, afresh = false
@@ -212,7 +232,7 @@ app.part('folders', () => {
     return answer
   }
   const choose = () => bring('choose')
-  add.onclick = choose
+  press(add, choose)
   addEventListener('decks-open', choose)
 
   // Finder holds something over the window, or it was dropped. The native part keeps the paths for the program.
@@ -269,7 +289,7 @@ app.part('folders', () => {
     text(more, now[1])
     button.hidden = !now[2]
     text(button, now[2] ?? '')
-    button.onclick = now[3]
+    press(button, now[3])
   }
 
   /* ---------- what is wrong with a file ---------- */
@@ -318,7 +338,7 @@ app.part('folders', () => {
     element.textContent = name
     element.dataset.key = key
     if (label) element.setAttribute('aria-label', label)
-    element.onclick = act
+    press(element, act)
     return element
   }
 
@@ -338,6 +358,7 @@ app.part('folders', () => {
     return select
   }
   const correct = (id, field, value) => app.change('edit', { id, field, value }).then(tally, () => {})
+  const confirm = (id, field, value) => once([field + id], () => correct(id, field, value))
   const setKey = (id, value) => correct(id, value ? 'key' : 'resetKey', value)
 
   // An empty deck before one with a song, and one that plays only when both do. The core says no then.
@@ -352,10 +373,10 @@ app.part('folders', () => {
   function answers(song, about, right, deck) {
     const { id, title, key, grid } = song
     if (about === 'key') {
-      return [keys(song), ...right && key ? [button('It’s ' + key, 'right key ' + id, () => setKey(id, song.wheel), `The key of ${title} is ${key}`)] : []]
+      return [keys(song), ...right && key ? [button('It’s ' + key, 'right key ' + id, () => confirm(id, 'key', song.wheel), `The key of ${title} is ${key}`)] : []]
     }
     return [button(deck === undefined ? 'Look on a deck' : 'Look on deck ' + 'AB'[deck], 'deck ' + id, () => openOn(id, deck), `Look at the beat lines of ${title} on a deck`),
-      ...right && grid ? [button('It’s right', 'right beats ' + id, () => correct(id, 'grid', grid), `The beat lines of ${title} are right`)] : []]
+      ...right && grid ? [button('It’s right', 'right beats ' + id, () => confirm(id, 'grid', grid), `The beat lines of ${title} are right`)] : []]
   }
 
   // The keys belong to what is open, and not to the decks. Only while nothing in it was chosen, the space bar is Play.
@@ -493,7 +514,7 @@ app.part('folders', () => {
 
     /* places */
 
-    async function forget(place) {
+    const forget = place => once([place], async () => {
       leaving = null
       // A look that goes on would bring it back. The AI model gives way by itself.
       const went = run.stage
@@ -509,7 +530,7 @@ app.part('folders', () => {
       }
       await ask()
       if (went) quietly()
-    }
+    })
 
     // The same music, in a place with another name. `id` is one of the songs from there.
     async function find(id, place) {
@@ -529,9 +550,9 @@ app.part('folders', () => {
       else if (!answer.stopped) app.say(`“${name}” isn’t there. Choose another place.`)
     }
 
-    async function takeOut(ids) {
-      const single = ids.length === 1, name = title(ids[0])
-      const answer = await app.change('takeOut', { ids }).catch(() => null)
+    async function takeOut(all) {
+      const single = all.length === 1, name = title(all[0])
+      const answer = await once(all, ids => app.change('takeOut', { ids }))
       if (!answer) return
       app.say(`${single ? `“${name}”` : songs(answer.songs)} taken out. ⌘Z brings ${single ? 'it' : 'them'} back.`)
       ask()
@@ -638,7 +659,7 @@ app.part('folders', () => {
           button('Find', 'find ' + one, () => find(one)), ...at && !at.away ? [button('Take out', 'out ' + one, () => takeOut([one]))] : []], at?.places[0]))
       }
       rows.push(row('Key', song.keyEdited ? 'You have set it' : song.key ? 'Decks found it' : song.waiting === 'analysis' ? 'Decks still looks for it' : 'Decks found none',
-        song.available ? [keys(song), ...song.keyEdited ? [button('Reset', 'reset ' + one, () => setKey(one, null), 'Back to the key that Decks found')] : []] : []))
+        song.available ? [keys(song), ...song.keyEdited ? [button('Reset', 'reset ' + one, () => confirm(one, 'resetKey'), 'Back to the key that Decks found')] : []] : []))
       rows.push(row('Beats', song.gridEdited ? 'You have set them' : song.grid ? `${+song.grid.bpm.toFixed(2)} BPM, found by Decks` : 'Decks found none', song.available ? answers(song, 'beats', !song.gridEdited && questions(song).some(one => one.about === 'beats' && one.right)) : []))
       const issues = song.available ? song.issues : []
       return [part(song.artist, issues.join(' '), rows)]
@@ -710,7 +731,7 @@ app.part('folders', () => {
     return { open: show, close: shut, draw, isOpen }
   })()
 
-  open.onclick = () => panel.isOpen() ? panel.close() : panel.open()
+  press(open, () => panel.isOpen() ? panel.close() : panel.open())
   // What the library knows of one song, and its key to correct. For the menu of a song.
   app.about = id => { if (app.songs.has(id)) panel.open(id) }
 })
