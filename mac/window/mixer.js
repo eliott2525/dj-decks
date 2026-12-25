@@ -453,9 +453,19 @@ app.part('mixer', () => {
       draw()
     }
     for (const one of [opener, late]) button(one, () => pop(!up))
-    // Before the thing under the hand gets the press. It works as well.
-    document.addEventListener('pointerdown', event => {
-      if (up && ![page, opener, late].some(one => one.contains(event.target))) pop(false)
+    // A press elsewhere closes this, before the thing under the hand gets it. It works as well. Only the second half of a
+    // double-click doesn't: this is lower after the first one, or closed, and a deck under it would jump to another place.
+    let last = { at: -Infinity }, second = false
+    for (const type of ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click', 'dblclick']) addEventListener(type, event => {
+      if (type === 'pointerdown') {
+        const { clientX: x, clientY: y } = event, inside = page.contains(event.target)
+        second = !inside && now() - last.at < 500 && Math.hypot(x - last.x, y - last.y) < 8
+        if (inside) last = { at: now(), x, y }
+        else if (up && !second && !opener.contains(event.target) && !late.contains(event.target)) pop(false)
+      }
+      if (!second) return
+      event.preventDefault()
+      event.stopImmediatePropagation()
     }, true)
     addEventListener('keydown', event => {
       if (event.key !== 'Escape' || !up) return
