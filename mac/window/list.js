@@ -161,8 +161,9 @@ app.part('list', () => {
       const left = names.filter(name => chosen.has(name))
       chosen = new Set(left.length && touched ? left : names.slice(at, at + 1))
     } else {
-      // A song that the hand has chosen stays chosen in another order, and after the search.
-      const kept = before?.open === want.open && !want.words && !want.check && touched
+      // A song that the hand has chosen stays chosen in another order, after the search, and when more letters come.
+      const goes = !want.words || (before?.words && want.words.startsWith(before.words))
+      const kept = before?.open === want.open && goes && !want.check && touched
       const back = !kept && !want.words && !want.check && (before?.open !== want.open || before.words || before.check) ? places.get(want.open) : null
       at = kept ? names.indexOf(name) : back ? names.indexOf(back.name) : -1
       touched = at >= 0 && (kept || back.touched)
@@ -182,7 +183,8 @@ app.part('list', () => {
     const open = app.playlist(), many = chosen.size > 1
     text(title, open?.name ?? 'All music')
     title.title = open?.name ?? ''
-    text($('count'), many ? `${chosen.size.toLocaleString()} of ${ids.length.toLocaleString()} chosen`
+    // Before the first answer, nobody knows how many songs there are.
+    text($('count'), !shown ? '' : many ? `${chosen.size.toLocaleString()} of ${ids.length.toLocaleString()} chosen`
       : amount(ids.length) + (open && ids.length && !shown?.words && !shown?.check ? ' · ' + long : ''))
     list.classList.toggle('several', many)
     $('listAdd').hidden = !many
@@ -194,7 +196,7 @@ app.part('list', () => {
     text($('listSort'), by ? `${name} ${down !== (by === 'added') ? '↓' : '↑'}` : name)
     $('listSort').setAttribute('aria-label', `Order: ${name}`)
     const none = $('listNone')
-    none.hidden = !!ids.length || !app.ready && !app.failed
+    none.hidden = !!ids.length || !shown && !app.failed
     const [head, more] = app.failed ? ['The library didn’t open', app.failed]
       : shown?.words ? ['No song with these words', 'Press Escape to see all songs again.']
         : shown?.check ? ['Nothing to check here', '']
