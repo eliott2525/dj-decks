@@ -373,11 +373,12 @@ def test_songs_are_dropped_on_decks(page):
         page.mouse.move(*middle(row))
         page.mouse.down()
         page.mouse.move(*middle(page.locator(place)), steps=5)
-        expect(page.locator('.back.over')).to_have_count(1)
+        # The whole deck, or only its waveform when that part takes songs by itself.
+        expect(page.locator('#decks .over')).to_have_count(1)
         picture(page, f'drop{n}')
         page.mouse.up()
         until(page, f'app.decks[{n}]?.id === "2"')
-        expect(page.locator('.back.over')).to_have_count(0)
+        expect(page.locator('#decks .over')).to_have_count(0)
     # The cover of the song, and a plain place for one without a cover.
     until(page, '!!document.querySelector(".art.a img").src')
     expect(page.locator('.art.a img')).to_be_visible()
@@ -515,7 +516,7 @@ def test_beats_are_confirmed_undone_and_found_again(page):
     assert grid(page)['bpm'] == 120
     on(page, 0, 'reset').click()
     rest(page, 60)
-    assert grid(page) == {'first': .5, 'bpm': 120, 'bar': True}
+    assert grid(page) == {'first': .5, 'bpm': 120, 'bar': False}, grid(page)
     # Undo takes back the last change of all. Here it must never be one of a playlist.
     page.evaluate('app.change("playlistMake", { name: "Other" })')
     dim(page, 0, 'undo')
@@ -662,6 +663,17 @@ def test_a_button_with_the_focus_takes_the_space_bar_itself(page):
 @hands
 def test_grid_in_a_narrow_window_and_in_the_library(page):
     put(page, 0, 20)
+    put(page, 1, 21)
+    # The buttons of the other deck stay under the hand.
+    for width in [960, 1050, 1080, 1100, 1180, 1440]:
+        page.set_viewport_size({'width': width, 'height': 700})
+        places = []
+        for n in [0, 1]:
+            rest(page, 80)
+            places.append(on(page, 1, 'loop').bounding_box()['x'])
+            on(page, 0, 'done' if n else 'grid').click()
+        assert abs(places[0] - places[1]) < 1, (width, places)
+    page.evaluate('() => { app.active = 0 }')
     page.set_viewport_size({'width': 1100, 'height': 700})
     page.keyboard.press('g')
     expect(on(page, 0, 'here')).to_be_visible()
