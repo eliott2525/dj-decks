@@ -325,6 +325,7 @@ class Verdicts(unittest.TestCase):
         both = [(25.0, 0.006), (35.0, 0.006)]
         self.assertIs(self.replayed(both, {**one(gap), "right": True}).right, True)
         self.assertIsNone(self.replayed(both, one(gap)).right)
+        self.assertIsNone(self.replayed((), {**one(gap), "right": True, "measured": "NOT LOOKED AT, because it was never calm"}).right)
         self.assertIsNone(self.replayed(both, one(gap, at=[25.1, 35.0], lasts=[0.0, 0.0])).right)
         for stands, judge in [
             ([], one(gap)), (both[:1], one(gap)), ([(55.0, 0.5)], one(gap)), ([(25.0, 0.003), (35.0, 0.003)], one(gap)),

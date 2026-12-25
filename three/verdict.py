@@ -642,7 +642,9 @@ def replayed(found, evening):
     judge = found["judge"] or {"checks": []}
     for one in judge["checks"]:
         excused = one["right"] is False and _excused(evening, one, judge.get("later", 0))
-        checks.append(Check(f"The judge: {one['what']}", None if excused else one["right"], one["measured"] + (", when the computer stood still" if excused else "")))
+        # In a short set with many failures it can't look at everything. That is no yes.
+        blind = one["right"] and one["measured"].startswith("NOT LOOKED AT")
+        checks.append(Check(f"The judge: {one['what']}", None if excused or blind else one["right"], one["measured"] + (", when the computer stood still" if excused else "")))
     if players := found.get("players"):
         checks += _sent(evening, players)
     # It can find something that belongs to none of these.
