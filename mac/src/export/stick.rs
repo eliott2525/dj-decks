@@ -431,14 +431,13 @@ impl There {
         for folder in changed {
             stick.flush(folder)?;
         }
-        if !new {
-            return Ok(());
+        if new {
+            // The note goes first. Without it, a list that is left is still a list.
+            for file in ["LIBRARY.NR", "LIBRARY.1", "LIBRARY.2", "LIBRARY.3"] {
+                stick.remove(file)?;
+            }
+            stick.flush("")?;
         }
-        // The note goes first. Without it, a list that is left is still a list.
-        for file in ["LIBRARY.NR", "LIBRARY.1", "LIBRARY.2", "LIBRARY.3"] {
-            stick.remove(file)?;
-        }
-        stick.flush("")?;
         let mut made: Vec<_> = now.folders.difference(&self.folders).collect();
         made.sort_by_key(|folder| std::cmp::Reverse(folder.components().count()));
         for folder in made {
