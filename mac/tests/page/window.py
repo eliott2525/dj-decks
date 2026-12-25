@@ -304,6 +304,7 @@ def test_a_song_is_dropped_on_a_playlist(page):
 
 
 def test_several_songs(page):
+    until(page, 'app.covers.get("10")?.data || app.covers.get("11")?.data')
     songs(page, None, ['10', '11', '300'], *middle(row(page, 'Warm-up')))
     expect(page.locator('#carried')).to_have_text('3 songs')
     # Those whose covers are there already, one on the other.

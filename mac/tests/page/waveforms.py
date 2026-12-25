@@ -134,7 +134,7 @@ def test_both_decks_are_drawn_in_time(page):
 @few
 def test_equal_tempos_have_equal_distances(page):
     for n, bpm, tempo in [(0, 120, .05), (1, 126, 0)]:
-        song(page, n, 7 + n, 30, first=.3 + n / 10, bpm=bpm, waiting='analysis')
+        song(page, n, 30 + n, 30, first=.3 + n / 10, bpm=bpm, waiting='analysis')
         page.evaluate('([n, tempo]) => press("tempo", tempo, n)', [n, tempo])
     page.wait_for_timeout(700)
     gaps = []
