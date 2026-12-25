@@ -14,7 +14,7 @@ The owner plays for 30 minutes with the newest Mac version, `try-6a`. That test 
 
 ## Last things done
 
-- Planned the sockets and cables of a first mixer on a table, ahead of chapter 10: [which card, which seven cables, in which order, and what still plays when one is pulled out](hardware/mixer/README.md). A proposal on paper. Nothing is bought or decided.
+- Planned the sockets and cables of a first mixer on a table, ahead of chapter 10: [which card, which seven cables, and what still plays when one is pulled out](hardware/mixer/README.md). A proposal on paper. Nothing is bought or decided, and there is no listening test yet: ten checks without headphones or speakers come first.
 - Tried out the music library ahead of chapter 3, with throwaway programs beside the engine: the key, the waveform, a night of analysis, and a stick with 50,000 made-up songs. [What we advise, and what nobody has tried yet](research/library/README.md). Nothing is decided. That waits for chapter 3.
 - Built step 6: the engine needs 40% less time for an average block and 35% less for the slowest one, and its sound is the same in every bit. The engine and its new player were each attacked twice, by agents that didn't build them. [What we measured](chapters/02-the-sound-engine/README.md#step-6-faster-and-lighter). It kept up in real time for 30 minutes on the server, without a sound card. Not tried on a Raspberry Pi: we have none yet.
 - Built [`deck-play`](engine/play/README.md), which plays and times a track without a window, and compares two versions of the engine with one command.

@@ -2,20 +2,24 @@
 
 **Which parts and cables let one player stop while the other one goes on, in the room and in the headphones?**
 
-A sound card with four ways in and four ways out, on a computer of its own, and a pair of red and white cables from each player. The card counts with one clock for all eight. When a player goes, two of its inputs become silent, and nothing waits for them.
+A sound card with four ways in and four ways out, on a computer of its own, and a pair of red and white cables from each player. The card counts with one clock for all eight. When a player goes, two of its inputs become silent, and nothing waits for them [expected].
 
 This is a study for [chapter 10](../../ROADMAP.md), made ahead of time. **It is a proposal. Nothing is bought, wired or tried, and nothing here is decided.** Prices and stock are of 24 December 2026.
+
+> **Use this for planning only. There is no listening test here.** An earlier version had steps with headphones and speakers. They are taken back: they set the volume by ear, with a quiet tone, and the next sound could have been very loud. What has to be measured first, with nothing plugged in that can sound, is [below](#before-anybody-listens).
 
 ## In short
 
 - **To begin with: a [Behringer UMC404HD](https://www.behringer.com/en/products/0805-AAT), €95.** It is the cheapest one that we found in stock that has four ways in and four ways out, and whose headphones socket can play something else than the room.
 - **The first try costs €111.05.** It borrows the Raspberry Pi and the small test sound card of the first player. A Mac with that card plays player A, and a phone is the other source. With a computer of its own, the mixer costs €304.55.
-- **It also needs a small program that isn't written yet:** live sound into the mix, a quiet test tone, and a number that shows how loud each input is.
-- **Two switches on that card can spoil the cue.** With `MIX` in the middle, the `MAIN OUT` sockets play the raw inputs too, so the next track would leak into the room. So the room uses the `PLAYBACK OUTPUTS A`. With `MONITOR` on A, the headphones only repeat the room. The program can't see either switch.
-- **A network cable for each player is the digital way.** It is quicker, and gives no hum between the boxes [expected]. But each player then has a clock of its own that the mixer must correct, and the program for it doesn't exist. Keep it for later.
-- **The weak side of the analogue way is the delay.** About 15 ms more between a press and the sound [calculated, needs hardware].
+- **It can't start yet.** The part of the program that takes live sound exists, and was tested with a pretend card. Still missing: opening the real card, a test tone on one output, and a log. Then [ten checks](#before-anybody-listens) come first, without headphones and without speakers.
+- **Two switches on that card can spoil the cue.** With `MIX` in the middle, the `MAIN OUT` sockets play the raw inputs too, so the next track would leak into the room. So the room uses the `PLAYBACK OUTPUTS A`. Nobody has tried whether those stay clean. With `MONITOR` on A, the headphones only repeat the room. The program can't see either switch.
+- **A network cable for each player is the digital way.** It is quicker, and gives no hum between the boxes [expected]. But each player then has a clock of its own that the mixer must correct, and nothing sends the sound over a network yet. Keep it for later.
+- **The analogue way's weak side is the delay.** About 15 ms more between a press and the sound [calculated, needs hardware].
 
 ![The sockets and the seven numbered cables](connections.svg)
+
+*A map of the final wiring. The numbers are the names of the cables. They are no order in which to plug them.*
 
 ## The numbers of the mixer
 
@@ -92,40 +96,42 @@ Cable 7 is for a phone. A second player gets the same cable as player A, into in
 
 <!-- /losses of way 1 -->
 
-The headphones get a track only while its Cue button is on. The list shows what can still arrive.
+The headphones get a track only while its Cue button is on. The list shows what can still arrive when one thing is missing. In the room, both players share one limiter. So the volume of B can change a little there when A goes.
 
 - **Nothing of A is in the way of B.** They share no cable, and each one has a supply or a battery of its own. That is a rule of this plan: never one charger for both.
-- **The mixer doesn't notice that A is gone** [expected]. The card measures silence, or a little noise from an open cable. So there is nothing to repair when A comes back: it is there at once. Pull a phone's cable out at the card, because many phones pause when their own socket gets empty.
-- **One warning.** An owner of the smaller sister card, the UMC204HD, [writes](https://discourse.ardour.org/t/behringer-umc204hd-and-umc404hd/104756) that it sometimes disappears from Linux when they plug something in or out, "but it's very rare". If our card did that, both players would stop. So the last step of the order looks for it.
+- **The mixer only notices silence.** The card measures nothing, or a little noise from an open cable. After 5 seconds the program says that nothing comes in on inputs 1 and 2, and names the possible reasons. A pause looks the same. When A comes back, nothing has to be repaired [expected]. Many phones pause when their own socket gets empty.
+- **One warning.** An owner of the smaller sister card, the UMC204HD, [writes](https://discourse.ardour.org/t/behringer-umc204hd-and-umc404hd/104756) that it sometimes disappears from Linux when they plug something in or out, "but it's very rare". If our card did that, both players would stop. The program would say that the card is gone, and count it. The last check looks for it.
+- **After such a loss, the mix plays again by itself,** 40 ms after the card is back, as loud as before. Somebody may hold the headphones or a plug just then. Whether it should wait for a press is open.
 - **Cable 2:** the maker names two sources of power for this card, its supply and the USB cable. An [owner](https://discourse.ardour.org/t/behringer-umc204hd-and-umc404hd/104756) runs it from USB alone. So nobody knows yet if the sound stops when only cable 2 comes out.
 - **The mixer itself is the one thing that must not fail.** Its computer, its card, their supplies and cable 3 carry both players. That is so on every mixer.
-- **Not known:** how loud the click is when a plug comes out while its slider is up, and whether an open cable hums. The mixer limits what leaves it to -1 dB, but a click below that is still a click. Close the slider first, as on any mixer. The test in chapter 10 pulls the plug with the slider up, and writes down what is heard.
+- **Not known:** how loud the click is when a plug comes out while its slider is up, and whether an open cable hums. With a pretend cable, the click was only 8 to 11 dB below the note. The limiter of the mixer holds what leaves it at -1 dB, and a click below that is still a click. Close the slider first, as on any mixer.
 
 ## The card, socket by socket
 
 From the maker's [page](https://www.behringer.com/en/products/0805-AAT) and [guide](https://cdn-media.empowertribe.com/22c46831a036466488c3ddb886985b41/QSG_BE_0805-AAT_U-PHORIA-Series_WW.pdf), points 3, 4, 6, 7, 8, 15, 21 and 24.
 
-- **In:** four sockets that take a large jack or an XLR plug. On `LINE` they take up to +20 dBu. The test sound card of the player gives [0 dBu](https://www.behringer.com/en/products/0805-AAL?tab=specifications) at most, and the later one [2 V](https://www.raspberrypi.com/products/dac-plus/), which is +8.2 dBu [calculated]. Both fit. On `INST` the limit is -3 dBu, and both would distort.
-- **Each input has its own GAIN knob,** without a click in the middle. Left and right of one player are two knobs. So they have to be set with a test tone, and the program should correct the rest, for each of the four numbers.
+- **In:** four sockets that take a large jack or an XLR plug. On `LINE` they take up to +20 dBu. The maker doesn't say for which place of `GAIN`. The test sound card of the player gives [0 dBu](https://www.behringer.com/en/products/0805-AAL?tab=specifications) at most, and the later one [2 V](https://www.raspberrypi.com/products/dac-plus/), which is +8.2 dBu [calculated]. Both are below it. On `INST` the limit is -3 dBu, and both are above it.
+- **Each input has its own GAIN knob,** without a click in the middle. Left and right of one player are two knobs. So the plan leaves all four at their lowest end, where a hand can feel the stop. The program makes left and right equal, with a factor for each of the four numbers.
 - **Out:** `PLAYBACK OUTPUTS A` play outputs 1 and 2, `B` play 3 and 4. Each one has an RCA socket and a jack. They give +3 dBu at most, which is 1.1 V.
+- **How loud `PHONES` can be, nobody has told us.** The maker prints one number for all outputs, and doesn't say whether it counts for headphones. So no place of the `PHONES` knob can be called safe.
 - **The headphones:** the guide says that the `MONITOR A/B` switch gives them outputs 3 and 4 "when engaged". The maker's page names this "monitor A/B for cueing".
 - **`+48 V`** is for microphones. It must stay off.
 - **The volume of the room:** the guide gives the knob `MAIN OUT` an effect on the `MAIN OUT` sockets only. So the volume of the room is set in the program or on the speakers.
-- **`PAD` and `STEREO/MONO`** must not be pressed. `PAD` makes one input quieter, so one side of a player would be too soft.
+- **`PAD` and `STEREO/MONO`** must not be pressed. `PAD` makes one input quieter, so one side of a player would be too soft. The maker doesn't say by how much.
 - **Power:** its own supply is in the box. That way the card doesn't count on the USB power of the computer.
 
 ### The headphones socket, on any card
 
 Four ways out are not enough. The headphones socket must be able to play 3 and 4. On a card where it only repeats 1 and 2, a small headphones amplifier on outputs 3 and 4 does the job, for example a [Behringer HA400](https://www.thomann.fr/behringer_ha400.htm) (€15.90), with a cable from two plugs to one stereo jack. On a card with two ways out there is no way: the room and the headphones are the same sound.
 
-The program can't see which sound a socket plays. That is why step 3 of the [order below](#the-order-of-plugging) tests it with a tone.
+The program can't see which sound a socket plays. The card can measure it, when a cable goes from the socket back into its own inputs. The [checks](#before-anybody-listens) do that.
 
 ### Linux
 
 - Behringer names only macOS and Windows. On a Mac the card needs no driver, so it speaks the common language of USB sound cards, and Linux knows that language.
 - The Linux of the Raspberry Pi has an entry [for this card by name](https://github.com/raspberrypi/linux/blob/rpi-6.18.y/sound/usb/quirks.c) (`1397:0509`). It ties the outputs to the pace of the inputs. **For the program:** in and out must use the same block and the same number of blocks ([`pcm.c`, `hw_rule_period_size_implicit_fb` and `hw_rule_periods_implicit_fb`](https://github.com/raspberrypi/linux/blob/rpi-6.18.y/sound/usb/pcm.c)). That is also why one clock counts for all eight [read in the code].
 - [One owner tested it on a PC with Linux in 2020](https://discourse.ardour.org/t/behringer-umc204hd-and-umc404hd/104756). Linux showed 4 ways in and 4 ways out, at 48,000 too. The card played a piano program for about an hour without a gap, with three blocks of 64 at 44,100. Two blocks of 64 sometimes had gaps. That test didn't record four inputs. The sister card was gone once after a restart, until its USB cable was pulled out and put back.
-- **For the program:** open the card itself. The [ready-made profile](https://github.com/alsa-project/alsa-ucm-conf/blob/master/ucm2/USB-Audio/Behringer/UMC404HD-HiFi.conf) that many Linux programs use splits it into two stereo outputs and four single inputs. Linux also has volume controls for this card, for the outputs and for the inputs. They must all be at full.
+- **For the program:** open the card itself. The [ready-made profile](https://github.com/alsa-project/alsa-ucm-conf/blob/master/ucm2/USB-Audio/Behringer/UMC404HD-HiFi.conf) that many Linux programs use splits it into two stereo outputs and four single inputs. Linux also has volume controls for this card, for the outputs and for the inputs. Nobody has looked at what they do. Their places must be written down once, and then stay.
 - **Nobody that we found used it on a Raspberry Pi 5.** That needs the first try.
 
 ## Way 2: a network cable for each player
@@ -179,12 +185,12 @@ The switch and cable 8 are two more things that carry both players.
 | | Way 1: red and white | Way 2: network |
 |---|---|---|
 | Clocks that the mixer has to correct | None | One for each player |
-| Program | The mixer's sound exists. Its adapter for live inputs is small | A sender in the player, a receiver and the correction in the mixer. None exists |
+| Program | The mixer's sound and its live inputs exist, tested with a pretend card. Opening a real one is missing | The correction in the mixer exists, tested with pretend players. A sender and a receiver over a network don't |
 | A CDJ, a phone or any other mixer | Works | Doesn't work. It needs red and white sockets anyway |
 | Delay from a press to the sound | About 26 to 37 ms [calculated] | About 21 ms [calculated, with a store of 5 ms as a guess] |
 | Sound quality | Two more changes between numbers and voltage | The numbers arrive as they are, apart from the correction |
 | Hum between the boxes | Possible: all boxes share the ground of the cables | Not over this cable: a network socket passes the signal through a small transformer. The cable must have no metal shield (U/UTP) |
-| The mixer knows that a player is gone | No | Yes |
+| The mixer knows that a player is gone | It only sees silence, after 5 s | Yes, after 100 ms |
 | It can also carry | Nothing | The tempo for the echo, and later the library of the other player |
 | In the player | Needs its sound card | The sound card could go, but then the player can't play into anything else |
 
@@ -210,7 +216,7 @@ For way 2: one block in the player (2.7), the network (1, a guess), the store (5
 
 | Basket | Sum | What is in it | Not in the sum |
 | --- | --- | --- | --- |
-| First try, with parts of the first player | **€111.05** | Behringer UMC404HD, Cordial EU 1 PC, the sssnake YPK2030, the sssnake SRR2030 | the computer and the small sound card of the first player, a Mac and a phone. The program for live sound isn't written |
+| First try, with parts of the first player | **€111.05** | Behringer UMC404HD, Cordial EU 1 PC, the sssnake YPK2030, the sssnake SRR2030 | the computer and the small sound card of the first player, a Mac and a phone. An adapter for the checks (€2.99). The program that opens the card isn't written |
 | Way 1: red and white cables, with its own computer | **€304.55** | Raspberry Pi 5, Official 27 W supply, Official Active Cooler, Official microSD, Behringer UMC404HD, Cordial EU 1 PC, the sssnake YPK2030, the sssnake SRR2030 | the same program |
 | Way 2: network cables, with its own computer | **€289.55** | Raspberry Pi 5, Official 27 W supply, Official Active Cooler, Official microSD, Behringer UMC204HD, the sssnake SRR2030, TP-Link LS1005G, 3 x Network cable | shipping from LDLC. The program that sends the sound doesn't exist |
 | Way 1 later, inside a box: two boards on the computer | **€346.40** | Raspberry Pi 5, Official 27 W supply, Official Active Cooler, Official microSD, HiFiBerry DAC8x, HiFiBerry ADC8x, Behringer HA400, 3 x the sssnake YRK2015 | shipping from HiFiBerry, and a cable from a small jack to the stereo jack 6.3 of the amplifier |
@@ -244,45 +250,222 @@ Not in any sum: the players, the speakers, the headphones, knobs and sliders, an
 - **The computer costs more than the card.** The mixer needs less than 20 MB of memory for its sound, so the smallest Raspberry Pi 5 (1 GB) should do [guess: the rest of the program isn't written]. It was €79.95 at [LDLC](https://www.ldlc.com/fiche/PB00718329.html), out of stock. That would save about €60.
 - **The two boards of HiFiBerry** sit on the computer and take no USB. Their inputs take [2.1 V](https://www.hifiberry.com/docs/data-sheets/datasheet-adc8x-add-on/), just enough for a CDJ. They have no knobs that can be set wrong, and probably a shorter delay. But all their sockets are small jacks, they have no headphones amplifier, the lower board was out of stock (€84.90 on order at [Audiophonics](https://www.audiophonics.fr/en/dac-and-interface-modules/hifiberry-dac8x-p-19621.html)), and whether both fit above the cooler is unknown. **For the program:** Linux opens them with [8 numbers in and 8 out](https://github.com/raspberrypi/linux/blob/rpi-6.18.y/sound/soc/bcm/rpi-simple-soundcard.c), and we would use the first four.
 
-## The order of plugging
+## Before anybody listens
 
-The outputs come before the players, and the headphones before the speakers. So a mistake is heard as a quiet tone, and never as a loud track in the room.
+**There is no listening test in this plan, and it can't be written yet.** We don't know how loud `PHONES` gets, and the program that would play the tone doesn't exist.
 
-<!-- steps -->
+The ears aren't needed for the first questions. The card has four outputs and four inputs. Cables 6 and 7 can bring its outputs back into its own inputs, and the program shows a number for each. So the card measures itself. The headphones and cable 5 stay away from the card.
 
-| Step | Plug in | Do | Go on when |
-| --- | --- | --- | --- |
-| 1. Set the card before anything has power | nothing new | +48 V off. LINE for the four inputs, with no PAD and no MONO pressed. MIX all the way to PB. MONITOR pressed, so on B. The four GAIN knobs, PHONES and the speakers all the way down. | Everything is right when you look a second time. The program can't see these switches. |
-| 2. Computer and card | 1, 2, 3 | Plug in the supply of the card, then its USB cable, then the supply of the computer. | Linux finds one card with 4 ways in and 4 ways out. The lamp +48 V stays dark. |
-| 3. Your headphones | 4 | Hold them near your ears, not on them. A quiet test tone plays on output 3. Turn PHONES up until you hear it well, and leave the knob there. Then the tone on 4, 1 and 2. | 3 is the left ear, 4 the right ear. 1 and 2 are silent. If you hear 1 and 2, MONITOR is on A. |
-| 4. The room | 5 | Plug the cable in while the speakers are off. Switch them on, still turned down. The tone plays on output 1. Turn them up until you hear it well. Then the tone on 2, 3 and 4. | 1 is the left speaker, 2 the right one. 3 and 4 are silent in the room. |
-| 5. Player A | 6 | Both sliders closed, no Cue, headphones in your hand. Player A plays a test tone. Turn up GAIN 1 and 2 until the program shows the same number for both. Then turn MIX to the middle, and back to PB. | Only inputs 1 and 2 move: white moves 1, red moves 2. The room and the headphones stay silent, also while MIX turns. |
-| 6. The other source | 7 | The same with a phone, and GAIN 3 and 4. | Only inputs 3 and 4 move. The room and the headphones stay silent. |
-| 7. Now pull one out | nothing new | Headphones in your hand, speakers low. Both play, both sliders up, Cue on B. Pull cable 6 out of the card, and put it back. Then switch player A off. Switch it on again and put Cue on A. Now the same with cable 7 and source B. | The other source never stops, in the room and in the headphones, and Linux still shows the card. Write down every click and hum. |
+### What is missing for the first check
 
-<!-- /steps -->
+<!-- missing -->
 
-Repeat steps 1 and 3 each time the mixer is built up again, and listen once with both sliders closed while both sources play: the room must be silent. Step 3 finds a wrong `MONITOR`. The silence finds a wrong `MIX`. No tone on an output can find that one, because `MIX` only lets the inputs through.
+|  | What | On 25 December |
+| --- | --- | --- |
+| 1 | A program that opens this one card by its name and its USB number, with the same block and the same number of blocks in and out. It never takes another card. | Missing. The part behind it exists: `mixer/live`, tested with a pretend card |
+| 2 | A test tone on exactly one of the four outputs, **in place of the mix**, at a level that the program states. It starts with a press, ends by itself, and stays off when the card comes back. | Missing |
+| 3 | A log with the time, for each second and each change: `card`, `losses`, `unfed`, `outs`, `blocks`, `levels`, `full`, `quiet`. And the longest pause between two blocks, because a pause below 200 ms counts as no loss. When asked, it also writes the four outputs into a file. | The values exist. The log and the longest pause don't |
+| 4 | Test sounds for the players: a note on the left side only, one on the right side only, one at the full volume of a file, and the same one 20 dB quieter. | Missing |
+| 5 | An adapter from the small jack of cable 7 to the large socket `PHONES`. | Not in any sum. [€2.99](https://www.thomann.fr/the_tbone_headphone_adapter.htm) |
 
-If something comes through in step 5 while you turn `MIX`, write it down. Then the knob has to stay on PB for good.
+<!-- /missing -->
+
+### When to stop
+
+Stop means: the tone goes off, and nothing gets turned up. Write down the time and the numbers, find the reason, and begin again with check 1. **When nothing arrives, a higher volume is never the answer.** It is a switch, a socket or a dead card, and the next sound could be too loud.
+
+<!-- stops -->
+
+- `card` isn't `Running`, `losses` is higher than when the check began, or `blocks` stands still or began again at 0.
+- `unfed` is above 0, or `outs` is below 4.
+- `full` rises on any input, or a `CLIP` lamp lights up.
+- An input moves that should be silent, or the one that should move is silent.
+- A level rises while the tone stays the same.
+- The lamp `+48 V` is lit, or something gets warm that was cold.
+
+<!-- /stops -->
+
+### The ten checks
+
+They come in this order, because a later one builds on the numbers of an earlier one. "Moves" means above -60 dB: below that, the program counts an input as silent. In checks 3 to 6 the test tone takes the place of the mix. So nothing can go round in a circle through the program.
+
+**The numbers in the checks are our proposals, for a signal in a cable.** The first real card will correct them. They say nothing about ears.
+
+<!-- checks -->
+
+**1. The switches, by eye**
+
+- *Plugged in:* Nothing. No power.
+- *Do:* Write down what you see, and only then compare it with this list. Do it twice, better with a second person. `+48 V` off, `LINE` four times, no `PAD`, no `MONO`, `MIX` at the end marked PB, `MONITOR` pressed, the four `GAIN` knobs and `PHONES` at their lowest end. Each player has a charger or a battery of its own.
+- *Passes only when:* Both readings are the same as this list.
+- *It can't tell:* For three of the mistakes in the table below, this look is the only check.
+
+**2. The card alone**
+
+- *Plugged in:* Cables 1, 2 and 3.
+- *Do:* Let the program run for two hours without any tone. Write down the four levels, the name of the card, and where the volume controls stand that Linux has for it. They must not move again until the last check.
+- *Passes only when:* `card` is `Running` all the time, `outs` is 4, `losses` and `unfed` are 0, `blocks` goes on rising, `full` doesn't, and `quiet` counts on for all four inputs. The lamp for power is lit and `+48 V` is dark.
+- *It can't tell:* Four silent inputs are also what a card shows whose inputs don't work. The next check finds that.
+
+**3. The outputs of the room, measured by the card**
+
+- *Plugged in:* Cable 6 from `PLAYBACK OUTPUTS A` to `INPUT 1` and `2`. Later the same plugs in `INPUT 3` and `4`.
+- *Do:* The tone on output 1, then 2, 3 and 4, one at a time. Then all of it again with the plugs in `INPUT 3` and `4`.
+- *Passes only when:* Output 1 moves only input 1, and output 2 only input 2. Later it is 3 and 4. Outputs 3 and 4 move nothing. With the tone 20 dB below full, each level is within 10 dB of -37 dB [calculated], and the four are within 3 dB of each other.
+- *It can't tell:* It doesn't see cable 5 or the speakers. If PAD is pressed on all four inputs, nobody knows whether the level leaves the window: the maker doesn't say how much PAD takes away.
+
+**4. Is `MIX` really at its end?**
+
+- *Plugged in:* Cable 6 from `PLAYBACK OUTPUTS B` to `INPUT 1` and `2`. Cable 7, with the adapter, from `PHONES` to `INPUT 3` and `4`.
+- *Do:* Put `MONITOR` on A, for this check only. Turn `PHONES` from its lowest end to its middle, and mark the place. The tone on output 1, then 2: this shows that `PHONES` and cable 7 work. Then `MIX` to its middle, and the tone on output 3: this shows that the check can see `MIX`. Then `MIX` back to PB, and the tone on output 3, then 4.
+- *Passes only when:* Output 1 moves only input 3, and output 2 only input 4. With `MIX` in the middle, output 3 moves the inputs 1 and 3. If input 4 moves too, `MONO` is pressed. With `MIX` at PB, output 3 moves only input 1, and output 4 only input 2.
+- *It can't tell:* It follows from the guide: with `MONITOR` on A, `MIX` also works on `PHONES`. Nobody has tried it. If the middle place doesn't move input 3, this check is worth nothing, and only the eye is left. A knob that is almost at its end can stay below -60 dB.
+
+**5. The headphones socket, measured by the card**
+
+- *Plugged in:* The same.
+- *Do:* Put `MONITOR` back on B. The tone on output 1, then 2, 3 and 4. Mark the plug of cable 7 that moves input 3: it is the left one.
+- *Passes only when:* Outputs 1 and 2 move nothing. Output 3 moves only the inputs 1 and 3, and output 4 only 2 and 4.
+- *It can't tell:* It doesn't say how loud headphones would be. For that, the voltage has to be measured.
+
+**6. Does `MIX` reach the sockets of the room?**
+
+- *Plugged in:* Cable 6 from `PLAYBACK OUTPUTS A` to `INPUT 1` and `2`. Cable 7 stays.
+- *Do:* With `MIX` at PB, the tone on output 1, then 2: this shows that cable 6 works. Then the tone on output 3. While it plays, turn `MIX` slowly to its other end, and back to PB. The same with output 4. Then do the last two checks again, in the same order: they prove where both switches stand now. `PHONES` goes back to its lowest end.
+- *Passes only when:* Output 1 moves only input 1, and output 2 only input 2. Output 3 moves only input 3, and output 4 only input 4, at every place of `MIX`. If input 1 or 2 moves when `MIX` turns, the room's sockets aren't clean, and this wiring has to change.
+- *It can't tell:* The guide speaks only of `MAIN OUT` and `PHONES`. So this asks something that nobody knows. That `MIX` really let something through at that moment isn't shown: `MAIN OUT` would show it, and no cable of this plan fits there.
+
+**7. Player A, at its loudest**
+
+- *Plugged in:* Cable 6, from player A to `INPUT 1` and `2`. Nothing in the outputs, nothing in `PHONES`.
+- *Do:* Every volume of the source at its **highest** place, because it can be turned there later. The note on the left side only, at the full volume of a file, then 20 dB quieter. The same on the right side. All trims are 1.
+- *Passes only when:* Left moves only input 1, right only input 2. The quieter note is measured 20 dB lower, within 1 dB. `full` doesn't rise and `CLIP` stays dark. Then `trim` makes both sides equal, and never the `GAIN` knobs.
+- *It can't tell:* Two equal levels prove nothing: they are also equal when both sides are cut. That is why the quieter note is there. A volume of the source that wasn't at its highest place isn't found.
+
+**8. The other source, at its loudest**
+
+- *Plugged in:* Cable 7, from the source to `INPUT 3` and `4`. Nothing in the outputs, nothing in `PHONES`.
+- *Do:* Every volume of the source at its **highest** place, because it can be turned there later. The note on the left side only, at the full volume of a file, then 20 dB quieter. The same on the right side. All trims are 1. The marked plug belongs in `INPUT 3`.
+- *Passes only when:* Left moves only input 3, right only input 4. The quieter note is measured 20 dB lower, within 1 dB. `full` doesn't rise and `CLIP` stays dark. Then `trim` makes both sides equal, and never the `GAIN` knobs.
+- *It can't tell:* Two equal levels prove nothing: they are also equal when both sides are cut. That is why the quieter note is there. A volume of the source that wasn't at its highest place isn't found.
+
+**9. One source goes**
+
+- *Plugged in:* Cables 6 and 7, from both sources. **Nothing in the outputs, nothing in `PHONES`.**
+- *Do:* Both sources play, both sliders are up. Pull cable 6 out of the card 20 times, then switch player A off. Then the same with cable 7 and the other source. The program writes its four outputs into a file.
+- *Passes only when:* The levels of the other source go on. `card` stays `Running`, `losses` stays the same, and `blocks` goes on rising. The file has no gap in the other source.
+- *It can't tell:* The size of the click is in the file. With a pretend cable it was clear: only 8 to 11 dB below the note.
+
+**10. The card goes and comes back**
+
+- *Plugged in:* The same. **Nothing in the outputs, nothing in `PHONES`.**
+- *Do:* Pull cable 3 and put it back, 20 times. Then only cable 2, once. Then both.
+- *Passes only when:* The program says that the card is gone, shows no levels, and blames neither player. Afterwards it is the same card with 4 outputs, `losses` is one higher for each time that it was gone, and check 3 passes again.
+- *It can't tell:* A pause below 200 ms that the driver doesn't report isn't counted. Only the longest pause in the log shows it. After a return the mix plays again by itself: that is why nothing may be plugged into the outputs here.
+
+<!-- /checks -->
+
+### Which check finds which mistake
+
+A small model of the card, made from the maker's guide, was asked for each mistake. It is no real card.
+
+<!-- finds -->
+
+| Mistake | Found by check |
+| --- | --- |
+| The card is dead | 2, 3, 4, 5, 6, 7, 8 |
+| The card was away for a moment | 2, 3, 4, 5, 6, 7, 8 |
+| `MONITOR` on A | 5, 6 |
+| `MIX` not at its end | 4 |
+| `MONO` pressed | 4 |
+| Left and right changed over at player A | 7 |
+| Left and right changed over at the other source | 8 |
+| Cable 6 isn't in, or is broken | 3, 4, 5, 6, 7 |
+| Cable 7 isn't in, or `PHONES` gives nothing | 4, 5, 6, 8 |
+| The plugs of the room in `PLAYBACK OUTPUTS B` | 3, 6 |
+| `INST` on one input | 3, 7 |
+| `INST` on all four | 3, 7, 8 |
+| `PAD` pressed on one input | 3 |
+| One `GAIN` knob turned up | 3 |
+| Two `GAIN` knobs so high that both sides are cut | 3, 7 |
+| Both sides cut before the numbers are full | 3, 7, 8 |
+| `PAD` pressed on all four | **none.** Only by looking |
+| `+48 V` on | **none.** Only by looking |
+| One charger for both players | **none.** Only by looking |
+| A source whose own volume can still go up | **none.** Only by looking |
+
+<!-- /finds -->
+
+Cable 5 in the wrong sockets isn't in the list, because cable 5 isn't plugged in yet. A listening test will have to look for it.
+
+### What must be known before a listening test
+
+<!-- before listening -->
+
+|  | What | On 25 December |
+| --- | --- | --- |
+| 1 | Every check above has passed twice, with its numbers written down. | None has been done |
+| 2 | The voltage at `PHONES`, with the headphones in it and nobody wearing them, for each marked place of the knob. Measured at the loudest that the program can send (0.89 of full volume, its limiter), and never at a quiet tone. | Not measured. The maker prints one number for all outputs (+3 dBu), and doesn't say if it counts for `PHONES` |
+| 3 | How loud these headphones are at 1 volt, from their maker. The same for the speakers, or a sound level meter in the room. | Not known: no headphones are chosen |
+| 4 | The loudest level that is allowed at the ear, and for how long, from a health authority that the plan names. | Not chosen. **We name no number** |
+| 5 | What the mixer does when its card comes back. Today it plays again by itself after 40 ms, as loud as before. | Open. The owner decides |
+| 6 | An order for switching on and off. What can sound is plugged in last and pulled out first. It is out before anybody touches cable 1, 2 or 3, and after each loss of the card. | Not written |
+| 7 | A listening test, written with these numbers, that also looks where cable 5 goes, and read by somebody who didn't write it. | Not written |
+
+<!-- /before listening -->
+
+With the voltage and the maker's number, the loudest sound at the ear can be calculated: the loudness at 1 volt, plus 20 times the logarithm of the volts. That is the number to compare with the limit. It has to be the loudest sound that the program can ever send, because a player can get louder at any moment.
+
+This only holds while `MONITOR` is on B. On A, a wrong `MIX` sends the inputs to `PHONES` past the program and past its limiter.
+
+### What the program can show
+
+These values exist in `mixer/live` at commit `d2e4573e`, which isn't merged yet.
+
+<!-- reads -->
+
+| Value | Part of | What it says |
+| --- | --- | --- |
+| `card` | `View` | `Running`, or `Gone` 200 ms after the last block |
+| `losses` | `View` | how often the card was away and came back. It starts at 0 again with the program |
+| `unfed` | `View` | for how many seconds the card has brought too little |
+| `outs` | `View` | how many outputs the card has |
+| `levels` | `View` | the peak of the inputs 1 to 4, after the trim. Nothing while the card isn't running |
+| `full` | `View` | how many numbers came in at full volume on each input, before the trim. It never goes down |
+| `quiet` | `Seen` | for how many seconds an input has been below -60 dB |
+| `blocks` | `Shared` | how many blocks were made. It stands still when the card does |
+| `trim` | `Shared` | a factor for one input, from 0 to 4 |
+| `meters` | `Shared` | how loud the room and the headphones are, as numbers |
+| `card_gone` | `Shared` | the driver's word that the card is gone |
+
+<!-- /reads -->
+
+Three things are easy to get wrong:
+
+- **`levels` comes after the trim, and `full` before it.** With a trim of 0.5, a wave that is cut shows half a level and looks harmless. So trims are 1 in the checks, and `full` is read each time.
+- **`full` finds only a wave that is cut at the end of the numbers.** The card can cut it earlier. That is why each source also plays a note that is 20 dB quieter.
+- **`losses` counts a pause only when the driver reports it or when it is longer than 200 ms.** And it begins at 0 again when the program starts again.
 
 ## What only real parts can say
 
 1. Whether the card runs on a Raspberry Pi 5 without a gap, with blocks of 128, in and out at once, for 2 hours.
 2. The real delay, from a press on the player to the sound in the room and in the headphones.
-3. The click and the hum when a cable comes out with its slider up, and when a player loses its power. And whether the card ever disappears from Linux: 20 pulls in a row for each source, and once cable 2.
+3. The click and the hum when a cable comes out with its slider up, and when a player loses its power. And whether the card ever disappears from Linux while somebody pulls a cable.
 4. Whether `PLAYBACK OUTPUTS A` stay clean when `MIX` is turned. The guide only speaks of `MAIN OUT` and the headphones.
-5. How much of the headphones reaches the room inside the card. The program leaks nothing, but wires can.
-6. Whether the headphones are loud enough next to loud speakers.
+5. How much voltage `PHONES` gives, and how loud that is in the chosen headphones.
+6. How much of the headphones reaches the room inside the card. The program leaks nothing, but wires can.
 7. Hum with everything on one power strip, and with the players on another one.
 
 ## For the owner
 
 - How much may the first mixer cost? The first try needs €111.05, and the computer and the test sound card of the first player.
 - Should a guest be able to plug a CDJ into it? Then the red and white sockets stay for good.
+- When the card was gone and is back, may the room play again by itself, or only after a press?
 
 ## How this was checked
 
 `bun hardware/mixer/check.ts` follows each sound from its socket to each ear, and each clock. It takes away every cable and every box in turn, compares the lists with the drawing's plan and the baskets with the cables, and puts mistakes into all of them on purpose, to see that it finds them. The lists on this page, the drawing and `channels.json` are made from [`plan.ts`](plan.ts) with `--write`. **It checks the plan. It knows nothing about real parts.** Which socket plays which number comes from the maker's guide, and that the two players share no supply is a rule that we wrote down. The check takes both as given.
 
-Someone who didn't make this plan attacked it. They found a first try that couldn't be wired with its own parts, a wrong `MIX` that no step would notice, and five wrong plans that the check let through. All of that is repaired here.
+It also asks a small model of the card which check would find which mistake, and compares the answer with the list above. It looks for the words of the old listening steps, so that they can't come back unseen. The model takes the maker's guide as true.
+
+Two people who didn't make this plan attacked it, one after the other. The first one found a first try that couldn't be wired with its own parts, and five wrong plans that the check let through. The second one found that the listening steps could end very loud in somebody's ears, and that they missed left and right changed over, waves that are cut, and a card that was gone for a moment. That is why those steps are gone.

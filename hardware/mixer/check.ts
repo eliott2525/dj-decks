@@ -1,10 +1,11 @@
 // Follows every sound and every clock through the plan, and pulls out each cable and each box in turn.
 //   bun hardware/mixer/check.ts          checks the plan, the lists in README.md, the drawing, and itself
 //   bun hardware/mixer/check.ts --write  writes the lists, the drawing and channels.json again
-// It calculates. It says nothing about hum, clicks or a real sound card.
+// It calculates. It says nothing about hum, clicks, how loud something is for an ear, or a real sound card.
+import { BEFORE_LISTENING, type Check, CHECKS, fails, MISSING, read, READS, right, type Wire, WRONGS } from "./bench.ts";
 import { drawing } from "./draw.ts";
 import { lists } from "./lists.ts";
-import { BASKETS, type Basket, type Cable, type Design, DESIGNS, INPUTS, insides, LEVELS, OUTPUTS, PARTS, part, STEPS, total } from "./plan.ts";
+import { BASKETS, type Basket, type Cable, type Design, DESIGNS, INPUTS, insides, LEVELS, OUTPUTS, PARTS, part, total } from "./plan.ts";
 
 const SOUNDS = ["A.L", "A.R", "B.L", "B.R"];
 const EARS = ["room.L", "room.R", "phones.L", "phones.R"];
@@ -165,10 +166,10 @@ export function faults(design: Design): string[] {
   return bad;
 }
 
-type Lists = { inputs: typeof INPUTS; outputs: typeof OUTPUTS; baskets: Basket[]; designs: Design[]; order: number[] };
-const LISTS: Lists = { inputs: INPUTS, outputs: OUTPUTS, baskets: BASKETS, designs: DESIGNS, order: STEPS.flatMap((s) => s.cables) };
+type Lists = { inputs: typeof INPUTS; outputs: typeof OUTPUTS; baskets: Basket[]; designs: Design[] };
+const LISTS: Lists = { inputs: INPUTS, outputs: OUTPUTS, baskets: BASKETS, designs: DESIGNS };
 
-function rest({ inputs, outputs, baskets, designs, order }: Lists): string[] {
+function rest({ inputs, outputs, baskets, designs }: Lists): string[] {
   const bad: string[] = [];
   for (const [i, x] of inputs.entries()) if (x.channel !== i + 1 || x.name !== SOUNDS[i]) bad.push(`input ${i + 1} is ${x.name}`);
   for (const [i, x] of outputs.entries()) if (x.channel !== i + 1 || x.name !== EARS[i]) bad.push(`output ${i + 1} is ${x.name}`);
@@ -179,7 +180,7 @@ function rest({ inputs, outputs, baskets, designs, order }: Lists): string[] {
     if (!says || !x.socket.startsWith(says)) bad.push(`${x.what} is on "${x.socket}" in the list, and on "${says}" in the plan`);
   }
 
-  // The loudest player fits into the inputs on LINE, and would not on INST.
+  // The loudest player stays below the most that the maker allows on LINE.
   for (const g of LEVELS.gives) if (g.dBu > LEVELS.line - 6) bad.push(`${g.what} is too loud for LINE`);
 
   // Every part exists, and each basket holds all that its way needs.
@@ -195,9 +196,71 @@ function rest({ inputs, outputs, baskets, designs, order }: Lists): string[] {
     if (plugs > (b.parts.netCable ?? 0)) bad.push(`the basket ${b.id} has too few network cables`);
   }
   for (const p of PARTS) if (!baskets.some((b) => b.parts[p.id])) bad.push(`${p.id} is in no basket`);
+  return bad;
+}
 
-  // The order: each cable once, power first, the headphones before the speakers, the outputs before the players.
-  if (order.join() !== designs[0]!.cables.map((c) => c.no).join()) bad.push(`the order of plugging is ${order.join(", ")}`);
+// ---- the checks before anybody listens ----------------------------------------------------------------------------------------
+
+/** Words from the listening steps that were taken back on 25 December 2026. They set the volume by ear, with a quiet tone. */
+const TAKEN_BACK = [/until you hear/i, /near your ears/i, /headphones in your hand/i, /go on when/i, /turn (them|phones|the speakers) up/i, /order of plugging/i, /the only guard/i];
+export const takenBack = (text: string) => TAKEN_BACK.filter((words) => words.test(text)).map((words) => `it says ${words} again. Those steps could end very loud in an ear`);
+
+function bench(checks: Check[], readme: string): string[] {
+  const bad = takenBack(readme);
+  const needs = new Set(MISSING.map((m) => m.id));
+  for (const c of checks) {
+    for (const name of c.reads) if (!READS[name]) bad.push(`check "${c.title}" reads ${name}, which the program doesn't have`);
+    for (const id of c.needs) if (!needs.has(id)) bad.push(`check "${c.title}" needs ${id}, which isn't on the list`);
+    for (const word of ["passes", "not", "plugged", "doing"] as const) if (!c[word]) bad.push(`check "${c.title}" has no "${word}"`);
+    // Nothing that sounds: the outputs go into the card's own inputs, or nowhere.
+    const cables = [...c.plugged.matchAll(/cables? ((?:\d(?:, | and )?)+)/gi)].flatMap((m) => m[1]!.match(/\d/g) ?? []);
+    if (cables.some((no) => no === "4" || no === "5") || /speakers|headphones/i.test(c.plugged)) bad.push(`check "${c.title}" has something plugged in that can sound`);
+    // Silence is also what a dead card gives. So each check that reads something also reads the card.
+    if (c.reads.length && !(c.reads.includes("card") && c.reads.includes("losses"))) bad.push(`check "${c.title}" doesn't look whether the card runs`);
+    for (const why of fails(c)) bad.push(`check "${c.title}" fails with everything right: ${why}`);
+  }
+  if (!BEFORE_LISTENING.length || !/There is no listening test/.test(readme)) bad.push("README.md doesn't say that there is no listening test");
+
+  // Silence proves nothing alone. An input that must be silent also moves in the same check, or the cable to it may be out.
+  for (const c of checks) {
+    const moved = new Set(c.looks.flatMap((l) => l.moves));
+    for (const l of c.looks) for (const [from, input] of l.wires) if (!moved.has(input)) bad.push(`check "${c.title}" trusts the silence of input ${input}, and nothing shows that ${from} is connected`);
+  }
+
+  // Each mistake is found by the checks that WRONGS names, and by no other.
+  for (const w of WRONGS) {
+    const by = checks.filter((c) => c.looks.length && fails(c, w).length).map((c) => c.id);
+    const said = w.found === "eyes" ? [] : w.found;
+    if (by.join() !== said.join()) bad.push(`"${w.name}" is found by ${by.join(", ") || "nothing"}, and the list says ${said.join(", ") || "nothing"}`);
+  }
+
+  // When a check moves a switch, a later one proves that it stands right again.
+  const byId = (id: string) => checks.find((c) => c.id === id);
+  const order = checks.flatMap((c) => [c, ...(c.again ?? []).flatMap((id) => byId(id) ?? [])])
+    .flatMap((c) => c.looks.map((look): Check => ({ ...c, set: { ...c.set, ...look.set }, looks: [look], known: false, ratio: false })));
+  for (const [key, name] of [["monitor", "`MONITOR` on A"], ["mix", "`MIX` not at its end"]] as const) {
+    const last = order.findLastIndex((c) => c.set?.[key] !== undefined && c.set[key] !== right()[key]);
+    const wrong = WRONGS.find((w) => w.name === name)!;
+    if (!order.slice(last + 1).some((c) => fails(c, wrong).length)) bad.push(`nothing proves afterwards that ${key} stands right again`);
+  }
+  return bad;
+}
+
+/** The old steps, asked of the same model. They passed with these mistakes, and that is why they are gone. */
+function oldSteps(): string[] {
+  const bad: string[] = [];
+  const say = (ok: boolean, text: string) => { if (!ok) bad.push(`the model is too kind: ${text}`); };
+  const plugs: Wire[] = [["A.L", 1], ["A.R", 2]], swapped: Wire[] = [["A.R", 1], ["A.L", 2]];
+  const both = { "A.L": 0, "A.R": 0 };
+  say(read(right(), plugs, both).dB.join() === read(right(), swapped, both).dB.join(), "a tone on both sides must not find left and right changed over");
+  const cut = read({ ...right(), gain: [30, 30, 0, 0] }, plugs, both);
+  say(cut.dB[0] === cut.dB[1] && cut.full[0]!, "the same number on both sides must also come from two cut waves");
+  const dead = read({ ...right(), runs: "dead" }, plugs, {});
+  say(dead.dB.every((x) => x === -Infinity) && !dead.running, "a dead card must look silent");
+  const quiet = read(right(), plugs, {}), away = read({ ...right(), runs: "back" }, plugs, {});
+  say(quiet.dB.join() === away.dB.join() && away.lost, "a card that was away must look the same, apart from the count");
+  const between = read({ ...right(), mix: "between" }, plugs, both);
+  say(between.dB.join() === read(right(), plugs, both).dB.join(), "with MONITOR on B, silence must not find a wrong MIX");
   return bad;
 }
 
@@ -245,8 +308,20 @@ const WRONG_LISTS: [name: string, make: (l: Lists) => void, mustSay: RegExp][] =
   ["the first try without a cable", (l) => { delete l.baskets[0]!.parts.cableB; }, /basket try lacks cableB/],
   ["one network cable too few", (l) => { l.baskets.find((b) => b.id === "network")!.parts.netCable = 2; }, /too few network cables/],
   ["a cable of way 2 that no shop has", (l) => { cable(l.designs[1]!, 6).part = "string"; }, /unknown part string/],
-  ["the speakers before the headphones", (l) => { l.order = [1, 2, 3, 5, 4, 6, 7]; }, /order of plugging/],
 ];
+const change = (id: string, make: (c: Check) => void) => { const all = structuredClone(CHECKS); make(all.find((c) => c.id === id)!); return all; };
+const WRONG_CHECKS: [name: string, checks: Check[], mustSay: RegExp][] = [
+  ["headphones in a check", change("phones", (c) => { c.plugged = "Your headphones."; }), /can sound/],
+  ["the speakers' cable in a check", change("lost card", (c) => { c.plugged = "Cables 5, 6 and 7."; }), /can sound/],
+  ["a check that trusts silence", change("leak", (c) => { c.reads = ["levels"]; }), /doesn't look whether the card runs/],
+  ["silence without a proof that the cable is in", change("mix", (c) => { c.looks = c.looks.slice(3); }), /trusts the silence of input 3/],
+  ["a value that the program doesn't have", change("room", (c) => { c.reads.push("phones_volume"); }), /phones_volume/],
+  ["a note on both sides at once", change("player A", (c) => { for (const l of c.looks) { l.sounds = { "A.L": l.sounds["A.L"] ?? l.sounds["A.R"]!, "A.R": l.sounds["A.L"] ?? l.sounds["A.R"]! }; l.moves = [1, 2]; } }), /Left and right changed over at player A" is found by nothing/],
+  ["no quieter note", change("player A", (c) => { c.ratio = false; }), /cut before the numbers are full/],
+  ["MONITOR never put back", CHECKS.map((c) => ({ ...c, again: undefined })).toSorted((a, b) => Number(a.id === "mix") - Number(b.id === "mix")), /monitor stands right again/],
+  ["MIX never looked at again", CHECKS.map((c) => ({ ...c, again: undefined })), /mix stands right again/],
+];
+const OLD_WORDS = ["Turn PHONES up until you hear it well", "Hold them near your ears, not on them.", "Go on when: 1 and 2 are silent", "## The order of plugging"];
 
 function itself(): string[] {
   return MISTAKES.flatMap(([name, n, make, mustSay]) => {
@@ -258,7 +333,8 @@ function itself(): string[] {
     const l = structuredClone(LISTS);
     make(l);
     return missed(name, rest(l), mustSay);
-  }));
+  }), WRONG_CHECKS.flatMap(([name, checks, mustSay]) => missed(name, bench(checks, ""), mustSay)),
+  OLD_WORDS.flatMap((words) => missed(`the old step "${words}"`, takenBack(words), /again/)));
 }
 const missed = (name: string, said: string[], mustSay: RegExp) =>
   said.some((s) => mustSay.test(s)) ? [] : [`the check doesn't notice: ${name}. It said: ${said.join("; ") || "nothing"}`];
@@ -290,7 +366,7 @@ const channels = `${JSON.stringify({
 if (import.meta.main) {
   const text = await Bun.file(readme).text();
   const files: [string, string][] = [[readme, filled(text)], [`${here}/connections.svg`, drawing()], [`${here}/channels.json`, channels]];
-  const bad = [...DESIGNS.flatMap(faults), ...rest(LISTS), ...itself()];
+  const bad = [...DESIGNS.flatMap(faults), ...rest(LISTS), ...bench(CHECKS, filled(text)), ...oldSteps(), ...itself()];
   if (process.argv.includes("--write")) for (const [path, body] of files) await Bun.write(path, body);
   for (const [path, body] of files) {
     const now = await Bun.file(path).text().catch(() => "");
@@ -300,5 +376,5 @@ if (import.meta.main) {
   if (bad.length) process.exit(1);
   const ways = DESIGNS.reduce((n, d) => n + heard(d).size, 0);
   const pulled = DESIGNS.reduce((n, d) => n + losses(d).length, 0);
-  console.log(`Fine: ${ways} ways of sound followed, ${pulled} cables and boxes taken away, ${MISTAKES.length + WRONG_LISTS.length} mistakes on purpose found.`);
+  console.log(`Fine: ${ways} ways of sound followed, ${pulled} cables and boxes taken away, ${MISTAKES.length + WRONG_LISTS.length + WRONG_CHECKS.length + OLD_WORDS.length} mistakes on purpose found. ${CHECKS.length} checks before anybody listens, asked about ${WRONGS.length} mistakes.`);
 }

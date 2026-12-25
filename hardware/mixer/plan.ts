@@ -1,5 +1,5 @@
-// The first mixer on a table: every box, socket, cable, price and step. Nothing is bought.
-// The lists in README.md, the drawing and the check all come from this file.
+// The first mixer on a table: every box, socket, cable and price. Nothing is bought.
+// The lists in README.md, the drawing and the check come from this file. What to measure first is in bench.ts.
 
 export type Plug = "RCA" | "jack 6.3" | "jack 3.5" | "USB-A" | "USB-B" | "USB-C" | "RJ45" | "DC" | "mains" | "own cable";
 export type Kind = "voltage" | "numbers" | "power";
@@ -10,7 +10,7 @@ export type Socket = { id: string; takes: Plug[]; says?: string };
 /** `clock` is the name of the clock that this box counts with. `needs` are the boxes that give it power. `part` is what to buy. */
 export type Box = { id: string; name: string; sockets: Socket[]; needs: string[]; clock?: string; side: "A" | "B" | "mixer" | "out"; part?: string };
 
-/** One cable. Each wire goes from a socket to a socket, and carries the named sides. A cable has a plug at both ends. */
+/** One cable. Its number is only its name, and no order of plugging. Each wire goes from a socket to a socket, and carries the named sides. A cable has a plug at both ends. */
 export type Cable = {
   no: number;
   name: string;
@@ -238,15 +238,15 @@ export const DESIGNS = [analogue, network];
 // ---- how loud, in dBu ----------------------------------------------------------------------------------------------------
 
 export const dBu = (volts: number) => 20 * Math.log10(volts / 0.7746);
-/** The loudest that each part gives or takes, from its maker. */
+/** The loudest that each part gives or takes, from its maker. The maker names no place of the GAIN knob for it, and no size for PAD. */
 export const LEVELS = {
   gives: [
     { what: "the test sound card of the player (Behringer UM2)", dBu: 0, from: "https://www.behringer.com/en/products/0805-AAL?tab=specifications" },
     { what: "the later sound card of the player (Raspberry Pi DAC+, 2 V)", dBu: dBu(2), from: "https://www.raspberrypi.com/products/dac-plus/" },
   ],
-  /** With LINE chosen and the gain knob at its lowest place. */
   line: 20,
   instrument: -3,
+  /** One number for all outputs. Whether it also counts for PHONES, with headphones in it, isn't said. */
   mixerGives: 3,
   from: "https://www.behringer.com/en/products/0805-AAT",
 };
@@ -280,7 +280,7 @@ const COMPUTER = { pi: 1, supply: 1, cooler: 1, sd: 1 };
 /** `builds` is the way that it is for. What it borrows from the first player is not in the sum. */
 export type Basket = { id: string; name: string; parts: Record<string, number>; missing?: string; builds?: Design["id"]; borrows?: string[] };
 export const BASKETS: Basket[] = [
-  { id: "try", name: "First try, with parts of the first player", builds: "analogue", borrows: Object.keys(COMPUTER), parts: { card: 1, cableA: 1, cableB: 1, roomCable: 1 }, missing: "the computer and the small sound card of the first player, a Mac and a phone. The program for live sound isn't written" },
+  { id: "try", name: "First try, with parts of the first player", builds: "analogue", borrows: Object.keys(COMPUTER), parts: { card: 1, cableA: 1, cableB: 1, roomCable: 1 }, missing: "the computer and the small sound card of the first player, a Mac and a phone. An adapter for the checks (€2.99). The program that opens the card isn't written" },
   { id: "analogue", name: "Way 1: red and white cables, with its own computer", builds: "analogue", parts: { ...COMPUTER, card: 1, cableA: 1, cableB: 1, roomCable: 1 }, missing: "the same program" },
   { id: "network", name: "Way 2: network cables, with its own computer", builds: "network", parts: { ...COMPUTER, card2: 1, roomCable: 1, switch: 1, netCable: 3 }, missing: "shipping from LDLC. The program that sends the sound doesn't exist" },
   { id: "boards", name: "Way 1 later, inside a box: two boards on the computer", parts: { ...COMPUTER, dac8x: 1, adc8x: 1, amp: 1, smallCable: 3 }, missing: "shipping from HiFiBerry, and a cable from a small jack to the stereo jack 6.3 of the amplifier" },
@@ -288,44 +288,3 @@ export const BASKETS: Basket[] = [
 export const part = (id: string) => PARTS.find((p) => p.id === id);
 export const total = (basket: Basket) =>
   Object.entries(basket.parts).reduce((sum, [id, count]) => sum + (part(id)?.euros ?? NaN) * count, 0);
-
-// ---- in which order to plug ------------------------------------------------------------------------------------------------
-
-export type Step = { title: string; cables: number[]; doing: string; check: string };
-export const STEPS: Step[] = [
-  {
-    title: "Set the card before anything has power", cables: [],
-    doing: "+48 V off. LINE for the four inputs, with no PAD and no MONO pressed. MIX all the way to PB. MONITOR pressed, so on B. The four GAIN knobs, PHONES and the speakers all the way down.",
-    check: "Everything is right when you look a second time. The program can't see these switches.",
-  },
-  {
-    title: "Computer and card", cables: [1, 2, 3],
-    doing: "Plug in the supply of the card, then its USB cable, then the supply of the computer.",
-    check: "Linux finds one card with 4 ways in and 4 ways out. The lamp +48 V stays dark.",
-  },
-  {
-    title: "Your headphones", cables: [4],
-    doing: "Hold them near your ears, not on them. A quiet test tone plays on output 3. Turn PHONES up until you hear it well, and leave the knob there. Then the tone on 4, 1 and 2.",
-    check: "3 is the left ear, 4 the right ear. 1 and 2 are silent. If you hear 1 and 2, MONITOR is on A.",
-  },
-  {
-    title: "The room", cables: [5],
-    doing: "Plug the cable in while the speakers are off. Switch them on, still turned down. The tone plays on output 1. Turn them up until you hear it well. Then the tone on 2, 3 and 4.",
-    check: "1 is the left speaker, 2 the right one. 3 and 4 are silent in the room.",
-  },
-  {
-    title: "Player A", cables: [6],
-    doing: "Both sliders closed, no Cue, headphones in your hand. Player A plays a test tone. Turn up GAIN 1 and 2 until the program shows the same number for both. Then turn MIX to the middle, and back to PB.",
-    check: "Only inputs 1 and 2 move: white moves 1, red moves 2. The room and the headphones stay silent, also while MIX turns.",
-  },
-  {
-    title: "The other source", cables: [7],
-    doing: "The same with a phone, and GAIN 3 and 4.",
-    check: "Only inputs 3 and 4 move. The room and the headphones stay silent.",
-  },
-  {
-    title: "Now pull one out", cables: [],
-    doing: "Headphones in your hand, speakers low. Both play, both sliders up, Cue on B. Pull cable 6 out of the card, and put it back. Then switch player A off. Switch it on again and put Cue on A. Now the same with cable 7 and source B.",
-    check: "The other source never stops, in the room and in the headphones, and Linux still shows the card. Write down every click and hum.",
-  },
-];

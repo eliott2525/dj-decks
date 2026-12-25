@@ -1,5 +1,6 @@
 // The tables of README.md, made from the plan.
-import { analogue, BASKETS, type Cable, type Design, INPUTS, network, OUTPUTS, PARTS, part, STEPS, total } from "./plan.ts";
+import { BEFORE_LISTENING, CHECKS, fails, MISSING, type Need, READS, STOPS, WRONGS } from "./bench.ts";
+import { analogue, BASKETS, type Cable, type Design, INPUTS, network, OUTPUTS, PARTS, part, total } from "./plan.ts";
 
 const row = (...cells: (string | number)[]) => `| ${cells.join(" | ")} |`;
 const table = (head: string[], rows: (string | number)[][]) => ["", row(...head), row(...head.map(() => "---")), ...rows.map((r) => row(...r)), ""].join("\n");
@@ -25,6 +26,17 @@ const cables = (design: Design) => table(["No.", "Cable", "From", "To", "Carries
   { voltage: "sound, as a voltage", numbers: "sound, as numbers", power: "power" }[c.kind],
 ]));
 
+const needs = (list: Need[]) => table(["", "What", "On 25 December"], list.map((n, i) => [i + 1, n.what, n.now]));
+const checks = () => ["", ...CHECKS.flatMap((c, i) => [
+  `**${i + 1}. ${c.title}**`, "",
+  `- *Plugged in:* ${c.plugged}`, `- *Do:* ${c.doing}`, `- *Passes only when:* ${c.passes}`, `- *It can't tell:* ${c.not}`, "",
+])].join("\n");
+/** Which check finds which mistake, asked of the model. */
+const finds = () => table(["Mistake", "Found by check"], WRONGS.map((w) => {
+  const by = CHECKS.flatMap((c, i) => (c.looks.length && fails(c, w).length ? [i + 1] : []));
+  return [w.name, by.length ? by.join(", ") : "**none.** Only by looking"];
+}));
+
 type Loss = { id: string; name: string; side: string; doubt: boolean; still: Record<string, boolean> };
 const heard = (still: Record<string, boolean>, to: string) => ["A", "B"].filter((s) => still[`${s} ${to}`]).join(" and ") || "nothing";
 
@@ -38,7 +50,12 @@ export function lists(losses: (design: Design) => Loss[]): Record<string, string
     "cables of way 2": cables(network),
     "losses of way 1": lost(analogue),
     "losses of way 2": lost(network),
-    steps: table(["Step", "Plug in", "Do", "Go on when"], STEPS.map((s, i) => [`${i + 1}. ${s.title}`, s.cables.length ? s.cables.join(", ") : "nothing new", s.doing, s.check])),
+    missing: needs(MISSING),
+    stops: ["", ...STOPS.map((s) => `- ${s}`), ""].join("\n"),
+    checks: checks(),
+    finds: finds(),
+    "before listening": needs(BEFORE_LISTENING),
+    reads: table(["Value", "Part of", "What it says"], Object.entries(READS).map(([name, r]) => [`\`${name}\``, `\`${r.at}\``, r.says])),
     parts: table(["Part", "Price", "Shop", "On 24 December"], PARTS.map((p) => [p.maker ? `[${p.name}](${p.maker})` : p.name, euros(p.euros), `[${p.shop}](${p.url})`, p.stock])),
     baskets: table(["Basket", "Sum", "What is in it", "Not in the sum"], BASKETS.map((b) => [
       b.name, `**${euros(total(b))}**`,
