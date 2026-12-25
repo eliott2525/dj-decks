@@ -167,11 +167,14 @@ impl Way {
     }
 
     fn change_wheel(&mut self, n: u64) {
-        if self.on || !self.rests(n) {
+        // Rule 57a: the hand of the device before that one can still go to its rest.
+        if self.on || !all_over(&self.changes, self.gap, n) {
             return;
         }
         if let Some(wheel) = self.next.take() {
+            let old = self.old.take_if(|old| !all_over(&old.changes, old.gap, n));
             self.stand(n);
+            self.old = old;
             self.set(wheel);
         }
     }
@@ -209,9 +212,9 @@ impl Way {
         self.old.as_ref().is_none_or(|old| all_over(&old.changes, old.gap, n))
     }
 
-    /// Where the hand is at `t`, and its speed.
+    /// Where the hand is at `t`, and its speed from there on.
     fn raw(&self, t: f64) -> (f64, f64) {
-        let before = self.changes.iter().filter(|c| c.0 < t);
+        let before = self.changes.iter().filter(|c| c.0 <= t);
         before.fold((self.settled, 0.0), |(y, v), c| (y + c.1 * (t - c.0), v + c.1))
     }
 
@@ -294,7 +297,8 @@ impl Way {
             }
             if !hand.on && held == Some(hand.touch) {
                 let from = t - self.gap;
-                self.changes.retain(|c| c.0 < from);
+                // A release exactly one `gap` earlier keeps its glide (rule 57).
+                self.changes.retain(|c| c.0 <= from);
                 let (y, v) = self.raw(from);
                 let speed = (to - y) / self.gap;
                 self.changes.extend([(from, speed - v, self.smooth), (t, -speed, self.rest)]);
@@ -1605,4 +1609,96 @@ fn a_touch_while_a_way_back_waits() {
         bad.len(),
         bad[..bad.len().min(12)].join("\n")
     );
+}
+
+/// Rules 57a and 59. Two or three devices one after another within milliseconds: a touch often comes while the hand before it
+/// is still on, or while its way goes to its rest. The deck must be where the model is, paused and while it plays.
+#[test]
+fn other_devices_within_milliseconds_follow_the_rules() {
+    let all = [Wheel::JOG, Wheel::TRACKPAD, Wheel { gap: 0.5, smooth: 0.0 }, Wheel { gap: 50.0, smooth: 50.0 }];
+    let (mut taken, mut thirds, mut halves, mut worst) = (0, 0, 0, 0.0_f64);
+    for (r, room) in rooms().iter().enumerate() {
+        let track = room.loaded(Track::from_frames(room.file, &turning(room.len)));
+        for seed in 0..40 {
+            let mut dice = Dice(seed * 6_700_417 + r as u64);
+            let first = dice.pick(&all);
+            let (mut deck, mut model) = (room.deck(&track, false, first), Model::new(room, first));
+            let ms = u64::from(room.card) / 1000;
+            let mut reports: VecDeque<Hand> = VecDeque::new();
+            // It begins in the middle, where no edge of the track is near.
+            let middle = room.len as f64 / 2.0 / f64::from(room.file);
+            let to_middle =
+                [(0, middle, true), (1, middle, false)].map(|(at, gone, on)| Hand { touch: 1, at, gone, on });
+            to_middle.iter().for_each(|hand| deck.hand(*hand).unwrap());
+            reports.extend(to_middle);
+            let (mut touch, mut next, mut place) = (1, 200 * ms, 0.0);
+            let plays = (100 * ms, 100 * ms, Do::Play);
+            if seed % 2 == 0 {
+                deck.press(stamped(plays, &track)).unwrap();
+            }
+            let mut out = [SILENCE; 32];
+            for n in (0..1200 * ms).step_by(out.len()) {
+                if n >= next && reports.is_empty() {
+                    let wheel = dice.pick(&all);
+                    deck.set_wheel(wheel);
+                    model.way.next = Some(wheel);
+                    let (from, every) = (n + dice.roll(32), dice.pick(&[ms, 8 * ms, 13 * ms]));
+                    // Back towards the middle, so that it stays there.
+                    let speed = dice.pick(&[0.0, 0.2, 1.0, 1.0, 3.0]) * if place > 0.0 { -1.0 } else { 1.0 };
+                    let last = from + dice.pick(&[1, 3, 10, 30, 80]) * ms;
+                    touch += 1;
+                    let gone = |at: u64| speed * (at - from) as f64 / f64::from(room.card);
+                    let mut hands: Vec<_> = (from..=last).step_by(every as usize).collect();
+                    hands.push(last);
+                    let mut hands: Vec<_> =
+                        hands.iter().map(|&at| Hand { touch, at, gone: gone(at), on: true }).collect();
+                    // Without a release, the next touch ends this one.
+                    if dice.roll(3) > 0 {
+                        hands.push(Hand { touch, at: last, gone: gone(last), on: false });
+                    }
+                    hands.iter().for_each(|hand| deck.hand(*hand).unwrap());
+                    reports.extend(hands);
+                    place += gone(last);
+                    next = last + dice.pick(&[0, 0, 1, 3, 10, 25, 70]) * ms;
+                }
+                guard::forbid(|| deck.render(&mut out));
+                for i in n..n + out.len() as u64 {
+                    model.advance(i);
+                    if seed % 2 == 0 && i == plays.0 {
+                        model.press(i, plays);
+                    }
+                    let mut now = Vec::new();
+                    while let Some(hand) = reports.pop_front_if(|h| h.at == i) {
+                        now.push(hand);
+                    }
+                    let new = now.iter().any(|h| h.on && h.touch > model.way.touch) && model.way.next.is_some();
+                    thirds += u64::from(new && !model.way.old_rests(i));
+                    let had = model.way.old.is_some();
+                    model.hands(i, &now);
+                    taken += u64::from(new && !had && model.way.old.is_some());
+                    model.record(i);
+                }
+                let end = n + out.len() as u64;
+                model.advance(end);
+                let status = deck.status();
+                let away = (status.position - model.place(end)).abs();
+                // A paused deck comes to rest on a whole frame. From exactly between two of them, both are right.
+                if away == 1.0 && !status.hand && !model.under && !model.plays() {
+                    halves += 1;
+                    break;
+                }
+                worst = worst.max(away);
+                assert!(
+                    away < 0.01 && status.hand == model.under,
+                    "room {r} seed {seed} at {end}, touch {touch}: {status:?}, not {} {}",
+                    model.place(end),
+                    model.under
+                );
+            }
+        }
+    }
+    println!(
+        "{taken} hands taken over, {thirds} third devices while the first still moved, at most {worst} frames off"
+    );
+    assert!(taken > 500 && thirds > 500 && halves < 4, "{taken}, {thirds}, {halves}");
 }
