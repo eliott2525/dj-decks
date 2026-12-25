@@ -133,7 +133,13 @@ It speaks at each change of a button, a switch or `TIME`, at each new request, e
 
 **The lights.** One light of a column is on when it is at least as loud as the light says. A and B go from -30 to +12 dB and the room from -33 to +9 dB, 3 dB apart, as on the DJM-A9 ([manual](https://www.bhphotovideo.com/lit_files/963732.pdf), p. 24). Without orders for 500 ms the lights of the three buttons blink, twice a second, and all others are dark.
 
-**The display** (128 x 64 dots, SSD1309, I2C) shows the effect and the tempo, the beats of the echo with the chosen one between its neighbours, the channel and the time in ms. When the mixer is silent, it says `NO MIXER`. Its bytes go out one by one between everything else, so nothing waits for it, also when it isn't there. Then it is asked again every second. A new picture takes about 25 ms. One that stays for 10 minutes gets dim, because it would burn in.
+**The display** (128 x 64 dots, SSD1309) shows the effect and the tempo, the beats of the echo with the chosen one between its neighbours, the channel and the time in ms. When the mixer is silent, it says `NO MIXER`. One that stays for 10 minutes gets dim, because it would burn in.
+
+It can't answer, so the board never knows whether it is there. Three things keep the picture right anyway:
+
+- A byte goes out in 6 µs between everything else, at 1.4 MHz. A look may come in the middle of it, and then the wires to the display stand still until the converters are done. The display could follow 10 MHz ([SSD1309](https://www.hpinfotech.ro/SSD1309.pdf), p. 55). Slower is safer over 20 cm of cable.
+- After each message its select wire goes up, and it should begin to count bits from the first one again. So a spark on the clock can spoil one strip of the picture, but not what comes behind it. Its data sheet doesn't say this in words. To be tried with a real one: a clock too many must be gone within a second.
+- Every second it gets its settings, its brightness and the whole picture again. So a display that lost its power for a moment is right again within a second. The word that switches it off is only sent once, at the start, and it gets no new reset, because it would go dark each time.
 
 ## Pins
 
@@ -144,9 +150,9 @@ PROVISIONAL, nothing is wired. The table is [`mixer-watch/src/pins.rs`](mixer-wa
 | Six buttons, `TIME` A and B | GP2 to GP7, GP14, GP15 | To ground, 4.7 kΩ to 3.3 V |
 | Three converters | GP16 to GP18 their answers, GP19 select, GP20 clock, GP21 question | One question goes to all three, at 1 MHz at most |
 | Eight light chips in a chain | GP10 clock, GP11 data, GP12 latch, GP13 off | 5 MHz. 10 kΩ from GP13 to 3.3 V keeps them dark until the program runs |
-| Display | GP0 data, GP1 clock, GP9 reset | 400 kHz, 2.2 kΩ to 3.3 V |
+| Display | GP0 data, GP1 clock, GP9 word or dots, GP8 select, GP27 reset | 1.4 MHz. 330 Ω in series in the first four, 100 kΩ from select to 3.3 V |
 | For measuring | GP22 changes with each press and each release that counts, GP26 is high while the board looks | |
-| Free | GP8, GP27, GP28 | |
+| Free | GP28 | |
 
 | Way of the converter | 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 |
 |---|---|---|---|---|---|---|---|---|
@@ -166,7 +172,7 @@ Lights 0 to 14 are column A from the bottom, 15 is Cue A. 16 to 30 are B and 31 
 | 3 x [MCP3208](https://ww1.microchip.com/downloads/en/DeviceDoc/21298e.pdf) | A converter with 8 ways, 11.3 to 11.7 real bits (p. 2 and 10), and legs that a hand can solder. The Pico's own has 9.2 ([p. 964](https://datasheets.raspberrypi.com/rp2350/rp2350-datasheet.pdf)) and no promise for its bends |
 | 100 nF from each wiper to ground, at the converter | Holds the voltage while the converter takes its sample, and while a worn contact lifts. Not 10 nF: then a slider would move its neighbour by 8 codes (calculated) |
 | 8 x [TLC5916](https://www.ti.com/lit/ds/symlink/tlc5916.pdf), each with 5.6 kΩ | The same current for each light, 3.3 mA, without a resistor for each one and without flicker |
-| Display with an [SSD1309](https://www.hpinfotech.ro/SSD1309.pdf), 128 x 64 dots | Two wires for the bus and one for the reset. An SSD1306 can take its place without a change |
+| Display with an [SSD1309](https://www.hpinfotech.ro/SSD1309.pdf), 128 x 64 dots | It runs from 3.3 V, leg 36 of the Pico, and five wires tell it what to show. On the module (Waveshare 2.42 inch, [drawing](https://files.waveshare.com/wiki/2.42inch-OLED-Module/2.42inch-OLED-Module-Schematic.pdf)) they go through a level shifter, the [TXB0108](https://www.ti.com/lit/ds/symlink/txb0108.pdf). With 5 V it would ask for 3.25 V as a high (p. 5), and the Pico gives 3.3 at best. No resistor to 3.3 V or ground may be stronger than 50 kΩ (p. 17), and it takes no slow edges (p. 5), so the reset has a pin of its own and not a resistor with a capacitor |
 | [MCP1700-3302E](https://ww1.microchip.com/downloads/en/DeviceDoc/MCP1700-Low-Quiescent-Current-LDO-20001826E.pdf) | A supply of their own for the knobs and converters. The lights have a ground wire of their own |
 
 Everything together takes at most 400 mA of the 500 that USB gives, 80 of them for the display (calculated).
@@ -177,10 +183,11 @@ Everything together takes at most 400 mA of the 500 that USB gives, 80 of them f
   - Nobody touches the panel for a pretended hour, with noise of 1 code at all voltages: 360,000 messages, all the same. It stays calm up to noise of 2 codes, and with 3 codes of hum.
   - A slider goes from end to end in 50 ms: each message is at most 0.96 ms behind the hand. In the mixer it is at most 2.91 ms, with the wait for the cable and for the next message. When it takes 500 ms, 1.71 and 3.67 ms, which are 14 and 30 steps of 4,095.
   - A contact that lifts for 1 ms, single wrong measurements, converters without answer, supply or reference, turning switches that touch nothing on their way.
-- **[`emulator/run-mixer.ts`](emulator/run-mixer.ts):** the real file for the chip runs in an emulated Pico 2, with pretended converters, light chips and a pretended display at its pins. It turns knobs, presses, turns `TIME`, pulls out the converters, reads the lights, loses seven changes, takes the display away, and stops the looks, so that the chip has to start again. It fails when the converters are asked faster than their data sheet allows.
-  - 14,493 looks: half of them take less than 53 µs, the longest 88.8 µs of the 100 that there are.
+- **[`emulator/run-mixer.ts`](emulator/run-mixer.ts):** the real file for the chip runs in an emulated Pico 2, with pretended converters, light chips and a pretended display at its pins. It turns knobs, presses, turns `TIME`, pulls out the converters, reads the lights, loses seven changes, takes the power of the display away for a moment, and adds a bit on its clock. It also stops the looks, and then the whole program in the middle of a byte for the display, so that the chip has to start again. It fails when the converters are asked faster than their data sheet allows, or the display gets less than 0.25 µs for a step.
+  - 20,493 looks: half of them take less than 53 µs, the longest 88.8 µs of the 100 that there are.
   - One clock of the converters takes at least 1.11 µs, so they are asked at 0.90 MHz. Their data sheet allows 1 MHz at 2.7 V and more at a higher supply.
-  - The display shows a change after 25.8 ms, and that the mixer is silent after 24.3 ms more than the half second.
+  - The display shows a change after 39.2 ms, and that the mixer is silent after 38.7 ms more than the half second. Its picture is right after the program hung in the middle of a byte, and again half a second after its power was gone. The bit too many only hurts its own strip.
+  - The pretended display clears its half byte only through the select wire, and not in a reset. The data sheet promises it for the reset (p. 23) and doesn't mention the select wire, so only a real display can show that.
   - [`mixer-watch/tests/emulated.rs`](mixer-watch/tests/emulated.rs) reads the tape of that run and compares every event and the picture on the display with what the hands did.
 
 Not tested: a real knob, converter or cable.

@@ -18,7 +18,7 @@ fn the_display_shows_what_it_must() {
     let pictures: Vec<&str> = text.split("\n\n").map(|picture| picture.trim_end()).collect();
     let choice = Choice { effect: 1, channel: 2 };
     let orders = Orders { choice, beat: 4, tempo: 1280, time: 234, ..Orders::default() };
-    let right = [Some(orders), None].map(|told| {
+    let [said, silent] = [Some(orders), None].map(|told| {
         let (mut display, mut screen) = (Display::default(), screen::Screen::new());
         display.next(0, told.as_ref());
         while let Some(byte) = display.next(100_000, told.as_ref()) {
@@ -26,8 +26,19 @@ fn the_display_shows_what_it_must() {
         }
         screen.picture()
     });
-    println!("{}", pictures[0]);
-    assert!(pictures.len() == 2 && pictures.iter().zip(&right).all(|(is, right)| *is == right.trim_end()));
+    pictures.iter().for_each(|picture| println!("{picture}\n"));
+    let [first, quiet, after_the_hang, after_the_power] = pictures[..] else { panic!("{} pictures", pictures.len()) };
+    assert_eq!(first, said.trim_end());
+    assert_eq!(quiet, silent.trim_end());
+    assert!(after_the_hang == silent.trim_end(), "half a byte was on its way when the program hung");
+    // One bit too many came with strip 3, so it may be wrong until the next second. The strips behind it are right.
+    let wrong: Vec<usize> = after_the_power
+        .lines()
+        .zip(silent.lines())
+        .enumerate()
+        .filter_map(|(y, (is, right))| (is != right).then_some(y / 8))
+        .collect();
+    assert!(!wrong.is_empty() && wrong.iter().all(|strip| *strip == 3), "wrong strips: {wrong:?}");
 }
 
 #[test]

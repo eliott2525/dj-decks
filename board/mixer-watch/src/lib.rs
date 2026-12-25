@@ -15,7 +15,7 @@ mod switch;
 pub use board::{BLINK, Board, HEARTBEAT, Looks, MOVING_BEAT, NO_ORDERS, SETTLE};
 pub use board_watch::LOOK;
 pub use converter::{BACK, Converters, GROUND_WAY, LOST, MIDDLE, MIDDLE_WAY, OFF, Round};
-pub use display::{ADDRESS, Byte, Display, STRIPS, TIRED, WIDTH};
+pub use display::{AGAIN, Byte, Display, STRIPS, TIRED, WIDTH};
 pub use lights::{COLUMN, LIMITER, ROOM_FROM, STEP, STRIP_FROM, columns};
 pub use place::{BAND, CALM, CUT, Place, REST, SLOW};
 pub use switch::{HOLD, MOST, NEAR, NOWHERE, Switch, nominal};

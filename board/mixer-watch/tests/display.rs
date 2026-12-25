@@ -80,9 +80,9 @@ fn it_speaks_only_when_something_changed_and_ends_with_the_newest() {
     let count = finish(&mut display, &mut screen, 300_000, Some(&old));
     assert!(count > 1_000);
     assert_eq!(screen.picture(), shown(Some(&old)).picture());
-    // A whole picture: 8 strips of 128, and 6 bytes around each. With 9 bits a byte at 400,000 a second that is 24 ms.
+    // A whole picture: 8 strips of 128, and 3 words before each.
     let count = finish(&mut display, &mut screen, 400_000, Some(&new));
-    assert_eq!(count, 8 * (128 + 1 + 4));
+    assert_eq!(count, 8 * (128 + 3));
     assert_eq!(screen.picture(), shown(Some(&new)).picture());
     // Levels and lights are no reason to draw.
     let louder = Orders { held: 9, on: 1, request: 77, ..new };
@@ -107,15 +107,56 @@ fn a_picture_that_stays_gets_dark_and_a_new_one_is_bright() {
     assert_eq!(screen.contrast, bright);
 }
 
+/// It can't say that something is wrong, so it gets everything again each second.
 #[test]
-fn a_display_that_does_not_answer_is_asked_again_from_the_beginning() {
+fn a_display_that_lost_its_power_shows_the_picture_again_within_a_second() {
     let (mut display, mut screen) = (Display::default(), Screen::new());
     let told = orders(2, 3, 0, 1280, 1_800);
     display.next(0, Some(&told));
-    (0..700).for_each(|_| _ = display.next(100_000, Some(&told)));
-    display.failed(200_000);
-    assert_eq!(display.next(1_199_000, Some(&told)), None);
-    finish(&mut display, &mut screen, 1_200_000, Some(&told));
-    assert!(screen.on);
-    assert_eq!(screen.picture(), shown(Some(&told)).picture());
+    finish(&mut display, &mut screen, 100_000, Some(&told));
+    assert_eq!(screen.offs, 1, "off only at the very beginning");
+    // It goes away in the middle of a picture. When it is back, it is off, with anything in its memory.
+    let mut now = 100_000 + AGAIN;
+    (0..500).for_each(|_| screen.take(display.next(now, Some(&told)).unwrap()));
+    while !display.next(now, Some(&told)).unwrap().last {}
+    let mut empty = Screen::new();
+    finish(&mut display, &mut empty, now, Some(&told));
+    assert!(!empty.on && empty.picture() != shown(Some(&told)).picture());
+    now += AGAIN - 1;
+    assert_eq!(finish(&mut display, &mut empty, now, Some(&told)), 0);
+    now += 1;
+    let count = finish(&mut display, &mut empty, now, Some(&told));
+    assert_eq!(count, 18 + 2 + 8 * (128 + 3), "the words of the beginning, the brightness and the picture");
+    assert!(empty.on);
+    assert_eq!(empty.offs, 0, "a display that is fine must not flicker");
+    assert_eq!(empty.picture(), shown(Some(&told)).picture());
+}
+
+/// Saying everything again is no reason to be bright again, and a hand that turns a knob all the time is no reason to wait.
+#[test]
+fn the_repetition_keeps_the_picture_dark_and_never_starves() {
+    let (mut display, mut screen) = (Display::default(), Screen::new());
+    let told = orders(1, 1, 4, 1280, 234);
+    display.next(0, Some(&told));
+    let mut now = 100_000;
+    while now < TIRED + 3 * AGAIN {
+        finish(&mut display, &mut screen, now, Some(&told));
+        now += AGAIN / 4;
+    }
+    let dark = screen.contrast;
+    assert!(dark < 0x40);
+    screen.contrast = 0x7f;
+    finish(&mut display, &mut screen, now + AGAIN, Some(&told));
+    assert_eq!(screen.contrast, dark);
+    assert_eq!(screen.offs, 1);
+    // A new picture every 5 ms, one byte every 10 µs: a picture never gets finished.
+    let mut empty = Screen::new();
+    now += AGAIN;
+    for step in 0..2 * AGAIN / 10 {
+        let turned = orders(1, 1, 4, 1280, 200 + (step / 500) as u16);
+        if let Some(byte) = display.next(now + 10 * step, Some(&turned)) {
+            empty.take(byte);
+        }
+    }
+    assert!(empty.on);
 }
