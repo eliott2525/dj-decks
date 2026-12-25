@@ -1,4 +1,5 @@
-use super::music::{change_pending, folders, pending, remember};
+pub(crate) use super::music::folders;
+use super::music::{change_pending, pending, remember};
 use super::{check, message};
 use decks_analyse::{Analyser, Pace, beats, beats_version, key, wave};
 use decks_home::{Home, Report, Scan, Step};
