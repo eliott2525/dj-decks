@@ -476,7 +476,7 @@ def _needs(evening, samples):
     for (who, life), some in sorted(lives.items()):
         if len(some) <= 30:
             continue
-        share = max(((after["cpu"] - before["cpu"]) / (after["at"] - before["at"]) for before, after in zip(some, some[30:]))
+        share = max((after["cpu"] - before["cpu"]) / (after["at"] - before["at"]) for before, after in zip(some, some[30:]))
         most[who] = max(most.get(who, 0), share)
         if share > SHARE:
             hungry.append(f"{name(who)}, life {life}: {share:.0%} of a processor")
