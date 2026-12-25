@@ -186,7 +186,7 @@ def test_pulled_out_in_the_middle(page):
     seen(panel.locator('.alarm').filter(visible=True))
     picture(page, 'pulled')
     # It comes back with another number, and what the owner has agreed to already isn't asked again.
-    plug(page, more=HAS)
+    plug(page, more=HAS[:-1] + ", chosen: {all: false, keys: ['own0', 'own1']}}")
     go.click()
     expect(page.get_by_role('dialog', name='Copying to MY STICK')).to_contain_text(FAR)
     expect(page.get_by_role('dialog', name='MY STICK is ready')).to_be_visible(timeout=8000)
@@ -207,6 +207,20 @@ def test_it_asks_again_when_more_would_go_than_before(page):
     assert len(asked(page, 'exportStart')) == 1
 
 
+def test_it_asks_again_on_an_empty_stick_with_the_same_name(page):
+    page.evaluate('pretend.pace = 100')
+    plug(page, 'NO NAME')
+    begin(page, 'Warm-up')
+    page.evaluate('pretend.pull("NO NAME")')
+    panel = ended(page, 'Not finished')
+    # Many sticks have this name. Nothing would go from this one, but it never got what the other one did.
+    plug(page, 'NO NAME')
+    panel.get_by_role('button', name='Go on').click()
+    expect(page.locator('#send').get_by_role('button', name=COPY)).to_be_enabled()
+    page.wait_for_timeout(300)
+    assert len(asked(page, 'exportStart')) == 1
+
+
 def test_it_never_begins_on_another_stick(page):
     plug(page)
     page.evaluate('''() => {
@@ -221,10 +235,68 @@ def test_it_never_begins_on_another_stick(page):
     until(page, 'pretend.sticks[0].name === "OTHER"')
     panel.get_by_role('button', name='Try these again').click()
     panel = page.get_by_role('dialog', name='Copy to a stick')
-    expect(panel.get_by_role('radio', name='OTHER')).to_be_checked()
-    expect(panel.get_by_role('button', name=COPY)).to_be_enabled()
+    other, copy = panel.get_by_role('radio', name='OTHER'), panel.get_by_role('button', name=re.compile('^(Copy|Update)'))
+    expect(other).to_be_enabled()
     page.wait_for_timeout(200)
+    expect(other).not_to_be_checked()
+    expect(copy).to_be_disabled()
     assert len(asked(page, 'exportStart')) == 1
+
+
+def test_only_the_owner_chooses_another_stick(page):
+    plug(page)
+    plug(page, 'OLD', "{had: {ids: ['7', '8', '9'], lists: ['Last summer']}}")
+    says(page, '2 sticks are in')
+    panel = look(page, 'Warm-up')
+    mine, old = (panel.get_by_role('radio', name=name) for name in ['MY STICK', 'OLD'])
+    copy = panel.get_by_role('button', name=re.compile('^(Copy|Update)'))
+    # With two of them, nothing is chosen at first.
+    expect(panel).to_contain_text('Choose a stick.')
+    for one in [mine, old]:
+        expect(one).not_to_be_checked()
+    mine.click()
+    expect(copy).to_be_enabled()
+
+    page.evaluate('pretend.pull("MY STICK")')
+    expect(mine).to_have_count(0)
+    expect(panel).to_contain_text('MY STICK was pulled out. Choose a stick.')
+    page.wait_for_timeout(300)
+    expect(old).not_to_be_checked()
+    expect(copy).to_be_disabled()
+    # Not when a hand presses it all the same, and not when others come and go.
+    copy.click(force=True)
+    plug(page, 'THIRD')
+    expect(panel.get_by_role('radio', name='THIRD')).to_be_enabled()
+    page.evaluate('pretend.pull("OLD")')
+    expect(old).to_have_count(0)
+    # Also the same one again waits for the owner.
+    page.evaluate('pretend.pull("THIRD")')
+    plug(page)
+    expect(mine).to_be_enabled()
+    page.wait_for_timeout(300)
+    expect(mine).not_to_be_checked()
+    expect(copy).to_be_disabled()
+    assert not asked(page, 'exportStart')
+    mine.click()
+    expect(copy).to_be_enabled()
+
+
+def test_a_double_click_on_copy_starts_one_copy_and_stops_nothing(page):
+    plug(page)
+    copy = look(page, 'Warm-up').get_by_role('button', name=COPY)
+    expect(copy).to_be_enabled()
+    at = copy.bounding_box()
+    # Stop and Close come to this place.
+    for x in [.1, .5, .9]:
+        assert page.evaluate('([x, y]) => document.elementFromPoint(x, y).closest("button").textContent.startsWith("Copy")',
+                             [at['x'] + at['width'] * x, at['y'] + at['height'] / 2]), x
+    page.mouse.dblclick(at['x'] + at['width'] * .1, at['y'] + at['height'] / 2)
+    running = page.get_by_role('dialog', name='Copying to')
+    expect(running).to_contain_text(FAR)
+    assert len(asked(page, 'exportStart')) == 1 and not asked(page, 'cancel')
+    # A moment later they work.
+    running.get_by_role('button', name='Stop').click()
+    expect(page.locator('#say')).to_contain_text('Stopped.')
 
 
 def test_a_stop_before_it_has_begun(page):
@@ -253,6 +325,7 @@ def test_too_full(page):
     # The new songs fit when the old ones go first, and only the owner can want that.
     page.evaluate('pretend.pull("MY STICK")')
     page.evaluate('''pretend.plug('SMALL', {free: 1e8, had: {ids: pretend.tracks.slice(2000, 2100).map(song => song.id), lists: []}})''')
+    panel.get_by_role('radio', name='SMALL').click()
     panel.get_by_role('checkbox', name='Everything from the last').uncheck()
     panel.get_by_role('checkbox', name='Warm-up').check()
     expect(panel).to_contain_text('The old and the new songs don’t fit at once')
