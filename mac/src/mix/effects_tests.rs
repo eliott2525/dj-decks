@@ -236,7 +236,8 @@ fn g6_another_output_begins_with_the_knobs_where_they_are() {
     }
 }
 
-/// Low notes, so that any step in the sound is a fault of the program. Also counts the memory.
+/// Low notes, so that any step in the sound is a fault of the program. A hand needs 50 ms from one end to the other, and the
+/// page sends where it is 60 times in a second. Also counts the memory.
 #[test]
 fn g7_no_hand_on_the_effects_clicks() {
     let mut worst = Vec::new();
@@ -251,19 +252,38 @@ fn g7_no_hand_on_the_effects_clicks() {
         t.run(0.1);
         let (mut last, mut log) = (None, String::new());
         let mut most = (0.0f32, String::new());
-        for _ in 0..3000 {
-            if dice.next(8) == 0 {
+        let mut places = std::collections::HashMap::new();
+        let mut hand = None;
+        for number in 0..3000 {
+            if hand.is_none() && dice.next(8) == 0 {
                 let name = ["filter", "echo", "reverb", "echoAmount", "echoBeats", "reverbAmount", "reverbLength"]
                     [dice.next(7)];
-                let value = match (name, dice.next(1000) as f64 / 1000.0) {
-                    ("filter", n) => n * 2.0 - 1.0,
-                    ("echoBeats", n) => 4.0 * n,
-                    ("echo" | "reverb", n) => n.round(),
-                    (_, n) => n,
+                let to = dice.next(1000) as f64 / 1000.0;
+                let deck = if name == "filter" || name == "echo" || name == "reverb" { dice.next(2) } else { 0 };
+                hand = Some((name, deck, if name == "echo" || name == "reverb" { to.round() } else { to }));
+                log = format!("{name} {deck} {to} < {}", log.chars().take(120).collect::<String>());
+            }
+            // Three blocks are 17 ms.
+            if let Some((name, deck, to)) = hand
+                && number % 3 == 0
+            {
+                // From 0 to 1, the whole way of the knob.
+                let place = places.entry((name, deck)).or_insert(match name {
+                    "echo" | "reverb" => 0.0,
+                    "echoBeats" => 0.125,
+                    _ => 0.5,
+                });
+                *place += (to - *place).clamp(-1.0 / 3.0, 1.0 / 3.0);
+                let value = match name {
+                    "filter" => *place * 2.0 - 1.0,
+                    "echoBeats" => *place * 4.0,
+                    "echo" | "reverb" => to,
+                    _ => *place,
                 };
-                let deck = dice.next(2);
                 t.turn(name, deck, value);
-                log = format!("{name} {deck} {value} < {}", log.chars().take(120).collect::<String>());
+                if *place == to {
+                    hand = None;
+                }
             }
             let (_, out) = block(&mut t, BLOCK, false).unwrap();
             t.desk.tick();
