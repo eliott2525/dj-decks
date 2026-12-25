@@ -1,5 +1,5 @@
 """The window and its sidebar: the three screens, the playlists, and songs that are put on one."""
-from hand import asked, deck, drag, expect, load, opens, picture, run, until, work
+from hand import aside as row, asked, deck, drag, expect, load, opens, picture, run, until, work
 
 OWN = ['Friday at the Cellar', 'Warm-up', 'Closing', 'Everything from the last three summers that still works', 'Empty']
 
@@ -12,10 +12,6 @@ def own(page):
 def saved(page):
     """The same, as the program has them."""
     return page.evaluate("pretend.answers.list().playlists.filter(one => one.kind === 'own').map(one => one.name)")
-
-
-def row(page, name):
-    return page.locator('#lists .item').filter(has=page.get_by_text(name, exact=True))
 
 
 def count(page, name):

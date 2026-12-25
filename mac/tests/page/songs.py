@@ -1,5 +1,5 @@
 """The songs of the open playlist: the list, the wall of covers, the search, and thousands of them."""
-from hand import asked, deck, drag, expect, load, opens, picture, run, until
+from hand import aside, asked, deck, drag, expect, load, opens, picture, run, until
 
 SLOW = 'pretend => { pretend.slow = 150 }'
 
@@ -23,7 +23,7 @@ def chosen(page):
 
 
 def open_list(page, name, count):
-    page.locator('#lists button', has_text=name).click()
+    aside(page, name).click()
     expect(page.locator('#bar h1')).to_have_text(name)
     expect(page.locator('#count')).to_contain_text(f'{count} song')
 
@@ -183,7 +183,7 @@ def test_several_songs_are_chosen_and_go_into_a_playlist_together(page):
     expect(page.locator('#count')).to_have_text('4 of 5,000 chosen')
     before = playlist(page, 'Closing')
     box = row(page, 4).bounding_box()
-    target = page.locator('#lists button', has_text='Closing').bounding_box()
+    target = aside(page, 'Closing').bounding_box()
     page.mouse.move(box['x'] + 200, box['y'] + 20)
     page.mouse.down()
     page.mouse.move(box['x'] + 150, box['y'] + 40, steps=4)
@@ -299,7 +299,7 @@ def test_a_hand_that_is_faster_than_the_search(page):
     assert words[-1] == 'velvet' and len(words) <= 3, words
     # An old answer never replaces the playlist that was opened meanwhile.
     page.keyboard.type('paper', delay=8)
-    page.locator('#lists button', has_text='Closing').click()
+    aside(page, 'Closing').click()
     page.wait_for_timeout(500)
     expect(page.locator('#bar h1')).to_have_text('Closing')
     expect(page.locator('#count')).to_contain_text('12 songs')
@@ -402,7 +402,7 @@ def test_each_song_of_a_playlist_shows_its_place(page):
     shown = page.evaluate("() => [...document.querySelectorAll('.row:not([hidden])')].sort((a, b) => a.cell.n - b.cell.n).slice(0, 4).map(one => one.cell.id)")
     assert page.evaluate(places) == [str(ids.index(one) + 1) for one in shown]
     # A folder and All music have no places.
-    page.locator('#lists button', has_text='Records').click()
+    aside(page, 'Records').click()
     expect(row(page, 0).locator('.place')).to_be_hidden()
 
 
@@ -622,7 +622,7 @@ def test_listening_from_the_cover_and_from_a_place_in_the_song(page):
     # When its row is gone, there is still a way to stop it.
     stop = page.locator('#listStop')
     expect(stop).to_be_hidden()
-    page.locator('#lists button', has_text='Records').click()
+    aside(page, 'Records').click()
     expect(stop).to_be_visible()
     stop.click()
     until(page, '!app.hearing')
@@ -670,12 +670,14 @@ def test_the_list_stays_under_the_hand_when_songs_arrive(page):
 
 @opens(songs=0)
 def test_a_library_without_songs(page):
+    # The invitation to add music takes the place of the list, and nobody gets to what lies under it.
+    expect(page.locator('#first')).to_be_visible()
     assert page.locator('.row').count() == 0
-    expect(page.locator('#listNone')).to_contain_text('No songs yet')
+    assert page.evaluate("document.querySelector('#music').inert")
     for key in ('ArrowDown', 'End', 'Enter', 'Shift+Space', 'Shift+Enter', 'Backspace', 'Meta+a'):
         page.keyboard.press(key)
-    page.get_by_role('button', name='Covers', exact=True).click()
-    page.keyboard.press('PageDown')
+    expect(page.locator('#first')).to_be_visible()
+    assert page.evaluate("pretend.asks.every(([op]) => !['mixLoad', 'choose', 'playlist'].includes(op))")
 
 
 def test_the_place_in_each_playlist_is_kept(page):

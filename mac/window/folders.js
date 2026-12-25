@@ -258,6 +258,8 @@ app.part('folders', () => {
   function drawFirst() {
     const [, head, more, button] = first.firstElementChild.children
     first.hidden = !(app.failed || app.ready && !app.songs.size)
+    // It lies on the list, and neither a key nor a screen reader gets to what is under it.
+    document.getElementById('music').inert = !first.hidden
     if (first.hidden) return
     const now = app.failed ? ['The library didn’t open', app.failed, 'Try again', list]
       : run.stage ? ['Looking through your music', 'Your songs appear here in a moment.']

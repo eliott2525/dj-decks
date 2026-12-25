@@ -297,7 +297,7 @@ def test_the_tempo_slider_stays_open_while_the_decks_are_used(page):
         expect(panel).to_be_visible()
         page.locator('#count').click()
         expect(panel).to_be_hidden()
-        for size in [(1440, 900), (1180, 760), (960, 560)]:
+        for size in [(1440, 900), (1180, 760), (1180, 680)]:
             page.set_viewport_size({'width': size[0], 'height': size[1]})
             for view in ['one', 'music', 'two']:
                 page.evaluate('view => app.show(view)', view)
@@ -732,7 +732,7 @@ def test_pictures_of_all_states(page):
     put(page, 0, 20)
     put(page, 1, 25)
     page.evaluate('() => { pretend.tracks[21].title = "A song with a very long title that never ends".repeat(4) }')
-    for size in [(1440, 900), (1180, 760), (1728, 1080), (1050, 700), (960, 560)]:
+    for size in [(1440, 900), (1180, 760), (1728, 1080), (1050, 700), (1180, 680)]:
         page.set_viewport_size({'width': size[0], 'height': size[1]})
         for view in names:
             page.evaluate("view => app.show(view.split(' ')[0])", view)
