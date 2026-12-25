@@ -16,6 +16,8 @@ const SLOT_READ_TRIES: usize = 4;
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct LatestData {
     pub status: Status,
+    /// How many presses the deck has done, all of them in `status`.
+    pub done: u64,
     pub late_blocks: u64,
     pub slowest: f64,
     pub late_presses: u64,
@@ -108,6 +110,7 @@ pub(crate) struct LatestSlot {
     speed: AtomicU64,
     missing: AtomicU64,
     flags: AtomicU64,
+    done: AtomicU64,
     late_blocks: AtomicU64,
     slowest: AtomicU64,
     late_presses: AtomicU64,
@@ -132,6 +135,7 @@ impl LatestSlot {
             speed: AtomicU64::new(0),
             missing: AtomicU64::new(0),
             flags: AtomicU64::new(0),
+            done: AtomicU64::new(0),
             late_blocks: AtomicU64::new(0),
             slowest: AtomicU64::new(0),
             late_presses: AtomicU64::new(0),
@@ -161,6 +165,7 @@ impl LatestSlot {
         self.speed.store(data.status.speed.to_bits(), Ordering::Relaxed);
         self.missing.store(data.status.missing, Ordering::Relaxed);
         self.flags.store(pack_status_flags(&data.status), Ordering::Relaxed);
+        self.done.store(data.done, Ordering::Relaxed);
         self.late_blocks.store(data.late_blocks, Ordering::Relaxed);
         self.slowest.store(data.slowest.to_bits(), Ordering::Relaxed);
         self.late_presses.store(data.late_presses, Ordering::Relaxed);
@@ -192,6 +197,7 @@ impl LatestSlot {
             let speed = f64::from_bits(self.speed.load(Ordering::Relaxed));
             let missing = self.missing.load(Ordering::Relaxed);
             let flags = self.flags.load(Ordering::Relaxed);
+            let done = self.done.load(Ordering::Relaxed);
             let late_blocks = self.late_blocks.load(Ordering::Relaxed);
             let slowest = f64::from_bits(self.slowest.load(Ordering::Relaxed));
             let late_presses = self.late_presses.load(Ordering::Relaxed);
@@ -220,6 +226,7 @@ impl LatestSlot {
                         ghost: (!ghost.is_nan()).then_some(ghost),
                         missing,
                     },
+                    done,
                     late_blocks,
                     slowest,
                     late_presses,

@@ -15,6 +15,7 @@ mod average;
 mod clock;
 mod delay;
 mod disc;
+mod done;
 mod holes;
 mod moments;
 mod shared;
@@ -26,6 +27,7 @@ pub use crate::disc::{PUSH, PUSH_MAX, Weight};
 
 use crate::clock::ClockModel;
 use crate::delay::DelayTracker;
+use crate::done::Done;
 use crate::holes::Holes;
 use crate::moments::Moments;
 use crate::shared::{BlockEntry, HISTORY_RING_CAP, HistoryRing, LatestData, LatestSlot, WheelSlot};
@@ -181,8 +183,15 @@ impl Edge {
 pub fn connect<D: Deck>(deck: D, rate: u32) -> (Remote, Player<D>) {
     let rate = rate.max(1);
     let initial_status = deck.status();
-    let initial_latest =
-        LatestData { status: initial_status, late_blocks: 0, slowest: 0.0, late_presses: 0, late_hands: 0, delay: 0.0 };
+    let initial_latest = LatestData {
+        status: initial_status,
+        done: 0,
+        late_blocks: 0,
+        slowest: 0.0,
+        late_presses: 0,
+        late_hands: 0,
+        delay: 0.0,
+    };
 
     let (press_tx, press_rx) = RingBuffer::new(PRESS_QUEUE_CAP);
     let (hand_tx, hand_rx) = RingBuffer::new(HAND_QUEUE_CAP);
@@ -205,6 +214,8 @@ pub fn connect<D: Deck>(deck: D, rate: u32) -> (Remote, Player<D>) {
         pending_hands: VecDeque::new(),
         pending_nudge: None,
         loaded: None,
+        pressed: 0,
+        last_start: 0,
         latest_slot: Arc::clone(&latest_slot),
         history_ring: Arc::clone(&history_ring),
         wheel_slot: Arc::clone(&wheel_slot),
@@ -245,6 +256,7 @@ pub fn connect<D: Deck>(deck: D, rate: u32) -> (Remote, Player<D>) {
         last_hand_touch: 0,
         last_hand_on: false,
         moments: Moments::new(),
+        done: Done::new(),
         disc: DiscDriver::new(rate),
         holes: Holes::new(rate),
         late_blocks: 0,
@@ -295,6 +307,7 @@ pub struct Player<D> {
     /// Whether `last_hand_touch` is still held on (false after release or track change).
     last_hand_on: bool,
     moments: Moments,
+    done: Done,
     /// The disc that goes on turning after a push (rule 70a).
     disc: DiscDriver,
     holes: Holes,
@@ -319,6 +332,9 @@ pub struct Remote {
     pending_nudge: Option<TimedNudge>,
     /// The last track that went to the deck, and its rate. It doesn't keep the track in memory.
     loaded: Option<(Weak<Track>, u32)>,
+    /// How many presses were made, and the number of the last one that can start the deck.
+    pressed: u64,
+    last_start: u64,
     latest_slot: Arc<LatestSlot>,
     history_ring: Arc<HistoryRing>,
     wheel_slot: Arc<WheelSlot>,
@@ -336,6 +352,11 @@ pub struct Report {
     pub status: Status,
     /// What was leaving the speaker at the moment asked for. Behind `status` by the delay of the sound card.
     pub heard: Heard,
+    /// How many presses `status` knows about: the deck has done all those up to this number of [`Remote::pressed`], and
+    /// none after it. A press isn't done while it waits in the [`Remote`], in a queue, or in the deck for its frame.
+    pub done: u64,
+    /// A Play or a Cue isn't done yet, so the deck may still start, whatever `status` and `heard` say (rule 22a).
+    pub starts: bool,
     /// Blocks that were late: it took longer to make the block than it lasts, it was ready after the moment it had to
     /// leave, or the card left it out because nothing was ready. Each hole counts once, also when two of these are true.
     /// A block that was left out counts a few blocks later, when the card's times show that it wasn't an error.
@@ -352,6 +373,15 @@ pub struct Report {
     pub delay: f64,
     /// The moment on the computer's clock that this report was asked for.
     pub now: Nanos,
+}
+
+impl Report {
+    /// The track on the deck neither plays nor was asked to: another one can take its place, and nothing of this one is
+    /// heard any more, except for the last fall of a stop (rule 5). A hand on the wheel can still move it.
+    pub fn is_free(&self) -> bool {
+        let plays = |state| matches!(state, State::Playing | State::Previewing);
+        !self.starts && !plays(self.status.state) && !plays(self.heard.state)
+    }
 }
 
 /// What the owner hears, for the screen only: the deck itself knows the exact place for each press. Exact while the track
@@ -410,7 +440,8 @@ impl<D: Deck> Player<D> {
                 }
             }
             let _end = clock();
-            self.publish_latest(self.deck.status());
+            let status = self.deck.status();
+            self.publish_latest(status);
             return;
         }
 
@@ -551,6 +582,7 @@ impl<D: Deck> Player<D> {
         self.rate = rate.max(1);
         self.disc.set_rate(&mut self.deck, self.rate);
         self.deck.set_rate(self.rate);
+        self.done.all();
         self.moments = Moments::new();
         let status_after = self.deck.status();
         if status_after.track != status_before.track || !status_after.hand {
@@ -713,6 +745,7 @@ impl<D: Deck> Player<D> {
         match self.deck.press(Stamped { press, at: takes_effect, heard }) {
             Ok(()) => {
                 self.disc.pressed(ends, takes_effect, cur);
+                self.done.took(takes_effect.max(cur));
                 self.record_accepted(at, cur, render_time);
                 self.moments.add(takes_effect.max(cur));
                 true
@@ -853,9 +886,13 @@ impl<D: Deck> Player<D> {
         }
     }
 
-    fn publish_latest(&self, status: Status) {
+    /// The state of the deck and what it has done go out together. So a report never says that nothing waits beside a
+    /// state from before that.
+    fn publish_latest(&mut self, status: Status) {
+        self.done.made(status.frame);
         self.latest_slot.store(LatestData {
             status,
+            done: self.done.count(),
             late_blocks: self.late_blocks,
             slowest: self.slowest,
             late_presses: self.late_presses,
@@ -875,6 +912,10 @@ impl Remote {
         if let Press::Load(loaded) = &press {
             self.loaded = Some((Arc::downgrade(&loaded.track), loaded.track.rate()));
         }
+        self.pressed += 1;
+        if matches!(press, Press::Play | Press::CueDown) {
+            self.last_start = self.pressed;
+        }
         let item = TimedPress { press, when };
         if self.pending.is_empty() {
             if let Err(PushError::Full(item)) = self.press_tx.push(item) {
@@ -883,6 +924,12 @@ impl Remote {
         } else {
             self.pending.push_back(item);
         }
+    }
+
+    /// How many presses were made so far. Right after a press, this is its number, and the deck has done it as soon as
+    /// [`Report::done`] is that high.
+    pub fn pressed(&self) -> u64 {
+        self.pressed
     }
 
     /// Reports where the hand on the wheel is at `when` (rules 55 to 60). Goes through a queue of its own (`HAND_ROOM`)
@@ -973,6 +1020,8 @@ impl Remote {
         Report {
             status: self.latest.status,
             heard: self.heard_at(now),
+            done: self.latest.done,
+            starts: self.latest.done < self.last_start,
             late_blocks: self.latest.late_blocks,
             slowest: self.latest.slowest,
             late_presses: self.latest.late_presses,
