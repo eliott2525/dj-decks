@@ -41,13 +41,13 @@ function topBar(s, view) {
       ${outputs}</div>`
     : s.asks ? `<div class="pop" role="alertdialog" aria-labelledby="ask" style="width:330px"><h2>Output</h2>${outputs}<hr>
       <div class="alarm"><div><b id="ask">Do only your headphones play this output?</b><p>On speakers, everyone would hear your next song.</p></div>
-      <div class="pair"><button class="main">Only my headphones</button><button>Cancel</button></div></div></div>`
+      <div class="entry"><button class="main">Only my headphones</button><button>Cancel</button></div></div></div>`
     : `<div class="pop" role="dialog" aria-label="Output" style="width:330px"><h2>Output</h2>${outputs}<hr>
       <h2>Your headphones hear</h2><div role="radiogroup" aria-label="Your headphones hear">
       ${choice('Room and headphones apart', four ? 'Room on outputs 1–2, headphones on 3–4' : 'Needs a sound card with 4 channels', s.listen === 'separate', { off: !four, group: 'hear' })}
       ${choice('Room only', 'You hear what everyone hears', s.listen === 'room', { group: 'hear' })}
       ${four ? '' : choice('Headphones mix', 'The decks with the headphones button on. The room is silent', s.listen === 'phones', { group: 'hear' }) + choice('Split', 'Left ear: headphones mix. Right ear: room', s.listen === 'split', { group: 'hear' })}</div><hr>
-      <div class="pair"><b>Late blocks</b><span class="far">${s.late}</span></div><p style="margin-top:-10px">Sound that wasn’t ready in time. It should stay at 0.</p></div>`
+      <div class="entry"><b>Late blocks</b><span class="far">${s.late}</span></div><p style="margin-top:-10px">Sound that wasn’t ready in time. It should stay at 0.</p></div>`
   const steps = (name, words) => `<span class="set" role="group" aria-label="${name}"><button aria-label="Shorter">−</button><button tabindex="-1" style="pointer-events:none">${words}</button><button aria-label="Longer">+</button></span>`
   const pair = (name, on) => ['A', 'B'].map((d, i) => `<button aria-pressed="${yes(on[i])}" aria-label="${name}, deck ${d}">${d}</button>`).join('')
   const drawer = `<div class="drawer" id="effects" role="group" aria-label="Effects"><b>Echo</b>${pair('Echo', s.echo)}<span>Amount</span>${slide('Echo amount', s.echoAmount, { kind: 'middle' })}${steps('Time of the echo', '½ beat')}
@@ -59,8 +59,8 @@ function topBar(s, view) {
     <div class="way" title="Main volume">${icon('speaker')}${slide('Main volume', s.main, { rest: 1 })}</div>
     <div class="way" title="Headphones volume">${icon('phones')}${slide('Headphones volume', s.phones, { rest: .8, off: !on })}</div>
     <div class="way" title="In your headphones: the next song, or the room"><small>Next</small>${slide('Headphones: next song or room', s.blend, { kind: 'middle', off: !on })}<small>Room</small></div>
-    <button data-open="fx" aria-expanded="${yes(fx)}" aria-controls="effects"${active.length && !fx ? ' aria-pressed="true"' : ''}>${active.length && !fx ? active.join(', ') : 'Effects'}</button>
-    <span class="spot"><button id="output" class="${s.output ? '' : 'lost'}" data-open="out" aria-haspopup="dialog" aria-expanded="${yes(s.open === 'out')}"><span class="cut">${s.output || 'Choose an output'}</span>${icon('down', 'small')}</button>${s.open === 'out' ? pop : ''}</span>
+    <button class="opens" data-open="fx" aria-expanded="${yes(fx)}" aria-controls="effects"${active.length && !fx ? ' aria-pressed="true"' : ''}>${active.length && !fx ? active.join(', ') : 'Effects'}</button>
+    <span class="spot"><button id="output" class="opens${s.output ? '' : ' lost'}" data-open="out" aria-haspopup="dialog" aria-expanded="${yes(s.open === 'out')}"><span class="cut">${s.output || 'Choose an output'}</span>${icon('down', 'small')}</button>${s.open === 'out' ? pop : ''}</span>
     ${s.late ? `<button id="late" class="quiet" data-open="out" title="Sound that wasn’t ready in time. It should stay at 0.">${s.late} late</button>` : ''}</div>
     <div id="screens" class="seg" role="group" aria-label="Screen">${[['one', 'One deck'], ['two', 'Two decks'], ['music', 'Library']].map(([v, name]) => `<button aria-pressed="${yes(v === view)}">${name}</button>`).join('')}</div>${fx ? drawer : ''}`
 }
@@ -71,17 +71,17 @@ const DECK = { song: null, at: 0, playing: false, tempo: 0, lock: true, quantize
 function deckParts(d, i) {
   const L = 'AB'[i], ab = 'ab'[i], s = d.song, no = s ? '' : ' disabled', up = i ? ' up' : ''
   const bpm = s?.bpm && s.bpm * (1 + d.tempo), wide = Math.abs(d.tempo) > .1 ? .16 : .1
-  const tempo = `<div class="pop${up}" role="dialog" aria-label="Tempo, deck ${L}"><div class="pair"><h2>Tempo</h2><span class="far" data-shows="tempo">${percent(d.tempo) || '0.00%'}</span></div>
+  const tempo = `<div class="pop${up}" role="dialog" aria-label="Tempo, deck ${L}"><div class="entry"><h2>Tempo</h2><span class="far" data-shows="tempo">${percent(d.tempo) || '0.00%'}</span></div>
     ${slide(`Tempo, deck ${L}`, d.tempo, { kind: 'middle', least: -wide, most: wide, step: .001, say: 'tempo' })}
-    <div class="pair" style="margin-top:-8px"><small>−${wide * 100}%</small><small class="far">+${wide * 100}%</small></div>
-    <div class="pair"><button data-do="rest">Original, ${s?.bpm?.toFixed(1)}</button><small class="far">⌥ for small steps</small></div></div>`
+    <div class="entry" style="margin-top:-8px"><small>−${wide * 100}%</small><small class="far">+${wide * 100}%</small></div>
+    <div class="entry"><button data-do="rest">Original, ${s?.bpm?.toFixed(1)}</button><small class="far">⌥ for small steps</small></div></div>`
   const mend = `<div class="pop mend${up}" role="dialog" aria-label="Beat lines, deck ${L}">
-    <div class="pair"><div class="grow">Quantize<p style="font-weight:400">Cue and loops land on the beat lines</p></div><button class="switch" role="switch" aria-label="Quantize, deck ${L}" aria-checked="${yes(d.quantize)}"></button></div><hr>
+    <div class="entry"><div class="grow">Quantize<p style="font-weight:400">Cue and loops land on the beat lines</p></div><button class="switch" role="switch" aria-label="Quantize, deck ${L}" aria-checked="${yes(d.quantize)}"></button></div><hr>
     <h2>Do the lines miss the kicks?</h2><p>Move the song until the first beat of a bar is under the blue line.</p>
-    <div class="pair"><button class="main">First beat is here</button></div>
-    <div class="pair"><span class="grow">Lines</span><span class="set" role="group" aria-label="Move the lines"><button aria-label="One beat earlier">◂ beat</button><button aria-label="One millisecond earlier">◂ ms</button><button aria-label="One millisecond later">ms ▸</button><button aria-label="One beat later">beat ▸</button></span></div>
-    <div class="pair"><label class="grow" for="bpm${L}">BPM</label><input id="bpm${L}" inputmode="decimal" value="${s?.bpm?.toFixed(2) ?? ''}"><span class="set"><button aria-label="Half the BPM">½</button><button aria-label="Double the BPM">×2</button></span></div><hr>
-    <div class="pair"><small class="grow" style="font-weight:400">${d.mended ? 'Corrected by you' : 'Found by Decks'}</small><button class="quiet"${d.mended ? '' : ' disabled'}>Back to what Decks found</button></div></div>`
+    <div class="entry"><button class="main">First beat is here</button></div>
+    <div class="entry"><span class="grow">Lines</span><span class="set" role="group" aria-label="Move the lines"><button aria-label="One beat earlier">◂ beat</button><button aria-label="One millisecond earlier">◂ ms</button><button aria-label="One millisecond later">ms ▸</button><button aria-label="One beat later">beat ▸</button></span></div>
+    <div class="entry"><label class="grow" for="bpm${L}">BPM</label><input id="bpm${L}" inputmode="decimal" value="${s?.bpm?.toFixed(2) ?? ''}"><span class="set"><button aria-label="Half the BPM">½</button><button aria-label="Double the BPM">×2</button></span></div><hr>
+    <div class="entry"><small class="grow" style="font-weight:400">${d.mended ? 'Corrected by you' : 'Found by Decks'}</small><button class="quiet"${d.mended ? '' : ' disabled'}>Back to what Decks found</button></div></div>`
   const grid = s && s.bpm
   return `<div class="back ${ab}${d.over ? ' over' : ''}"></div>
   <div class="hands ${ab}"><button class="round cue" aria-label="Cue, deck ${L}"${no}>CUE</button><button class="round play" aria-label="${d.playing ? 'Pause' : 'Play'}, deck ${L}" aria-pressed="${yes(d.playing)}"${no}>${icon(d.playing ? 'pause' : 'play')}</button></div>
@@ -90,7 +90,7 @@ function deckParts(d, i) {
   <div class="tools ${ab}">${s ? `<span class="set" role="group" aria-label="Jump, deck ${L}"><button aria-label="4 beats back"${grid ? '' : ' disabled'}>◂ 4</button><button aria-label="4 beats on"${grid ? '' : ' disabled'}>4 ▸</button></span>
     <span class="set" role="group" aria-label="Loop, deck ${L}"><button class="wide" aria-label="Half the loop"${grid ? '' : ' disabled'}>½</button><button class="loop" aria-pressed="${yes(d.loop)}"${grid ? '' : ' disabled'}>Loop ${d.loop || 4}</button><button class="wide" aria-label="Double the loop"${grid ? '' : ' disabled'}>×2</button></span>
     <span class="set" role="group" aria-label="Tempo, deck ${L}"><button class="hold${d.held === '-' ? ' held' : ''}" aria-label="Slower while held" title="Hold: a little slower">−</button><button${grid ? '' : ' disabled'}>Match<span class="wide"> tempo</span></button><button class="hold${d.held === '+' ? ' held' : ''}" aria-label="Faster while held" title="Hold: a little faster">+</button></span>
-    <button data-open="grid${i}" aria-haspopup="dialog" aria-expanded="${yes(d.open === 'grid')}">Grid</button>` : ''}</div>
+    <button class="opens" data-open="grid${i}" aria-haspopup="dialog" aria-expanded="${yes(d.open === 'grid')}">Grid</button>` : ''}</div>
   <div class="facts ${ab}">${s ? `<button class="fact bpm" data-open="tempo${i}" aria-haspopup="dialog" aria-expanded="${yes(d.open === 'tempo')}" aria-label="Tempo, deck ${L}: ${bpm ? bpm.toFixed(1) + ' BPM' : 'no beats'}"><b>${bpm ? bpm.toFixed(1) : '–'}</b><small>${d.tempo ? percent(d.tempo) : 'BPM'}</small></button>${d.open === 'tempo' ? tempo : ''}${d.open === 'grid' ? mend : ''}
     <button class="fact key" aria-pressed="${yes(d.lock)}" aria-label="Key lock, deck ${L}" title="Keep the key when the tempo changes"><b>${s.key ?? '–'}</b><small>${d.lock ? icon('lock', 'small') : ''}key</small></button>
     <div class="time"><b>−${clock((s.seconds - d.at) / (1 + d.tempo))}</b><small>${clock(d.at)}</small></div>` : ''}</div>

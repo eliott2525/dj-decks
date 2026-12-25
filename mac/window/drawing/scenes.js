@@ -79,8 +79,8 @@ function sidebar(s) {
 /* ---------- the songs ---------- */
 const KEYS = ['Am', 'Em', 'Bm', 'F♯m', 'C♯m', 'G♯m', 'D♯m', 'A♯m', 'Fm', 'Cm', 'Gm', 'Dm', 'C', 'G', 'D', 'A', 'E', 'B', 'F♯', 'C♯', 'G♯', 'D♯', 'A♯', 'F']
 const QUESTIONS = {
-  first: () => `<h2>Is the first beat of the bar right?</h2><p>Decks isn’t sure. Listen on a deck: the strong lines must be on the first beat.</p><div class="pair"><button class="main">Look on deck B</button><button>It’s right</button></div>`,
-  key: song => `<h2>Is the key right?</h2><p>Decks isn’t sure. A wrong key only changes which songs seem to fit.</p><div class="pair"><select class="far" style="margin:0" aria-label="Key">${KEYS.map(key => `<option${key === song.key ? ' selected' : ''}>${key}</option>`).join('')}</select><button class="main">It’s ${song.key}</button></div>`,
+  first: () => `<h2>Is the first beat of the bar right?</h2><p>Decks isn’t sure. Listen on a deck: the strong lines must be on the first beat.</p><div class="entry"><button class="main">Look on deck B</button><button>It’s right</button></div>`,
+  key: song => `<h2>Is the key right?</h2><p>Decks isn’t sure. A wrong key only changes which songs seem to fit.</p><div class="entry"><select class="far" style="margin:0" aria-label="Key">${KEYS.map(key => `<option${key === song.key ? ' selected' : ''}>${key}</option>`).join('')}</select><button class="main">It’s ${song.key}</button></div>`,
 }
 function row(one, n, s) {
   const { song, waits, gone, issue } = one, on = s.decks.findIndex(d => d.song === song), picked = s.picks ? s.picks.includes(n) : n === (s.chosen ?? 0), art = song.cover ?? covers[song.id]
@@ -92,14 +92,14 @@ function row(one, n, s) {
     ${song.low ? `<div class="strip"><canvas data-song="${song.id}"></canvas></div>` : `<span class="note quiet" style="text-align:left">${waits}</span>`}<span>${song.bpm ? Math.round(song.bpm) : '–'}</span><span class="tone">${song.key ?? '–'}</span><span class="long">${clock(song.seconds)}</span><div class="to">${to}</div></div>`
 }
 const NOTHING = {
-  first: `<div class="empty">${icon('folder')}<h2>Add your music</h2><p>Choose a folder with songs, or drop one here. Decks finds the beats and the key of each song. Your files stay where they are.</p><button class="main">Choose a folder…</button></div>`,
-  list: `<div class="empty">${icon('music')}<h2>No songs yet</h2><p>Drag songs here, or press + next to a song.</p></div>`,
+  first: `<div class="nothing">${icon('folder')}<h2>Add your music</h2><p>Choose a folder with songs, or drop one here. Decks finds the beats and the key of each song. Your files stay where they are.</p><button class="main">Choose a folder…</button></div>`,
+  list: `<div class="nothing">${icon('music')}<h2>No songs yet</h2><p>Drag songs here, or press + next to a song.</p></div>`,
 }
 function music(s) {
   const n = s.total ?? 1280, picks = s.picks?.length > 1
   if (n === 0 && !s.own) return `<div id="list">${NOTHING.first}</div>`
   return `<div id="bar"><h1 class="cut" title="${s.open ?? 'All music'}">${s.open ?? 'All music'}</h1><span id="count">${picks ? `${s.picks.length} of ${n.toLocaleString('en')} chosen` : plural(n, 'song') + (s.long ? ' · ' + s.long : '')}</span>
-    ${s.check ? `<button aria-pressed="${yes(s.checking)}">${s.check} to check</button>` : ''}${picks ? `<button id="addTo" aria-haspopup="menu" aria-expanded="${yes(s.menu)}">Add to a playlist</button>` : ''}
+    ${s.check ? `<button aria-pressed="${yes(s.checking)}">${s.check} to check</button>` : ''}${picks ? `<button id="addTo" class="opens" aria-haspopup="menu" aria-expanded="${yes(s.menu)}">Add to a playlist</button>` : ''}
     <div class="seg" role="group" aria-label="Show as"><button aria-pressed="true">List</button><button aria-pressed="false">Covers</button></div>
     <input id="search" type="search" placeholder="Search title or artist" aria-label="Search title or artist"></div>
     <div id="list" class="${s.own ? 'own' : ''}${picks ? ' several' : ''}" tabindex="0" role="listbox" aria-multiselectable="true" aria-label="Songs">${n ? (s.rows ?? rows()).map((one, k) => row(one, k, s)).join('') : NOTHING.list}</div>`
@@ -153,7 +153,7 @@ function draw() {
   hands(document.body)
   const sheet = $('sheet')
   sheet.close()
-  if (scene.sheet) { sheet.className = 'sheet'; sheet.innerHTML = SHEETS[scene.sheet](); hands(sheet); sheet.showModal() }
+  if (scene.sheet) { sheet.className = 'dialog'; sheet.innerHTML = SHEETS[scene.sheet](); hands(sheet); sheet.showModal() }
   inks.clear()
   canvases()
 }
