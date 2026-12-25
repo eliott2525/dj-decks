@@ -234,6 +234,24 @@ fn whatever_takes_the_board_away_lets_go_and_the_return_says_all() {
     }
 }
 
+/// R6: the board hung right after its start, and its first message now is later on its own clock than the last one was. Only
+/// the start number tells it. Cue A doesn't stay on, and what its totals say isn't compared with those from before.
+#[test]
+fn another_start_number_is_enough_to_know_a_new_start() {
+    let mut fake = Fake::new(0, 0);
+    let mut reader = met(&mut fake, 60_000);
+    fake.change(CueA, true, 60_992);
+    take(&mut reader, 1_001_000, &fake.say(61_000));
+    let mut again = Fake::new(0, 1);
+    again.message.boot = 6;
+    again.change(CueA, true, 61_500);
+    let news = take(&mut reader, 1_090_000, &again.say(62_000));
+    assert!(matches!(news[..], [Up { key: CueA, why: Why::Gone, .. }, Gone(Away::Restarted)]), "{news:?}");
+    assert_eq!(take(&mut reader, 1_145_000, &again.say(117_000)), []);
+    let news = take(&mut reader, 1_150_000, &again.say(122_000));
+    assert!(matches!(news[..], [Here { again: true, waiting: 1, .. }]), "{news:?}");
+}
+
 /// R6: the board went on while nothing arrived. Even a single press shows. The knobs are where they are.
 #[test]
 fn what_was_pressed_during_a_silence_is_not_done_and_shows() {
