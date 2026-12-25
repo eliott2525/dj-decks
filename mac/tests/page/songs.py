@@ -36,6 +36,7 @@ def playlist(page, name):
 def order(page, name):
     page.locator('#listSort').click()
     page.locator('#listMenu button', has_text=name).click()
+    quiet(page)
 
 
 def quiet(page):
@@ -85,10 +86,24 @@ def test_two_clicks_load_on_the_free_deck(page):
     assert deck(page, 0)['id'] == '0'
 
 
+def test_two_clicks_in_the_bars_load_too(page):
+    row(page, 0).dblclick()
+    until(page, 'app.decks[0]?.id === "0"')
+    until(page, '!app.hearing')
+    page.wait_for_timeout(300)
+    assert page.evaluate('app.hearing') is None and page.locator('.row.on').count() == 0
+    # Also when a deck plays, and a listen is refused.
+    page.evaluate('() => app.press(0, "play")')
+    until(page, 'app.moving(0)')
+    row(page, 3).dblclick()
+    until(page, 'app.decks[1]?.id === "3"')
+    expect(page.locator('#say')).to_be_hidden()
+
+
 def test_awkward_songs_say_it_calmly(page):
     page.locator('#screens button', has_text='Library').click()
     said = [row(page, n).locator('.who span').text_content().split(' · ')[-1] for n in range(9)]
-    assert said[3:9] == ['no beats found', 'no key found', said[5], 'file missing', 'being prepared', said[8]], said
+    assert (said[3:5], said[6:8]) == (['no beats found', 'no key found'], ['file missing', 'being prepared']), said
     assert row(page, 3).locator('.speed').text_content() == '–' and row(page, 4).locator('.tone').text_content() == '–'
     # A very long title stays in one line and in its column.
     assert row(page, 5).bounding_box()['height'] == 58
@@ -254,16 +269,19 @@ def test_the_order_by_tempo_key_and_name(page):
     field = '''what => { const all = [...document.querySelectorAll('.row:not([hidden])')].sort((a, b) => a.cell.n - b.cell.n)
         return all.slice(0, 20).map(one => { const song = app.songs.get(one.cell.id); return what === 'bpm' ? song.grid?.bpm : song[what] }) }'''
     order(page, 'BPM')
-    until(page, 'document.querySelector("#listSort").textContent === "BPM ↑" && app.songs.get(document.querySelector("#song-0").cell.id).grid.bpm === 88')
-    assert page.evaluate(field, 'bpm') == sorted(page.evaluate(field, 'bpm'))
+    expect(page.locator('#listSort')).to_have_text('BPM ↑')
+    tempos = page.evaluate('() => pretend.tracks.map(one => one.grid?.bpm).filter(Boolean).sort((a, b) => a - b)')
+    first = page.evaluate(field, 'bpm')
+    assert first == tempos[:len(first)] and len(first) > 8
     order(page, 'Other way round')
-    until(page, 'app.songs.get(document.querySelector("#song-0").cell.id).grid.bpm === 177')
+    expect(page.locator('#listSort')).to_have_text('BPM ↓')
+    assert page.evaluate(field, 'bpm') == tempos[::-1][:len(first)]
     # Songs without a tempo come last, in this direction too.
     page.locator('#list').press('End')
     assert page.evaluate('app.songs.get(document.querySelector("#song-4999").cell.id).grid') is None
     order(page, 'Key')
     page.locator('#list').press('Home')
-    until(page, 'app.songs.get(document.querySelector("#song-0").cell.id).wheel === "1A"')
+    assert page.evaluate('app.songs.get(document.querySelector("#song-0").cell.id).wheel') == '1A'
     wheels = page.evaluate('() => pretend.tracks.map(one => one.wheel).filter(Boolean).length')
     page.locator('#list').press('End')
     assert page.evaluate('app.songs.get(document.querySelector("#song-4999").cell.id).key') is None
@@ -272,7 +290,7 @@ def test_the_order_by_tempo_key_and_name(page):
     assert place == sorted(place) and place[-1] == 25
     order(page, 'Title')
     page.locator('#list').press('Home')
-    until(page, '/^A song/.test(document.querySelector("#song-0 b").textContent)')
+    assert titles(page, 1)[0].startswith('A song')
     names = page.evaluate(field, 'title')
     assert names == sorted(names)
 
@@ -282,7 +300,6 @@ def test_a_playlist_in_another_order_keeps_its_places(page):
     before = playlist(page, 'Closing')
     order(page, 'BPM')
     expect(page.locator('#listSort')).to_have_text('BPM ↑')
-    until(page, 'document.querySelector("#song-0")')
     id = page.evaluate('document.querySelector("#song-1").cell.id')
     # Taking one out here takes out this song, and not the one that has this place in the playlist.
     row(page, 1).click(position={'x': 200, 'y': 20})
@@ -294,7 +311,7 @@ def test_a_playlist_in_another_order_keeps_its_places(page):
     page.keyboard.press('Alt+ArrowDown')
     expect(page.locator('#say')).to_contain_text('Playlist order')
     order(page, 'Playlist order')
-    until(page, f'document.querySelector("#song-0").cell.id === "{left[0]}"')
+    assert page.evaluate('document.querySelector("#song-0").cell.id') == left[0]
     assert playlist(page, 'Closing') == left
 
 
@@ -631,13 +648,17 @@ def scrolls(page, songs):
             assert cost['rows'][0] < 6, cost
 
 
-@opens(size=(1728, 1080))
+# The pretend program lives in the page. With a pause before each answer, making one doesn't count as work of the rows.
+PAUSE = 'pretend => { pretend.slow = 4 }'
+
+
+@opens(size=(1728, 1080), before=PAUSE)
 def test_scrolling_with_5000_songs_and_both_decks(page):
     scrolls(page, 5000)
     assert page.evaluate('document.querySelectorAll("#sheet > *").length') < 140
 
 
-@opens(songs=50000, size=(1728, 1080))
+@opens(songs=50000, size=(1728, 1080), before=PAUSE)
 def test_scrolling_with_50000_songs_and_both_decks(page):
     expect(page.locator('#count')).to_have_text('50,000 songs')
     scrolls(page, 50000)
@@ -665,6 +686,10 @@ def test_a_large_window(page):
     page.locator('#screens button', has_text='Library').click()
     page.get_by_role('button', name='Covers', exact=True).click()
     page.wait_for_timeout(600)
+    # The cover ends above the title.
+    tile = row(page, 0)
+    image, words = tile.locator('img').bounding_box(), tile.locator('b').bounding_box()
+    assert abs(image['width'] - image['height']) < 1 and image['y'] + image['height'] < words['y']
     picture(page, 'large-covers')
 
 

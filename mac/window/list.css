@@ -13,13 +13,15 @@
 
 .row { position: absolute; inset: 0 0 auto; height: 58px; padding: 0 10px; display: grid; align-items: center; gap: 16px; grid-template-columns: 46px minmax(150px, 1.1fr) minmax(120px, 1.7fr) 40px 40px 44px 100px; border-radius: 12px; contain: layout style }
 .row:hover { background: #f8f8f9 } .row[aria-selected=true] { background: var(--pick) }
-.row.lead, #list:focus-visible .row.lead { box-shadow: inset 0 0 0 1.5px var(--faint) }
-.row .pic { position: relative; width: 46px; height: 46px }
+.row.many { box-shadow: inset 0 0 0 1.5px var(--edge) }
+/* The keys work on one row, so that one shows where they are. */
+#list:focus-visible:has(.lead:not([hidden])) { outline: none } #list:focus-visible .row.lead { box-shadow: inset 0 0 0 1.5px var(--faint) }
+.row .pic { width: 46px; height: 46px }
 .row > span { text-align: right; white-space: nowrap } .row .tone, .row .long { color: var(--soft) } .row .speed.open { color: var(--faint) }
 .row.gone > :not(.to), .tile.gone > :not(.to) { opacity: .45 }
 
 /* A note on grey, until there is a cover, and for songs without one. */
-.pic { border-radius: 9px; background: #ececee url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 22 22' fill='none' stroke='%23b4b4ba' stroke-width='1.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M8 16V5l10-2v11M8 16a2.6 2.6 0 1 1-5 0 2.6 2.6 0 0 1 5 0ZM18 14a2.6 2.6 0 1 1-5 0 2.6 2.6 0 0 1 5 0Z'/%3E%3C/svg%3E") center / 38% no-repeat }
+.pic { position: relative; border-radius: 9px; background: #ececee url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 22 22' fill='none' stroke='%23b4b4ba' stroke-width='1.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M8 16V5l10-2v11M8 16a2.6 2.6 0 1 1-5 0 2.6 2.6 0 0 1 5 0ZM18 14a2.6 2.6 0 1 1-5 0 2.6 2.6 0 0 1 5 0Z'/%3E%3C/svg%3E") center / 38% no-repeat }
 .pic .cover { position: absolute; inset: 0; width: 100%; height: 100%; border-radius: inherit; background: none; -webkit-user-drag: none } .pic .cover:not([src]) { visibility: hidden }
 .listen { position: absolute; inset: 0; width: 100%; height: 100%; border-radius: inherit; background: #0008; color: #fff; opacity: 0; display: grid; place-items: center; padding: 0 }
 .listen svg { width: 18px; height: 18px } .listen:hover { background: #000a }
@@ -42,7 +44,7 @@
 /* The wall of covers */
 .tile { position: absolute; top: 0; left: 0; contain: layout style }
 .tile .pic { width: 100%; aspect-ratio: 1; border-radius: 18px; margin-bottom: 13px; box-shadow: 0 5px 16px #0000001a }
-.tile[aria-selected=true] .pic { box-shadow: 0 0 0 3px #fff, 0 0 0 5px #29292c }
+.tile[aria-selected=true] .pic { box-shadow: 0 0 0 3px #fff, 0 0 0 5px var(--faint) } .tile.lead[aria-selected=true] .pic { box-shadow: 0 0 0 3px #fff, 0 0 0 5px #29292c }
 .tile .listen { inset: auto -7px -7px auto; width: 46px; height: 46px; border-radius: 14px; background: #29292c; opacity: 1 } .tile .listen:hover { background: #000 }
 .tile em { position: absolute; top: 10px; left: 10px; background: #ffffffec; border-radius: 8px; padding: 3px 8px; font-style: normal; font-size: 12px; font-weight: 600; opacity: 0; pointer-events: none } .tile:hover em { opacity: 1 }
 .tile .to { margin-top: 8px }
