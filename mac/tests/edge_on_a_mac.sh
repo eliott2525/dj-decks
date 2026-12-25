@@ -43,9 +43,11 @@ setInterval(() => {
   if (!window.pretend || typeof app === 'undefined' || !app.ready) return
   if (!begun) begin()
   const at = {}
-  for (const one of document.querySelectorAll('#screens button, #lists .item')) at[one.textContent.replace(/[\d,]+$/, '')] = middle(one)
-  const row = document.querySelector('.row')
-  if (row) at.song = middle(row)
+  for (const one of document.querySelectorAll('#screens button, #lists .item')) at[one.textContent.trim().replace(/[\d,]+$/, '')] = middle(one)
+  // The first one that is all on the screen. In the document the rows can stand in any order.
+  const list = document.getElementById('list').getBoundingClientRect(), seen = Array.from(document.querySelectorAll('.row'), row => [row, row.getBoundingClientRect()])
+    .filter(([, box]) => box.top >= list.top && box.bottom <= list.bottom).sort(([, a], [, b]) => a.top - b.top)
+  if (seen.length) at.song = middle(seen[0][0])
   out.postMessage(JSON.stringify({ view: app.view, open: app.open, size: [innerWidth, innerHeight], presses, at, rate,
     playing: [0, 1].filter(n => app.moving(n)).length,
     lists: app.playlists.map(one => [one.name, one.ids.length]), carrying: document.body.classList.contains('carrying'),
@@ -100,6 +102,7 @@ if CommandLine.arguments.last == "screen" {
 guard let mine = all.first(where: { $0[kCGWindowOwnerName as String] as? String == "Decks" && $0[kCGWindowLayer as String] as? Int == 0 }),
       let box = mine[kCGWindowBounds as String] as? [String: Double] else { print("no window"); exit(1) }
 let words = CommandLine.arguments.dropFirst(), n = words.dropFirst().compactMap { Double($0) }
+if n.count < (["click": 2, "double": 2, "drag": 4, "carry": 4, "key": 1][words.first ?? ""] ?? 0) { print("no place in:", words.joined(separator: " ")); exit(1) }
 func send(_ kind: CGEventType, _ x: Double, _ y: Double, _ clicks: Int64 = 1) {
     let event = CGEvent(mouseEventSource: nil, mouseType: kind, mouseCursorPosition: CGPoint(x: box["X"]! + x, y: box["Y"]! + y), mouseButton: .left)
     event?.setIntegerValueField(.mouseEventClickState, value: clicks)
@@ -165,7 +168,7 @@ start() {
 }
 quit() {
     osascript -e 'tell application "Decks" to quit'
-    for _ in $(seq 20); do pgrep -x Decks > /dev/null || return; sleep 0.25; done
+    for _ in $(seq 20); do pgrep -x Decks > /dev/null || return 0; sleep 0.25; done
     pkill -x Decks
     return 1
 }

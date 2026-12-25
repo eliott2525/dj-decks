@@ -7,8 +7,8 @@
   // pixels a second. A hand on its way to a deck passes the edge in less than PASSING.
   const EDGE = 44, FAST = 1100, PASSING = 160
   const places = [], box = document.getElementById('carried')
-  box.innerHTML = '<img class="cover" alt=""><span class="cut"></span>'
-  const [cover, words] = box.children
+  const words = document.createElement('span')
+  words.className = 'cut'
   // `spent`: the last press became a carry, so the click at its end means nothing.
   let hand = null, spent = false
 
@@ -34,12 +34,13 @@
   }
 
   function take() {
-    const { ids = [], label } = hand.load, picture = app.covers.get(ids[0])?.data
+    const { ids = [], label } = hand.load
     hand.moving = true
-    cover.hidden = !picture
-    if (picture) cover.src = picture
+    // The first three lie on each other.
+    const covers = ids.slice(0, 3).map(id => app.covers.get(id)?.data).filter(Boolean)
+    box.replaceChildren(...covers.map(src => Object.assign(new Image(), { src, alt: '', className: 'cover' })), words)
     words.textContent = ids.length > 1 ? ids.length.toLocaleString() + ' songs' : label
-    box.className = ids.length > 1 ? 'many' : ''
+    box.className = ''
     box.hidden = false
     document.body.classList.add('carrying')
     // What is typed in a field is ready now.

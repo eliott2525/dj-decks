@@ -78,7 +78,7 @@ static double least(double a, double b) { return a < b ? a : b; }
 // screen it would lie over the page as a bar.
 - (void)toolbar:(BOOL)on {
     self.window.toolbar = on ? [NSToolbar new] : nil;
-    self.window.toolbarStyle = NSWindowToolbarStyleUnifiedCompact;
+    self.window.toolbarStyle = NSWindowToolbarStyleUnified;
 }
 - (void)windowWillEnterFullScreen:(NSNotification *)note { if (self.whole) [self toolbar:NO]; }
 - (void)windowDidExitFullScreen:(NSNotification *)note { if (self.whole) [self toolbar:YES]; }
