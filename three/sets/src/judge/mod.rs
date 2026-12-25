@@ -243,6 +243,8 @@ pub struct Judge {
     /// When the computer stood still, and nothing of the set was the reason: from, to, in seconds.
     stood: Vec<(f64, f64)>,
     until: Option<Nanos>,
+    /// When blocks of the card weren't made, and how many frames that were.
+    left_out: Vec<(Nanos, u64)>,
     copies: Copies,
     wrong: Option<Wrong>,
     life: Option<Life>,
@@ -303,6 +305,7 @@ impl Judge {
             failures: Vec::new(),
             stood: Vec::new(),
             until: None,
+            left_out: Vec::new(),
             copies: Copies::start(rate, wrong.clone(), quick),
             wrong,
             life: None,
@@ -493,6 +496,9 @@ impl Judge {
                 (frames as u64).saturating_sub(n as u64)
             }),
         };
+        if left_out > 0 && life.last.is_some() {
+            remember(&mut self.left_out, (now, left_out));
+        }
         let stood_still = life.last.is_none_or(|(_, last)| now.saturating_sub(last) > STOOD_STILL);
         if stood_still {
             life.woke = now;

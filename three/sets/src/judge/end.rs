@@ -21,10 +21,13 @@ const BACK: f64 = 1.0;
 
 /// The players say goodbye a little before the end of the set.
 const ENDS: Nanos = 100_000_000;
-/// How far around a moment at which the computer stood still its effect can be seen, in seconds. After that the delay comes
-/// back by a thousandth, and until then the card or a player may have left out a piece of 256 frames, which is 5.3 ms.
-const STOOD: f64 = 0.3;
-const LEFT_OUT: f64 = 0.0054;
+/// A computer with other programs lets a thread wait for 2 or 3 ms more than once a second. So that excuses very little: a
+/// silence of three blocks of the card, right beside it. The mixer is asked fifty times a second for how long it waited.
+const SHORT: f64 = 0.0081;
+const BESIDE: f64 = 0.03;
+/// A piece is only lost when a player or its cable waits for longer than this. It can be seen so much later.
+const LONG: f64 = 0.004;
+const LATER: f64 = 0.3;
 
 /// What a failure can be the reason of.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -103,7 +106,7 @@ impl Judge {
                 return None;
             }
             if until == from {
-                if self.stood_still(from, to) && to - from < STOOD {
+                if self.long(gap) <= SHORT && self.stood_still(from, to, 0.0, BESIDE) {
                     return None;
                 }
                 return Some(from);
@@ -112,9 +115,11 @@ impl Judge {
         }
     }
 
-    /// Whether the computer had no time around then.
-    fn stood_still(&self, from: f64, to: f64) -> bool {
-        self.stood.iter().any(|(begun, ended)| to >= begun - STOOD && from <= ended + STOOD)
+    /// Whether a thread had to wait for so long around then.
+    fn stood_still(&self, from: f64, to: f64, long: f64, around: f64) -> bool {
+        self.stood
+            .iter()
+            .any(|(begun, ended)| ended - begun >= long - 1e-6 && to >= begun - around && from <= ended + around)
     }
 
     /// The events without a reason, and how many had one.
@@ -124,9 +129,11 @@ impl Judge {
             let of = of(event.channel);
             let over = matches!(of, Of::Loss(_)) && self.until.is_some_and(|until| event.now + ENDS >= until);
             // A short standstill costs two pieces of 256 at most, and nothing that a hand does.
-            let stood =
-                of != Of::Hands && event.size <= 512.0 && self.stood_still(seconds(event.from), seconds(event.now));
-            if !over && !stood && !self.is_explained(event.from, event.now, of) {
+            if over || self.is_explained(event.from, event.now, of) {
+                continue;
+            }
+            let (from, now) = (seconds(event.from), seconds(event.now));
+            if of == Of::Hands || event.size > 512.0 || !self.stood_still(from, now, LONG, LATER) {
                 found.add(event.now, || event.what.clone());
             }
         }
@@ -261,13 +268,18 @@ impl Judge {
     /// Whether nothing has moved the delay of this player lately.
     fn is_calm(&self, c: Channel, second: usize) -> bool {
         let started = self.says_new(c, second);
+        // The delay comes back by a thousandth, 48 frames in a second. Whether they were lost for a reason isn't asked here.
         let moment = second as f64;
-        let stood = self.stood.iter().any(|(from, to)| {
-            let back = to + 1000.0 * (to - from).max(LEFT_OUT) + 2.0;
-            moment + 1.0 >= *from && moment <= back
-        });
+        let lost = |from: Nanos, to: Nanos, frames: f64| {
+            // After more than the reserve holds, about 20 ms, the sound starts again with the right delay.
+            let back = seconds(to) + frames.min(1000.0) * 1000.0 / f64::from(self.rate) + 2.0;
+            moment + 1.0 >= seconds(from) && moment <= back
+        };
+        let behind = |event: &Event| event.channel == Some(c) && lost(event.from, event.now, event.size);
+        let left_out = self.left_out.iter().any(|(now, frames)| lost(*now, *now, *frames as f64));
+        let lost = left_out || self.waits.iter().any(behind);
         !started
-            && !stood
+            && !lost
             && !self.failures.iter().any(|failure| {
                 let ends = (failure.at + failure.lasts) as usize + LEARNS;
                 explains(failure.what, Of::Loss(c)) && (failure.at as usize..=ends).contains(&second)
@@ -496,20 +508,20 @@ mod tests {
         assert!(!wrong(silent(99_980_000_000, 105 * S)) && wrong(silent(98 * S, 105 * S)));
     }
 
-    /// A computer that stood still for some milliseconds costs a block or a piece, and nothing longer.
+    /// A computer that had no time for some milliseconds costs a block or a piece, and nothing longer.
     #[test]
     fn a_short_standstill_excuses_little() {
-        let stood = |tell: fn(&mut Judge)| {
+        const MS: Nanos = 1_000_000;
+        let stood = |long: Nanos, tell: &dyn Fn(&mut Judge)| {
             wrong(|judge| {
-                judge.stood(40 * S, 40 * S + 4_000_000);
+                judge.stood(40 * S, 40 * S + long * MS);
                 tell(judge);
             })
         };
-        assert!(!stood(|judge| silent(40 * S, 40 * S + 2_700_000)(judge)));
-        assert!(
-            stood(|judge| silent(40 * S, 41 * S)(judge)) && stood(|judge| silent(50 * S, 50 * S + 2_700_000)(judge))
-        );
-        assert!(!stood(|judge| later(256.0)(judge)) && stood(|judge| later(5_000.0)(judge)));
-        assert!(wrong(later(256.0)));
+        let block = |from| move |judge: &mut Judge| silent(from, from + 2 * MS)(judge);
+        assert!(!stood(2, &block(40 * S)) && stood(2, &block(40 * S + 50 * MS)) && wrong(block(40 * S)));
+        assert!(stood(2, &|judge| silent(40 * S, 40 * S + 20 * MS)(judge)), "too long");
+        assert!(!stood(4, &|judge| later(256.0)(judge)));
+        assert!(stood(3, &|judge| later(256.0)(judge)) && stood(4, &|judge| later(5_000.0)(judge)));
     }
 }
