@@ -207,9 +207,9 @@ fn hands(seed: u64) -> (f64, String) {
     }
     let (loud, at) = click(&heard, 48_000);
     if loud > worst.0 {
-        let last = log.iter().filter(|(when, _)| when + 400 <= at).rev().take(4).rev();
+        let before = log.iter().rev().filter(|(when, _)| when + 400 <= at).take(4);
         let last: Vec<_> =
-            last.map(|(when, what)| format!("{what} ({:.1} ms before)", (at - 400 - when) as f64 / 48.0)).collect();
+            before.map(|(when, what)| format!("{what} ({:.1} ms before)", (at - 400 - when) as f64 / 48.0)).collect();
         worst = (loud, format!("seed {seed}: {}", last.join(", ")));
     }
     worst

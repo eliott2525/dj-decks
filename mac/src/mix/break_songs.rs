@@ -1,7 +1,7 @@
 //! The wrong song: loads, presses and files that overtake each other. Every song is one number, so the output says which
 //! one it hears.
 use super::*;
-use crate::audio::{Source, open};
+use crate::audio::Source;
 use crate::mix::{Ask, answer};
 use std::io::{Seek, SeekFrom, Write};
 use std::sync::atomic::AtomicIsize;
