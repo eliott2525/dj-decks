@@ -222,12 +222,12 @@ async def owner(browser, root):
                 await page.screenshot(path=str(Path(PICTURES) / f'music-in-{name}-{kind}.png'))
 
         track = lambda title: page.evaluate('title => [...app.songs.values()].find(song => song.title === title) ?? null', title)
-        await expect(page.locator('#first')).to_contain_text('No music yet')
+        await expect(page.locator('#first')).to_contain_text('Add your music')
         # The panel is dismissed first.
         give(root, 'chosen')
-        await page.get_by_role('button', name='Choose music').click()
+        await page.get_by_role('button', name='Choose a folder…').click()
         give(root, 'chosen', source)
-        await page.get_by_role('button', name='Choose music').click()
+        await page.get_by_role('button', name='Choose a folder…').click()
         await said('4 songs added. 3 files can’t be used. “Folders” says why.')
         await songs(4)
         await expect(page.locator('#first')).to_be_hidden()
