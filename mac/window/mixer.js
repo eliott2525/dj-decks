@@ -687,8 +687,8 @@ app.part('mixer', () => {
       if (now() - listed > (output ? 1000 : 500) && (up || !output)) list()
       draw()
 
-      // Late blocks stand there quietly. Only new ones are dark for a moment.
-      const { late: number } = state
+      // Late blocks stand there quietly. Only new ones are dark for a moment. Nobody hears one while no deck plays.
+      const number = state.times.whilePlaying
       if (lateSeen !== null && number > lateSeen) lateAt = now()
       lateSeen = number
       show(late, number > 0)
