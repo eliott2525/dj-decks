@@ -3,8 +3,8 @@
 // The big waveform of each deck, which moves under the hand and with the music, and the whole song above it.
 //
 // A big waveform is a row of drawn pieces that slides under the playhead. The music only moves the row, so a picture
-// costs next to nothing. A piece is drawn when it comes near, or when something on it has changed, a few milliseconds
-// at a time. After a zoom, a second row is drawn on top of the stretched one.
+// costs next to nothing. A piece is drawn when it comes near, or when something on it has changed, one or two for each
+// picture. A zoom stretches the row, while a second one is drawn as it will be at the end.
 app.part('scroll', () => {
   const { now, clamp } = app
   // The seconds of music in the window, at the speed that is heard: at the start, and at least.
@@ -14,9 +14,8 @@ app.part('scroll', () => {
   // Up to so many seconds, equal tempos have equal distances. From twice as many on, a whole song never gets smaller
   // than the window, and the playhead begins to move instead of the song.
   const EVEN = 30
-  // The width of a piece in pixels of the screen, and how much may be drawn for one picture, on both decks together: so
-  // many milliseconds, and so many pieces. The browser does a part of the work after us, where no clock of ours sees it.
-  const PIECE = 512, BUDGET = 3, MOST = 2
+  // The width of a piece in pixels of the screen.
+  const PIECE = 512
   // Up to so many seconds, a difference is a late message. More is a jump.
   const SMALL = .12
   // So long, in seconds, the picture takes to go to its place: with the music, and after a hand or a stop.
@@ -26,7 +25,7 @@ app.part('scroll', () => {
   let zoom = NEAR, goal = NEAR, all = false
   // {deck, place, kind, pointer, ...}: what the hand holds, or null.
   let hand = null
-  let inks = null, spent = 0, made = 0
+  let inks = null
 
   // The one in each view that counts.
   const shownDecks = () => app.view === 'one' ? [0] : [0, 1]
@@ -44,9 +43,10 @@ app.part('scroll', () => {
   function tick() {
     const at = document.timeline?.currentTime ?? now(), step = at - seen
     seen = at
+    // After a long pause, begin again. It counts as a quarter of a second, or a zoom would never end on a slow computer.
     if (!(step > 0 && step < 250)) {
       time = at
-      return 0
+      return step > 0 ? .25 : 0
     }
     steps.push(step)
     if (steps.length > 9) steps.shift()
@@ -117,36 +117,35 @@ app.part('scroll', () => {
       return piece
     }
 
-    // Draws what is missing between two pixels of the song: first what is in the window, from its middle outwards, and
-    // then one piece ahead. `look(from, to)` names what a piece shows.
-    function draw(from, to, look, paint) {
-      const first = Math.floor(from / PIECE), last = Math.floor(to / PIECE), middle = (first + last) / 2
+    // Draws what is missing between two pixels of the song, from the middle of the window outwards, and then one more
+    // piece on each side. `seen` is what the window shows now, which is something else during a zoom. At most `atOnce`
+    // pieces are drawn for one picture. `look(from, to)` names what a piece shows.
+    function draw([from, to], seen, atOnce, look, paint) {
+      const first = Math.floor(from / PIECE), last = Math.floor(to / PIECE), middle = (seen[0] + seen[1]) / 2 / PIECE - .5
       if (Math.abs(first - zero) > 64) {
         zero = first
         for (const [n, { canvas }] of pieces) put(canvas, n)
       }
       const wanted = Array.from({ length: last - first + 1 }, (_, i) => first + i)
         .sort((a, b) => Math.abs(a - middle) - Math.abs(b - middle))
-      row.whole = true
-      for (const n of [...wanted, last + 1]) {
-        const ahead = n > last, before = pieces.get(n), want = look(n * PIECE - 1, (n + 1) * PIECE + 1)
+      let made = 0
+      for (const n of [...wanted, last + 1, first - 1]) {
+        const ahead = n > last || n < first, before = pieces.get(n), want = look(n * PIECE - 1, (n + 1) * PIECE + 1)
         if (before && !ahead) {
           // It was seen just now, so it goes last.
           pieces.delete(n)
           pieces.set(n, before)
         }
         if (before?.look === want) continue
-        if (spent >= BUDGET || made >= MOST || (ahead && made)) {
-          if (!ahead && !before) row.whole = false
-          continue
-        }
-        const began = now(), piece = take(n, first, last)
+        if (made && (ahead || made >= atOnce)) continue
+        const piece = take(n, first, last)
         paint(piece.ctx, n * PIECE - 1)
         piece.look = want
         piece.canvas.hidden = false
-        spent += now() - began
         made++
       }
+      row.whole = true
+      for (let n = Math.floor(seen[0] / PIECE); n <= seen[1] / PIECE && row.whole; n++) row.whole = pieces.has(n)
       sheet.hidden = false
     }
 
@@ -243,7 +242,7 @@ app.part('scroll', () => {
     }
 
     // How many seconds fit into the window, and the one at its left edge.
-    function view(on) {
+    function view(on, zoom) {
       const want = zoom * (1 + tempo), top = on.seconds / (1 + tempo)
       const near = clamp(Math.log(zoom / EVEN) / Math.LN2, 0, 1)
       const span = want * Math.pow(Math.min(want, on.seconds) / want, near)
@@ -286,7 +285,7 @@ app.part('scroll', () => {
       // A tempo that the hand moves comes in steps.
       const ease = calm.matches ? 1 : 1 - Math.exp(-dt / .06)
       tempo = !pace || Math.abs(on.tempo - tempo) < 1e-6 ? on.tempo : tempo + (on.tempo - tempo) * ease
-      const seconds = on.seconds || 1, { span, far, start: from } = view(on)
+      const seconds = on.seconds || 1, { span, far, start: from } = view(on, zoom)
       const moving = !!on.speed || !!lag || !!hand || zoom !== goal
       start = from
 
@@ -295,7 +294,7 @@ app.part('scroll', () => {
         pace = w / span
         if (Math.abs(pace / before - 1) > 1e-7) still = 0
         else still += dt
-        rows(on, wave, w, Math.round(h * scale), from, far)
+        rows(on, wave, w * scale, Math.round(h * scale), from, span)
         const playhead = (shown - from) * pace
         at(head, playhead - 1, moving && far > 0)
         const flag = (on.cue - from) * pace
@@ -314,19 +313,16 @@ app.part('scroll', () => {
       if (long) over(on, wave, long, seconds, from, span, moving)
     }
 
-    // Slides the row, and draws what comes into the window. After a zoom or a new tempo, a sharp row takes its place.
-    function rows(on, wave, w, h, from, far) {
-      const wide = pace * scale
+    // Slides the row, and draws what comes into the window. A zoom or a new tempo needs a new row. The old one stays
+    // until the window has no gap without it, and the one that is stretched the least lies on top.
+    function rows(on, wave, w, h, from, span) {
       row ??= makeRow(big)
       old ??= makeRow(big)
-      let stretch = wide / row.pace
-      if (!row.pace || row.high !== h || stretch < .6 || stretch > 1.7 || (still > .12 && Math.abs(stretch - 1) > 1e-7)) {
-        // What is in the window now stays until the new row is there.
+      const zooms = zoom !== goal, end = zooms ? view(on, goal) : { start: from, span }
+      const wide = w / span, fit = w / end.span / row.pace, off = Math.abs(fit - 1)
+      if (!row.pace || row.high !== h || fit < .6 || fit > 1.7 || (zooms && off > .02) || (still > .12 && off > 1e-7)) {
         if (row.whole || !old.whole) [row, old] = [old, row]
-        row.begin(wide, h, scale, w * scale)
-        put(row.sheet, 'zIndex', 1)
-        put(old.sheet, 'zIndex', 0)
-        stretch = 1
+        row.begin(w / end.span, h, scale, w)
       }
       const { loop, grid, seconds } = on
       const same = [h, app.view === 'one', !!wave?.data, seconds, grid && [grid.first, grid.bpm, grid.bar]].join()
@@ -334,13 +330,17 @@ app.part('scroll', () => {
         const [a, b] = loop ? [loop.start, loop.end].map(time => clamp(time * row.pace, left - 9, right + 9)) : [0, 0]
         return same + (a < b ? [a, b] : '')
       }
-      const way = app.view === 'one' ? 0 : deck ? -1 : 1
-      const left = from * row.pace
-      row.draw(left, left + w * scale / stretch, look,
+      const way = app.view === 'one' ? 0 : deck ? -1 : 1, stretch = wide / row.pace
+      const part = (start, span) => [start * row.pace, (start + span) * row.pace]
+      row.draw(part(end.start, end.span), part(from, span), zooms || !(row.whole || old.whole) ? 2 : 1, look,
         (ctx, first) => waves.piece(ctx, { from: first, pace: row.pace, way, scale, wave, grid, loop, seconds, inks }))
       // A picture that stands still is sharp.
+      const left = from * row.pace
       row.slide(on.speed || lag || hand || stretch !== 1 ? left : Math.round(left), stretch)
-      if (row.whole) old.hide()
+      const top = !old.whole || Math.abs(Math.log(stretch)) <= Math.abs(Math.log(wide / old.pace))
+      put(row.sheet, 'zIndex', top ? 1 : 0)
+      put(old.sheet, 'zIndex', top ? 0 : 1)
+      if (row.whole && top) old.hide()
       else if (old.pace) old.slide(from * old.pace, wide / old.pace)
     }
 
@@ -437,7 +437,7 @@ app.part('scroll', () => {
       if (!(event.buttons & 1)) return drop()
       if (!hand.moved) {
         if (Math.hypot(event.clientX - hand.x, event.clientY - hand.y) < 4) return
-        Object.assign(hand, { moved: true, x: event.clientX, place: shown, line: view(app.decks[deck]).far > .5 })
+        Object.assign(hand, { moved: true, x: event.clientX, place: shown, line: view(app.decks[deck], zoom).far > .5 })
         big.classList.add('held')
       }
       carry(hand.line ? null : (hand.x - event.clientX) / pace, event)
@@ -579,7 +579,6 @@ app.part('scroll', () => {
   /* ---------- every picture ---------- */
 
   app.on('decks', () => app.decks.forEach((on, deck) => app.waves.want('deck' + deck, on ? [on.id] : [])))
-  let turn = 0
   app.on('frame', () => {
     const dt = tick()
     if (app.view === 'music') return
@@ -588,11 +587,8 @@ app.part('scroll', () => {
       inks = { bg: read('bg'), low: read('low'), mid: read('mid'), high: read('high'), head: read('head'),
         loop: '#3d7bff66', beat: '#ffffff38', bar: '#ffffff80', mark: '#ffffffc0' }
     }
-    spent = made = 0
     zooming(dt)
-    // One after the other goes first, so both get their pieces.
-    turn = 1 - turn
-    for (const deck of shownDecks().length > 1 ? [turn, 1 - turn] : [0]) sides[deck].paint(dt)
+    for (const deck of shownDecks()) sides[deck].paint(dt)
   })
 
   // The place under the playhead of the big waveform. While a hand holds the song, it is where the hand is.

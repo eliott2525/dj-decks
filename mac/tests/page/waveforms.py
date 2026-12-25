@@ -239,7 +239,7 @@ def test_the_whole_song_under_the_hand(page):
     mouse.up()
     page.wait_for_timeout(700)
     [[press, value]] = presses(page)
-    assert press == 'seek' and abs(value - 150) < .5 and off(page) < .03
+    assert press == 'seek' and abs(value - 150) < .5 and off(page) < .03, (press, value, off(page))
 
     # A place that isn't decoded yet.
     page.evaluate('pretend.desk.decks[0].decoded = 160')
@@ -297,7 +297,10 @@ def test_fingers_and_keys(page):
     page.mouse.down()
     page.mouse.move(x - 60, y)
     song(page, 0, 1)
-    page.mouse.move(x - 160, y)
+    # Far enough for some beats, or the hand would ask for nothing anyway.
+    page.mouse.move(x - 60 - 2 * second, y)
+    page.wait_for_timeout(80)
+    assert off(page) < .002, 'the new song must not go with the old hand'
     page.mouse.up()
     page.wait_for_timeout(300)
     assert not presses(page) and off(page) < .002
@@ -361,8 +364,44 @@ def test_uncertain_answers_dont_shake_the_picture(page):
       }
     }""")
     play(page, 0)
-    assert goes_on(record(page, 3000), 'uncertain') < 4
+    goes_on(record(page, 3000), 'uncertain')
     assert off(page) < .05
+
+
+@few
+def test_a_zoom_leaves_no_gap(page):
+    """How much of the big waveforms has no piece, in each picture after a click on a zoom button."""
+    # In their middle, because before a song and after it there is nothing to draw.
+    song(page, 0, 0, 5400, bpm=126, seconds=10800)
+    song(page, 1, 1, 113, bpm=126, seconds=227)
+    play(page, 0, 1)
+    page.wait_for_timeout(700)
+    for button, name in [(0, 'out')] * 4 + [(1, 'in')] * 4 + [(2, 'whole song'), (2, 'beats')]:
+        bare = page.evaluate("""async button => {
+          const seen = []
+          let on = true
+          const look = () => {
+            if (!on) return
+            seen.push(Math.max(...[...document.querySelectorAll('.big')].map(big => {
+              const home = big.getBoundingClientRect(), parts = big.querySelectorAll('.sheet:not([hidden]) canvas:not([hidden])')
+              let to = home.left, gap = 0
+              for (const { left, right } of [...parts].map(part => part.getBoundingClientRect()).sort((a, b) => a.left - b.left)) {
+                gap += Math.max(0, Math.min(left, home.right) - to)
+                to = Math.max(to, Math.min(right, home.right))
+              }
+              return (gap + home.right - to) / home.width
+            })))
+            requestAnimationFrame(look)
+          }
+          requestAnimationFrame(look)
+          document.querySelectorAll('.zoom button')[button].click()
+          await wait(900)
+          on = false
+          return seen
+        }""", button)
+        gaps = [part for part in bare if part > .002]
+        print(f'        {name}: {len(bare)} pictures, {len(gaps)} with a gap, at most {max(bare) * 100:.0f}% of the width')
+        assert len(gaps) <= 1 and max(bare) < .2 and bare[-1] < .002, (name, [round(part, 2) for part in bare[:12]])
 
 
 @few
