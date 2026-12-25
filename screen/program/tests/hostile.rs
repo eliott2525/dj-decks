@@ -10,6 +10,8 @@ mod robot;
 
 #[path = "hostile/clock.rs"]
 mod clock;
+#[path = "hostile/edge.rs"]
+mod edge;
 #[path = "hostile/evening.rs"]
 mod evening;
 #[path = "hostile/files.rs"]

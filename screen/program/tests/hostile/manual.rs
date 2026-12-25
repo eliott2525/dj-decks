@@ -47,7 +47,6 @@ fn a_finger_on_the_whole_track_moves_a_paused_deck() {
 /// Pages 46 and 64: the same finger, with slip on. The deck was paused with slip, so a Play goes back to where the track
 /// would have been, and the finger did nothing.
 #[test]
-#[ignore = "shows a fault: with slip on, Play starts later than where the finger put the paused deck"]
 fn a_finger_on_the_whole_track_counts_with_slip_too() {
     let mut robot = on(5);
     robot.all(&["tap slip", "wait 200", "tap play", "wait 200"]);
@@ -65,6 +64,39 @@ fn a_finger_on_the_whole_track_counts_with_slip_too() {
     );
 }
 
+/// Pages 62 and 64: the other ways to another place, on a deck that was paused with slip. Cue and a load end slip for this
+/// pause. A jump takes the track along that goes on in secret, so Play stays in time.
+#[test]
+fn a_pause_in_slip_and_then_cue_or_a_jump_or_a_load() {
+    let paused = || {
+        let mut robot = on(5);
+        robot.all(&["tap slip", "wait 2000", "tap play", "wait 200"]);
+        robot
+    };
+    let mut robot = paused();
+    robot.all(&["tap cue", "wait 1000"]);
+    let cue = robot.deck().number("/deck/cue");
+    robot.all(&["tap play", "wait 500"]);
+    let after = robot.deck();
+    assert!(after.plays() && (after.place() - cue - 0.5).abs() < 0.1, "{cue} {}", after.place());
+
+    let mut robot = paused();
+    let before = robot.deck();
+    robot.all(&["jump 8", "wait 1000", "tap play", "wait 500"]);
+    let after = robot.deck();
+    let beats = after.beat() - before.beat();
+    let far = after.place() - before.place() - (after.time() - before.time());
+    let jump = 8.0 * (after.place() - before.place()) / beats;
+    // 0.2 seconds had gone by in secret already.
+    assert!((far - jump - 0.2).abs() < 0.1, "{far} {jump}");
+
+    let mut robot = paused();
+    robot.load_chosen();
+    robot.all(&["tap play", "wait 500"]);
+    let after = robot.deck();
+    assert!(after.plays() && (after.place() - 0.5).abs() < 0.1 && !after.yes("/deck/slip"), "{}", after.place());
+}
+
 /// Page 49, Frame Search: the hand on the record moves a deck that stands still, and Cue makes a cue point there.
 #[test]
 fn the_record_moves_a_paused_deck() {
@@ -74,7 +106,6 @@ fn the_record_moves_a_paused_deck() {
 /// Pages 49 and 51: the edge does it too, which is how a DJ puts a cue point exactly on the kick. SPEC rule 85 of the
 /// engine says that it does nothing.
 #[test]
-#[ignore = "shows a fault: the edge of the wheel does nothing on a paused deck"]
 fn the_edge_moves_a_paused_deck() {
     the_wheel_moves_a_paused_deck(false);
 }

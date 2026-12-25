@@ -5,8 +5,9 @@ use crate::{
     deck::{DeckHandle, Source},
     show::Hand,
 };
+use deck_board::Edge;
 use deck_controls::{Act, Button};
-use deck_face::{BELOW, Body, Do, Finger, Input, OVER, Scene};
+use deck_face::{BELOW, Body, Do, EDGE_LESS, Finger, Input, OVER, Scene};
 use deck_paint::{HIGH, Paint, WIDE};
 use std::sync::{
     Arc,
@@ -178,7 +179,7 @@ impl Hands {
                 Do::Screen(Input::Button(button, down)) if !self.deck.holds(self.source, button, down, when) => {}
                 Do::Screen(input) => hands.push(Hand::Input(input)),
                 Do::Hand { gone, first, on } => self.deck.hand(gone, first, on, when),
-                Do::Nudge(seconds) => self.deck.nudge(seconds, when),
+                Do::Nudge(plays) => self.deck.nudge(Edge { plays, stands: plays * EDGE_LESS }, when),
             }
         }
         hands

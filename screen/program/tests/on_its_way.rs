@@ -1,7 +1,7 @@
 //! A press takes a moment until the deck has done it, and with some cards a long one. The deck must know what is on its way
 //! (rules C2, C11, D4, D10, Q1 and W16 of `../SPEC.md`, and rule 22a of the engine). The cards are pretended, and so is
 //! the clock. Each track sounds only on the left or only on the right, so what is heard tells which one it is.
-use deck_board::Top;
+use deck_board::{Edge, Top};
 use deck_controls::{Act, Button};
 use deck_core::{Beats, CHUNK, Engine, Frame, SILENCE, State, Track, TrackWriter, Wheel};
 use deck_face::{OnDeck, Scene};
@@ -299,7 +299,53 @@ fn a_pause_at_the_end_of_what_was_read_stays_a_pause() {
     }
 }
 
-/// A new sound card counts from the start again.
+/// D10: a stick hangs for 5 seconds after 4.5 seconds of the song were read, and Play is pressed meanwhile. The deck plays
+/// what it has. When the stick goes on before that ends, nothing is heard of it. Later, the deck has stopped there, and one
+/// Play goes on from that place. No Play is lost, and none counts twice.
+#[test]
+fn a_stick_that_hangs_while_the_first_seconds_play() {
+    for (hangs, stops) in [(3900, false), (4300, false), (4600, true), (6000, true)] {
+        let mut test = Test::new(256, &[], 0);
+        let (writer, track) = partly(9);
+        let mut writer = Some(writer);
+        let load = test.deck.load(track, None, OnDeck { rate: RATE, ..OnDeck::default() }, test.now);
+        test.wait(500);
+        let from = test.now;
+        test.down(Button::Play);
+        test.wait(500);
+        // The show says so when nothing came for a second.
+        test.deck.lost(load, true);
+        let mut states = vec![State::Playing];
+        while test.now < from + 12 * SECOND {
+            if test.now >= from + hangs * MS
+                && let Some(mut writer) = writer.take()
+            {
+                writer.push(&vec![[LOUD; 2]; 40 * RATE as usize]).expect("room");
+                writer.finish();
+                test.deck.lost(load, false);
+            }
+            test.wait(20);
+            let state = test.deck().state;
+            if states.last() != Some(&state) {
+                states.push(state);
+            }
+        }
+        if !stops {
+            assert_eq!(states, [State::Playing], "{hangs}");
+            assert!((test.place() / 2.0 - 12.0).abs() < 0.05, "{hangs}: {}", test.place());
+            continue;
+        }
+        assert_eq!(states, [State::Playing, State::Paused], "{hangs}");
+        assert!((4.4..=4.5).contains(&(test.place() / 2.0)), "{hangs}: {}", test.place());
+        let place = test.place();
+        test.down(Button::Play);
+        test.wait(1000);
+        assert_eq!(test.deck().state, State::Playing);
+        assert!((test.place() - place - 2.0).abs() < 0.05, "{hangs}: {place} {}", test.place());
+    }
+}
+
+/// A new sound card goes on with what was on its way, and counts from the start again.
 #[test]
 fn another_engine_begins_with_nothing_on_its_way() {
     let mut test = Test::new(256, &[], 0);
@@ -308,17 +354,17 @@ fn another_engine_begins_with_nothing_on_its_way() {
     test.wait(300);
     // The old card never answers any more.
     test.card.next += 1000 * SECOND;
-    for _ in 0..3 {
+    for _ in 0..2 {
         test.down(Button::Play);
-        test.deck.act(Act::Jump(8.0), test.now);
+        test.deck.act(Act::Jump(4.0), test.now);
     }
     test.wait(100);
-    let (remote, player) = deck::engine(RATE);
-    test.deck.replace(remote, test.now);
+    let player = test.deck.replace(RATE, test.now);
     (test.card.player, test.card.next) = (player, test.now);
-    assert!(!test.asks());
     test.wait(300);
-    test.deck.act(Act::Jump(16.0), test.now);
+    // The new one does what the old one didn't do any more, once.
+    assert_eq!((test.place(), test.deck().state, test.asks()), (8.0, State::Paused, false));
+    test.deck.act(Act::Jump(8.0), test.now);
     test.wait(300);
     assert_eq!((test.place(), test.deck().state, test.asks()), (16.0, State::Paused, false));
 }
@@ -473,12 +519,23 @@ fn script(seed: u64) -> u64 {
                 }
             }
             18 if dice.below(8) == 0 => {
-                // The card is gone, and the engine with it. The newest track is on the new one, paused at its start.
-                let (remote, player) = deck::engine(RATE);
-                test.deck.replace(remote, test.now);
-                test.card.player = player;
-                test.loads = 1 + (test.loads - 1) % 2;
-                silent = [None; 2];
+                // The card is gone, and the engine with it. The new one goes on.
+                test.card.player = test.deck.replace(RATE, test.now);
+            }
+            19 => {
+                // The edge, also over a hand and over a song that comes. One way, or to and fro. While a song comes and
+                // the deck stands still, it moves nothing (B13).
+                if !(free && since.is_some_and(|since| test.now + 50 * MS - since < 2 * SECOND)) {
+                    silent[on] = None;
+                    hand_until = test.now + 5 * SECOND;
+                }
+                let (speed, back) = (dice.one(&[-9.0, -1.0, 0.2, 2.0, 9.0]), dice.one(&[1.0, -1.0]));
+                let (from, rests) = (test.now, dice.one(&[4, 8]));
+                for n in 0..6 {
+                    test.until(from + n * rests * MS);
+                    let moved = speed * (rests * MS) as f64 / SECOND as f64 * if n < 3 { 1.0 } else { back };
+                    test.deck.wheel_nudge(Edge { plays: moved / 20.0, stands: moved }, test.now);
+                }
             }
             _ => {}
         }

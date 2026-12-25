@@ -1,7 +1,8 @@
 //! Time that jumps: a computer that sleeps, a card that goes and comes back, other rates, and very large blocks.
 use crate::robot::Robot;
+use deck_board::Top;
 use deck_controls::{Act, Button};
-use deck_core::{Beats, Engine, SILENCE, State, Track};
+use deck_core::{Beats, Engine, Frame, SILENCE, State, Track};
 use deck_face::OnDeck;
 use deck_live::Player;
 use deck_screen::{
@@ -11,31 +12,47 @@ use deck_screen::{
 use std::sync::Arc;
 
 /// A deck and a card of any rate, with blocks of any size. The time only passes here.
-struct Card {
-    deck: DeckHandle,
+pub struct Card {
+    pub deck: DeckHandle,
     player: Player<Engine>,
     rate: u32,
     block: usize,
-    now: Nanos,
+    pub now: Nanos,
     /// All frames that the card asked for.
     frames: u64,
+    /// All that was heard.
+    pub out: Vec<Frame>,
 }
 
 impl Card {
     /// A track of a minute at 44.1 kHz with a beat each half a second.
-    fn new(rate: u32, block: usize) -> Card {
+    pub fn new(rate: u32, block: usize) -> Card {
         let (remote, player) = deck::engine(rate);
         let deck = DeckHandle::new(remote, SECOND);
-        let mut card = Card { deck, player, rate, block, now: SECOND, frames: 0 };
+        let mut card = Card { deck, player, rate, block, now: SECOND, frames: 0, out: Vec::new() };
         card.wait(200);
-        let track = Track::from_frames(44_100, &vec![[0.1, 0.1]; 60 * 44_100]);
-        let beats = Beats::new((0..120).map(|n| f64::from(n) * 22_050.0));
-        card.deck.load(track, Some(Arc::new(beats)), OnDeck { rate: 44_100, ..OnDeck::default() }, card.now);
+        card.load(Track::from_frames(44_100, &vec![[0.1, 0.1]; 60 * 44_100]));
         card.wait(500);
         card
     }
 
-    fn wait(&mut self, ms: u64) {
+    pub fn load(&mut self, track: Arc<Track>) -> u64 {
+        let beats = Beats::new((0..120).map(|n| f64::from(n) * 22_050.0));
+        let on = OnDeck { rate: 44_100, frames: 60 * 44_100, ..OnDeck::default() };
+        self.deck.load(track, Some(Arc::new(beats)), on, self.now)
+    }
+
+    /// The card breaks and keeps the engine. This long later, another one is there.
+    fn breaks(&mut self, ms: u64) {
+        let end = self.now + ms * MS;
+        while self.now < end {
+            self.now += 10 * MS;
+            self.deck.tick(self.now);
+        }
+        self.player = self.deck.replace(self.rate, self.now);
+    }
+
+    pub fn wait(&mut self, ms: u64) {
         let end = self.now + ms * MS;
         let mut out = vec![SILENCE; self.block];
         while self.now < end {
@@ -43,22 +60,23 @@ impl Card {
             let now = self.now;
             self.player.fill(&mut out, Some(now + lasts), || now);
             self.frames += self.block as u64;
+            self.out.extend(&out);
             self.now += lasts;
             self.deck.tick(self.now);
         }
     }
 
-    fn tap(&mut self, button: Button) {
+    pub fn tap(&mut self, button: Button) {
         self.deck.act(Act::Down(button), self.now);
         self.wait(60);
         self.deck.act(Act::Up(button), self.now);
     }
 
-    fn place(&self) -> f64 {
+    pub fn place(&self) -> f64 {
         self.deck.deck(self.now).0.place / 44_100.0
     }
 
-    fn state(&self) -> State {
+    pub fn state(&self) -> State {
         self.deck.deck(self.now).0.state
     }
 }
@@ -86,21 +104,141 @@ fn every_rate_and_block_plays_at_the_same_speed() {
 }
 
 /// G2: a card that comes back plays from where the deck is then. When the card broke and kept the engine
-/// (`Playing::Lost`), a new engine gets the track.
+/// (`Playing::Lost`), a new engine goes on.
 #[test]
-#[ignore = "shows a fault: after a card that broke, the track stands paused at its start"]
 fn a_card_that_broke_doesnt_send_the_track_to_its_start() {
     let mut card = Card::new(48_000, 256);
     card.tap(Button::Play);
     card.wait(20_000);
     let before = card.place();
     assert!(before > 19.0 && card.state() == State::Playing);
-    let (remote, player) = deck::engine(48_000);
-    card.deck.replace(remote, card.now);
-    card.player = player;
+    // Twice, the second time before the new card has asked for anything.
+    card.breaks(1050);
+    card.breaks(1050);
+    assert_eq!(card.state(), State::Playing);
     card.wait(500);
     let after = card.place();
-    assert!((after - before).abs() < 1.0, "it was at {before:.2} s, and is now at {after:.2} s, {:?}", card.state());
+    assert!((after - before - 0.5).abs() < 0.03, "it was at {before:.2} s, and is now at {after:.2} s");
+}
+
+/// The same with everything set that a DJ would miss. It all stays, and what comes next does the same as without the fault.
+#[test]
+fn a_card_that_broke_keeps_everything_that_was_set() {
+    let run = |breaks: bool| {
+        let mut card = Card::new(48_000, 256);
+        let mut all = Vec::new();
+        let steps: [(&str, &[Act]); 9] = [
+            (
+                "tempo, quantize, key lock",
+                &[Act::Tempo(0.05), Act::Down(Button::Quantize), Act::Down(Button::KeyLock), Act::Down(Button::Play)],
+            ),
+            ("a cue point", &[Act::Down(Button::Play), Act::Down(Button::Cue), Act::Up(Button::Cue)]),
+            ("plays", &[Act::Down(Button::Play)]),
+            ("a loop", &[Act::Down(Button::Quantize), Act::LoopSize(4.0)]),
+            ("another size", &[Act::LoopSize(2.0)]),
+            ("paused in it", &[Act::Down(Button::Play)]),
+            ("out of it", &[Act::Down(Button::Play), Act::Down(Button::LoopOut)]),
+            ("a loop in slip", &[Act::Down(Button::Slip), Act::LoopSize(4.0)]),
+            ("back from it", &[Act::Down(Button::LoopOut)]),
+        ];
+        for (name, acts) in steps {
+            for act in acts {
+                card.deck.act(*act, card.now);
+                card.wait(100);
+            }
+            card.wait(2900);
+            if breaks {
+                card.player = card.deck.replace(48_000, card.now);
+            }
+            let status = card.deck.deck(card.now).0.status;
+            all.push((name, card.deck.tempo(), status));
+        }
+        all
+    };
+    for ((name, tempo, was), (_, again, is)) in run(false).into_iter().zip(run(true)) {
+        let far = (was.position - is.position).abs().max((was.cue as f64 - is.cue as f64).abs()) / 44_100.0;
+        // A start takes 2 ms, and it is one more after each card.
+        assert!(far < 0.05, "{name}: {was:?} {is:?}");
+        let what = |s: deck_core::Status| (s.state, s.quantize, s.key_lock, s.tempo, s.slip, s.loop_beats, s.mark);
+        assert_eq!((tempo, what(was)), (again, what(is)), "{name}");
+        assert_eq!(was.looping.map(|l| l.length), is.looping.map(|l| l.length), "{name}");
+        assert_eq!(was.ghost.is_some(), is.ghost.is_some(), "{name}");
+    }
+}
+
+/// What was pressed while the card was dead counts, once, and a hand that is on the record keeps it.
+#[test]
+fn a_card_that_broke_loses_no_press_and_no_hand() {
+    // Play on a deck that stands still, and on one that plays.
+    for plays in [false, true] {
+        let mut card = Card::new(48_000, 256);
+        if plays {
+            card.tap(Button::Play);
+            card.wait(3000);
+        }
+        let place = card.place();
+        // The card is dead already.
+        card.deck.act(Act::Down(Button::Play), card.now);
+        card.breaks(900);
+        card.wait(1000);
+        let (goes, state) = if plays { (0.0, State::Paused) } else { (1.0, State::Playing) };
+        assert_eq!(card.state(), state);
+        assert!((card.place() - place - goes).abs() < 0.03, "{place} {}", card.place());
+    }
+    // A new track that the old engine never got.
+    let mut card = Card::new(48_000, 256);
+    let load = card.load(Track::from_frames(44_100, &vec![[0.2, 0.2]; 10 * 44_100]));
+    card.breaks(900);
+    card.deck.act(Act::Down(Button::Play), card.now);
+    card.wait(1000);
+    let on = card.deck.deck(card.now).0.on.expect("a track");
+    assert_eq!((on.load, card.state()), (load, State::Playing));
+    // Cue is held, and comes up after the new card is there.
+    let mut card = Card::new(48_000, 256);
+    card.deck.act(Act::Down(Button::Cue), card.now);
+    card.wait(1000);
+    card.breaks(900);
+    card.wait(300);
+    assert_eq!(card.state(), State::Previewing);
+    card.deck.act(Act::Up(Button::Cue), card.now);
+    card.wait(100);
+    assert_eq!((card.state(), card.place()), (State::Paused, 0.0));
+    // A hand holds the record of a deck that plays. On each wheel.
+    for real in [false, true] {
+        let mut card = Card::new(48_000, 64);
+        card.tap(Button::Play);
+        card.wait(5000);
+        let hand = |card: &Card, gone: f64, first: bool, on: bool| {
+            let top = if first {
+                Top::Down
+            } else if on {
+                Top::Holds
+            } else {
+                Top::Up
+            };
+            if real { card.deck.wheel(gone, top, card.now) } else { card.deck.hand(gone, first, on, card.now) }
+        };
+        let turns = |card: &mut Card, from: f64, to: f64| {
+            for n in 0..=300 {
+                hand(card, from + (to - from) * f64::from(n) / 300.0, false, true);
+                card.wait(2);
+            }
+            card.wait(200);
+        };
+        hand(&card, 0.0, true, true);
+        card.wait(100);
+        let place = card.place();
+        turns(&mut card, 0.0, -0.5);
+        card.breaks(900);
+        card.wait(200);
+        assert!((card.place() - place + 0.5).abs() < 0.01, "{place} {}", card.place());
+        turns(&mut card, -0.5, 0.25);
+        assert!((card.place() - place - 0.25).abs() < 0.01, "{place} {}", card.place());
+        hand(&card, 0.25, false, false);
+        card.wait(1000);
+        assert!((card.place() - place - 1.25).abs() < 0.06, "{place} {}", card.place());
+        assert_eq!(card.state(), State::Playing);
+    }
 }
 
 /// G2: a card that goes and comes back again and again. The deck goes on in silence, and nothing is lost.

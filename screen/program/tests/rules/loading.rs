@@ -210,10 +210,12 @@ fn a_file_that_is_cut_plays_as_far_as_it_goes() {
     robot.load_chosen();
     let seen = robot.state();
     assert!((seen.number("/deck/read") - 10.0).abs() < 0.2, "{}", seen.at("/deck"));
+    // Also when all of it was read before it came to the deck, which one start in two does here.
+    assert!((seen.number("/deck/length") - 20.0).abs() < 0.2, "{}", seen.at("/deck"));
     // The waveform is dark from there on (W18), and after a moment the screen says why.
-    robot.all(&["tap play", "wait 4000"]);
-    assert!(robot.state().says("Only a part of this file can be read"), "{:?}", robot.state().texts());
-    robot.wait(5500);
+    // The thread that reads has real time, so it says that it came to the end when it wants to.
+    until(&mut robot, |robot| robot.state().says("Only a part of this file can be read"));
+    robot.all(&["tap play", "wait 9500"]);
     let deck = robot.deck();
     assert!(deck.plays() && (deck.place() - 9.5).abs() < 0.1, "{}", deck.at("/deck"));
     robot.wait(1500);

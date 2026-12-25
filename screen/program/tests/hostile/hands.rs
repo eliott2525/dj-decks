@@ -64,8 +64,10 @@ struct Hands {
     /// Play and Cue can start or stop the music: when they were last touched, in seconds.
     play: f64,
     cue: f64,
-    /// How often Cue may have come up on the board.
-    releases: i64,
+    /// How many presses of the board may have come late.
+    late: i64,
+    /// When a button of the board moved last.
+    moved: f64,
     /// Since when a song may be on its way.
     chosen: f64,
     before: Option<Seen>,
@@ -92,7 +94,8 @@ impl Hands {
             plugged: false,
             play: far,
             cue: far,
-            releases: 0,
+            late: 0,
+            moved: far,
             chosen: far,
             before: None,
             plays: 0,
@@ -111,7 +114,13 @@ impl Hands {
             (self.play, self.cue) = (now, now);
         }
         if order.starts_with("board") && (order.ends_with("cue") || order.ends_with("plug")) {
-            self.releases += 1;
+            self.late += 1;
+        }
+        if order.starts_with("board") && ["down", "up", "tap", "plug"].iter().any(|what| order.contains(what)) {
+            if now - self.moved < 0.02 {
+                self.late += 2;
+            }
+            self.moved = now;
         }
         // Without its cable, the board lets go of Cue (rule B8).
         if order.ends_with("cue") || order == "board unplug" && self.on_board.contains(&"cue") {
@@ -288,8 +297,9 @@ impl Hands {
             let cue = seen.number("/deck/cue");
             assert!((0.0..=length).contains(&cue), "{}", story("the cue point is outside the track"));
         }
-        // The board waits 3 to 5 ms before it believes a release (rules B1 and B2 of its SPEC), so that of Cue comes late.
-        assert!(seen.count("/sound/late_presses") <= self.releases, "{}", story("a press came late"));
+        // The board waits 3 to 5 ms before it believes a release, and also a press right after another button (rules B1 and
+        // B2 of its SPEC). So these come late.
+        assert!(seen.count("/sound/late_presses") <= self.late, "{}", story("a press came late"));
         assert_eq!(seen.count("/sound/late_blocks"), 0, "{}", story("a block came late"));
         assert_eq!(seen.count("/sound/missing_frames"), 0, "{}", story("sound is missing"));
         let bend = seen.number("/deck/tempo");

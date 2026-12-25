@@ -1,7 +1,7 @@
 //! The deck, for all threads that press something or want to know where it is. Everything is behind one lock that nobody
 //! holds for longer than one short call (rule P1): nothing is drawn, read or waited for while it is held.
 use crate::clock::{MS, Nanos};
-use deck_board::Top;
+use deck_board::{Edge, Top};
 use deck_controls::{Act, Button, Controls};
 use deck_core::{BEATS_MAX, BEATS_MIN, Beats, Engine, Loaded, Press, State, Status, Track, Wheel};
 use deck_face::{Deck, OnDeck};
@@ -29,12 +29,22 @@ const HAND: Nanos = 40 * MS;
 const STILL: Nanos = 25 * MS;
 /// Two frames of the sound: two things so far apart are done in their order.
 const APART: Nanos = MS / 20;
+/// An edge that hasn't moved for this long rests. What it does next is another push.
+const RESTS: Nanos = 100 * MS;
+/// An edge that rests must go this far before a deck that stands still goes along, in seconds of the track: 0.4 degrees.
+/// The sensor of a wheel that nobody touches trembles, and one frame beside the cue point, Cue makes a new one and plays
+/// nothing. A CDJ moves by whole frames of a CD, 13 ms. A FIRST VALUE, as those in `deck_board::Feel`.
+const STARTS: f64 = 0.002;
 /// So many places of the wheel are remembered: more than half a second, the slowest card that the engine takes.
 const WAY: usize = 1024;
 
 /// Makes the engine as the player has it, with key lock on.
 pub fn engine(rate: u32) -> (Remote, Player<Engine>) {
-    deck_live::connect(Engine::with_key_lock_state(rate, Some(stretch_own::make), true), rate)
+    deck_live::connect(empty(rate), rate)
+}
+
+fn empty(rate: u32) -> Engine {
+    Engine::with_key_lock_state(rate, Some(stretch_own::make), true)
 }
 
 pub struct DeckHandle {
@@ -55,6 +65,13 @@ struct Inside {
     touch: u64,
     /// The last reports of the hand on the wheel: when, and how far it went.
     hand: VecDeque<(Nanos, f64)>,
+    /// How far that hand, or the one on the real wheel, had gone when this engine heard of it for the first time. Only a
+    /// new engine under a hand makes it another number than 0.
+    from: f64,
+    /// The edge of the wheel moves a deck that stands still, as a hand of its own (rule B13).
+    rim: Option<Rim>,
+    /// What the edge did before it moves a deck that stands still.
+    push: Push,
     /// The hand on the real wheel, or the wheel that it threw. `None`: there is none.
     top: Option<Real>,
     /// A hand let go of the record before the first frame of a deck that plays: when, and where it was, in seconds. The
@@ -74,6 +91,8 @@ struct Inside {
     /// What was pressed and the deck hasn't done yet, with the number of the press (rule 22a of the engine). Only what
     /// must be known before the deck says it.
     ways: VecDeque<(u64, Way)>,
+    /// All presses that the deck hasn't done yet, with their numbers. A new engine gets them again.
+    waiting: VecDeque<(u64, Press)>,
     /// The number of the track that landed and must play as soon as it is heard.
     starts: Option<u64>,
     /// What a new engine must be told, when the sound card took the old one with it.
@@ -92,6 +111,25 @@ enum Way {
     Jump(f64),
     /// To this frame of the track (rule W16).
     Place(f64),
+}
+
+/// The edge of the wheel, while it moves a deck that stands still.
+struct Rim {
+    /// How far it went, in seconds of the track, and between which two it stays: the edges of the track.
+    gone: f64,
+    room: (f64, f64),
+    last: Nanos,
+    way: bool,
+}
+
+/// A turn of the edge that doesn't move the deck that stands still, or not yet.
+#[derive(Clone, Copy, Default)]
+struct Push {
+    last: Nanos,
+    /// It was for something else, such as a nudge before the deck stopped: on this way it moves nothing until it rests.
+    spent: Option<bool>,
+    /// How far it went since then, in seconds of the track.
+    gone: f64,
 }
 
 /// One touch of the real wheel.
@@ -162,7 +200,7 @@ pub type Source = u32;
 struct Kept {
     quantize: bool,
     key_lock: bool,
-    tempo: f64,
+    bend: f64,
     wheel: Wheel,
 }
 
@@ -212,6 +250,9 @@ impl DeckHandle {
             tracks: Vec::new(),
             touch: 0,
             hand: VecDeque::new(),
+            from: 0.0,
+            rim: None,
+            push: Push::default(),
             top: None,
             before: None,
             real: Wheel::JOG,
@@ -221,8 +262,9 @@ impl DeckHandle {
             play: false,
             began: None,
             ways: VecDeque::new(),
+            waiting: VecDeque::new(),
             starts: None,
-            kept: Kept { quantize: true, key_lock: true, tempo: 0.0, wheel: Wheel::default() },
+            kept: Kept { quantize: true, key_lock: true, bend: 0.0, wheel: Wheel::default() },
         });
         DeckHandle { inside, silent: AtomicBool::new(false) }
     }
@@ -284,8 +326,7 @@ impl DeckHandle {
         if !gone.is_finite() || (inside.hand.is_empty() && !first) {
             return;
         }
-        let touch = inside.touch;
-        inside.remote.hand(touch, gone, true, when);
+        inside.moves(gone, true, when);
         inside.hand.push_back((when, gone));
         while inside.hand.len() > 256 {
             inside.hand.pop_front();
@@ -314,23 +355,23 @@ impl DeckHandle {
         }
     }
 
-    /// The edge of the drawn wheel moved the track by this many seconds.
-    pub fn nudge(&self, seconds: f64, when: Nanos) {
+    /// The edge of the drawn wheel turned. It moves the track by the seconds in `by`.
+    pub fn nudge(&self, by: Edge, when: Nanos) {
         let mut inside = self.inside();
         if inside.top.is_none() {
             inside.reports_as(Wheel::default());
         }
-        inside.nudge(seconds, when);
+        inside.edge(by, when);
     }
 
     /// The same for the real wheel.
-    pub fn wheel_nudge(&self, seconds: f64, when: Nanos) {
+    pub fn wheel_nudge(&self, by: Edge, when: Nanos) {
         let mut inside = self.inside();
         if inside.hand.is_empty() {
             let real = inside.real;
             inside.reports_as(real);
         }
-        inside.nudge(seconds, when);
+        inside.edge(by, when);
     }
 
     /// Puts a track on the deck, paused on its first frame (D4). The engine stops the old one by itself, and leaves out
@@ -338,6 +379,7 @@ impl DeckHandle {
     pub fn load(&self, track: Arc<Track>, beats: Option<Arc<Beats>>, on: OnDeck, when: Nanos) -> u64 {
         let mut inside = self.inside();
         let when = inside.end_throw(when);
+        inside.end_rim(when);
         // Also when that is still on its way.
         let status = inside.report(when).status;
         let playing = inside.after(&status).state == State::Playing;
@@ -419,27 +461,49 @@ impl DeckHandle {
         self.inside().controls.tempo()
     }
 
-    /// The sound card is gone, and took the engine with it. The new one gets the newest track, paused at its start, and
-    /// the switches as they were.
-    pub fn replace(&self, remote: Remote, now: Nanos) {
+    /// The sound card is gone, and took the engine with it. This makes another one that goes on where the last block of the
+    /// old one ended: the track, the place, playing or not, the cue point, the loop, slip and all switches (rule 26a of the
+    /// engine). Then it does what was pressed since. A hand that is on the wheel stays on. Gives the player for the next card.
+    pub fn replace(&self, rate: u32, now: Nanos) -> Player<Engine> {
+        // This takes a moment, and no press may wait for it.
+        let mut engine = empty(rate);
         let mut inside = self.inside();
-        let Kept { quantize, key_lock, tempo, wheel } = inside.kept;
-        let starts = inside.starts.take().is_some();
-        inside.remote = remote;
-        // The new one knows nothing of what was on its way to the old one, and counts from the start.
-        inside.ways.clear();
-        (inside.sent, inside.edge) = (0, 0.0);
-        inside.hand.clear();
-        (inside.top, inside.before) = (None, None);
+        let status = inside.report(now).status;
+        // The tracks that the old one was done with don't count any more.
+        let before = status.track.saturating_sub(1);
+        inside.tracks.retain(|one| one.number >= status.track);
+        inside.tracks.iter_mut().for_each(|one| (one.number, one.missing) = (one.number - before, 0));
+        inside.sent -= before;
+        inside.starts = inside.starts.map(|number| number.saturating_sub(before));
+        let on = inside.tracks.first().filter(|one| one.number == 1 && status.track > 0);
+        let on = on.map(|one| Loaded { track: one.track.clone(), beats: one.beats.clone() });
+        let track = on.as_ref().map(|on| on.track.clone());
+        engine.take_over(on, &status, inside.kept.bend);
+        let (remote, player) = deck_live::connect(engine, rate);
+        let old = std::mem::replace(&mut inside.remote, remote);
+        if let Some(track) = &track {
+            inside.remote.has(track);
+        }
+        let wheel = inside.kept.wheel;
         inside.remote.set_wheel(wheel);
-        for press in [Press::Quantize(quantize), Press::KeyLock(key_lock), Press::Tempo(tempo)] {
-            inside.press(press, now);
+
+        // Its presses count from 1 again.
+        let first = inside.waiting.front().map_or(0, |(number, _)| number - 1);
+        inside.ways.iter_mut().for_each(|(number, _)| *number -= first);
+        for (_, press) in std::mem::take(&mut inside.waiting) {
+            inside.send(press, now);
         }
-        if let Some(newest) = inside.tracks.pop() {
-            inside.tracks.clear();
-            inside.put(newest, now);
-            inside.starts = starts.then_some(inside.sent);
+        inside.edge = 0.0;
+        (inside.rim, inside.before) = (None, None);
+        let gone = inside.top.as_ref().map(|real| real.last().1).or(inside.hand.back().map(|(_, gone)| *gone));
+        if let Some(gone) = gone {
+            inside.touch += 1;
+            inside.from = gone;
+            inside.moves(gone, true, now);
         }
+        drop(inside);
+        drop(old);
+        player
     }
 }
 
@@ -459,6 +523,7 @@ impl Inside {
     fn report(&mut self, now: Nanos) -> Report {
         let report = self.remote.report(now);
         self.ways.retain(|(number, _)| *number > report.done);
+        self.waiting.retain(|(number, _)| *number > report.done);
         report
     }
 
@@ -476,11 +541,21 @@ impl Inside {
         match press {
             Press::Quantize(on) => self.kept.quantize = on,
             Press::KeyLock(on) => self.kept.key_lock = on,
-            Press::Tempo(to) => self.kept.tempo = to,
+            Press::Bend(by) => self.kept.bend = by,
             _ => {}
         }
-        self.remote.press(press, when);
+        self.send(press, when);
         self.on_its_way(way);
+    }
+
+    fn send(&mut self, press: Press, when: Nanos) {
+        self.remote.press(press.clone(), when);
+        self.waiting.push_back((self.remote.pressed(), press));
+    }
+
+    /// The hand on the wheel is here now, or it lets go here.
+    fn moves(&mut self, gone: f64, on: bool, when: Nanos) {
+        self.remote.hand(self.touch, gone - self.from, on, when);
     }
 
     /// The last press does this.
@@ -548,6 +623,7 @@ impl Inside {
         if let Act::Place(part) = act {
             let paused = report.heard.state == State::Paused && status.state == State::Paused;
             if paused && report.heard.track == self.sent {
+                self.end_rim(when);
                 self.go_to(part, &status, when);
             }
             return;
@@ -560,6 +636,9 @@ impl Inside {
             _ => None,
         };
         let when = if cue == Some(false) { self.end_throw(when) } else { when };
+        if moves(act) {
+            self.end_rim(when);
+        }
         let beats = self.tracks.last().is_some_and(|one| one.beats().is_some());
         for press in self.controls.act(act, when, &status, beats) {
             if let Press::Jump(by) = press
@@ -574,10 +653,77 @@ impl Inside {
         }
     }
 
-    fn nudge(&mut self, seconds: f64, when: Nanos) {
-        if seconds.is_finite() {
-            self.edge += seconds;
+    /// The edge of a wheel turned. While the deck plays, that is a nudge. A deck that stands still goes along with it, as
+    /// under a hand on top (rule B13).
+    fn edge(&mut self, by: Edge, when: Nanos) {
+        if !by.plays.is_finite() || !by.stands.is_finite() {
+            return;
+        }
+        let report = self.report(when);
+        let status = self.after(&report.status);
+        let hand = self.top.is_some() || !self.hand.is_empty();
+        let way = by.stands > 0.0;
+        if status.state != State::Paused || report.heard.state != State::Paused || hand {
+            self.push = Push { last: when, spent: Some(way), gone: 0.0 };
+            self.edge += by.plays;
             self.remote.nudge(self.edge, when);
+            return;
+        }
+        // The other keys that move a track do nothing now either (D4). And the new one lands on its first frame, also when
+        // the wheel still turns then.
+        if self.coming.is_some_and(|since| when.saturating_sub(since) < SOON) {
+            self.push = Push { last: when, spent: Some(way), gone: 0.0 };
+            return;
+        }
+        let mut by = by.stands;
+        if self.rim.is_none() {
+            if when.saturating_sub(self.push.last) >= RESTS {
+                self.push = Push::default();
+            }
+            self.push.last = when;
+            // The deck stopped while the edge still ran out from a nudge. That must not move the place where it stopped.
+            if self.push.spent == Some(way) {
+                self.push.gone = 0.0;
+                return;
+            }
+            self.push.gone += by;
+            let gone = self.push.gone;
+            if gone.abs() < STARTS {
+                return;
+            }
+            by = gone - STARTS.copysign(gone);
+        }
+        if self.rim.is_none() {
+            let Some(one) = self.tracks.last() else { return };
+            let rate = f64::from(one.track.rate());
+            let place = self.place_after(one, &status) / rate;
+            let end = one.track.len().map_or_else(|| one.last(), |len| len as f64) / rate;
+            self.new_touch(when);
+            self.stays_here(&status, when);
+            self.rim = Some(Rim { gone: 0.0, room: ((-place).min(0.0), (end - place).max(0.0)), last: when, way });
+        }
+        let Some(rim) = &mut self.rim else { return };
+        rim.gone = (rim.gone + by).clamp(rim.room.0, rim.room.1);
+        (rim.last, rim.way) = (when, way);
+        let gone = rim.gone;
+        self.moves(gone, true, when);
+    }
+
+    /// The edge lets go of a deck that stands still, just before `when`: the engine does a press of the same moment first, and
+    /// under a hand most of them mean something else.
+    fn end_rim(&mut self, when: Nanos) {
+        if let Some(rim) = self.rim.take() {
+            self.push = Push { last: rim.last, spent: Some(rim.way), gone: 0.0 };
+            self.moves(rim.gone, false, when.saturating_sub(APART));
+        }
+    }
+
+    /// Somebody puts a paused deck on another place, and Play must start there. With slip, it would go back to where the
+    /// track would have been. So this pause is over for slip, which stays on.
+    fn stays_here(&mut self, status: &Status, when: Nanos) {
+        if status.ghost.is_some() && status.slip {
+            self.press(Press::Slip(false), when);
+            self.press(Press::Slip(true), when);
         }
     }
 
@@ -595,13 +741,13 @@ impl Inside {
             self.reports_as(self.real);
             let way = VecDeque::from([(when, gone)]);
             self.top = Some(Real { thrown: false, since: when, way, began: self.stood(when), stands: None });
-            self.remote.hand(self.touch, gone, true, when);
+            self.moves(gone, true, when);
             return;
         }
         let Some(real) = &mut self.top else { return };
         if let Some((until, edge)) = real.stands {
             if top == Top::Up || when >= until {
-                self.remote.hand(self.touch, edge, false, when);
+                self.moves(edge, false, when);
                 self.top = None;
             }
             return;
@@ -616,12 +762,12 @@ impl Inside {
             let place = real.began + gone;
             let paused = self.remote.report(when).heard.state == State::Paused;
             self.before = (place < 0.0 && !paused).then_some((when, place));
-            self.remote.hand(self.touch, gone, false, when);
+            self.moves(gone, false, when);
             self.top = None;
             return;
         }
         let edge = self.edge_of_the_track(gone, was, when);
-        self.remote.hand(self.touch, edge.unwrap_or(gone), true, when);
+        self.moves(edge.unwrap_or(gone), true, when);
         if let (Some(edge), Some(real)) = (edge, &mut self.top) {
             // The record must stand still there for this long, or it would go on over the edge.
             real.stands = Some((when + (self.real.gap * MS as f64) as Nanos, edge));
@@ -678,7 +824,7 @@ impl Inside {
         let Some(real) = self.top.take_if(|real| real.thrown) else { return when };
         let (last, gone) = real.last();
         let at = when.max(last);
-        self.remote.hand(self.touch, real.stands.map_or(gone, |(_, edge)| edge), false, at);
+        self.moves(real.stands.map_or(gone, |(_, edge)| edge), false, at);
         at + APART
     }
 
@@ -692,8 +838,26 @@ impl Inside {
         let to = (part.clamp(0.0, 1.0) * all).min(one.last()).max(0.0).round();
         // As far as it was read: beats after the end of a file that was cut don't exist.
         let gap = read / BEATS_MAX;
-        // Where the deck will be when it has done what is on its way: the finger was somewhere else a moment ago.
-        let from = self.ways.iter().fold(status.position, |from, (_, way)| match way {
+        // The finger was somewhere else a moment ago.
+        let from = self.place_after(one, status);
+        let by = (to - from) / gap;
+        if !by.is_finite() || by.abs() < BEATS_MIN {
+            return;
+        }
+        let even = Beats::new((0..=BEATS_MAX as u32).map(|beat| f64::from(beat) * gap));
+        let own = Press::Beats(one.beats.clone());
+        self.stays_here(status, when);
+        // A loop would come along.
+        let out = status.looping.map(|_| Press::LoopExit);
+        for press in out.into_iter().chain([Press::Beats(Arc::new(even)), Press::Jump(by), own]) {
+            self.send(press, when);
+        }
+        self.on_its_way(Some(Way::Place(to)));
+    }
+
+    /// Where a paused deck will be when it has done what is on its way.
+    fn place_after(&self, one: &One, status: &Status) -> f64 {
+        self.ways.iter().fold(status.position, |from, (_, way)| match way {
             Way::Load => 0.0,
             Way::Place(to) => *to,
             Way::Jump(by) => {
@@ -701,19 +865,7 @@ impl Inside {
                 to.map_or(from, |to| to.max(0.0).round())
             }
             _ => from,
-        });
-        let by = (to - from) / gap;
-        if !by.is_finite() || by.abs() < BEATS_MIN {
-            return;
-        }
-        let even = Beats::new((0..=BEATS_MAX as u32).map(|beat| f64::from(beat) * gap));
-        let own = Press::Beats(one.beats.clone());
-        // A loop would come along.
-        let out = status.looping.map(|_| Press::LoopExit);
-        for press in out.into_iter().chain([Press::Beats(Arc::new(even)), Press::Jump(by), own]) {
-            self.remote.press(press, when);
-        }
-        self.on_its_way(Some(Way::Place(to)));
+        })
     }
 
     /// Not to a part of the track that wasn't read yet: there would only be silence (C11).
@@ -746,9 +898,11 @@ impl Inside {
     fn new_touch(&mut self, when: Nanos) {
         self.hand_off(None, when);
         if let Some(real) = self.top.take() {
-            self.remote.hand(self.touch, real.last().1, false, when);
+            self.moves(real.last().1, false, when);
         }
+        self.end_rim(when);
         self.touch += 1;
+        self.from = 0.0;
     }
 
     fn hand_off(&mut self, gone: Option<f64>, when: Nanos) {
@@ -764,12 +918,15 @@ impl Inside {
             _ => 0.0,
         };
         self.hand.clear();
-        self.remote.push(self.touch, gone, speed, last, Weight::default(), when);
+        self.remote.push(self.touch, gone - self.from, speed, last, Weight::default(), when);
     }
 
     fn tick(&mut self, now: Nanos) {
         let report = self.report(now);
         let status = report.status;
+        if self.rim.as_ref().is_some_and(|rim| now.saturating_sub(rim.last) >= RESTS) {
+            self.end_rim(now);
+        }
         if self.starts.take_if(|number| *number == report.heard.track).is_some() {
             self.press(Press::Play, now);
         }

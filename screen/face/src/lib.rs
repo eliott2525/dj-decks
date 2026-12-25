@@ -3,7 +3,7 @@
 #![forbid(unsafe_code)]
 
 pub use deck_look::*;
-pub use deck_play_view::{BELOW, Body, Do, Glow, OVER, glow};
+pub use deck_play_view::{BELOW, Body, Do, EDGE_LESS, Glow, OVER, glow};
 
 use deck_browse::Browse;
 use deck_catalogue::News;

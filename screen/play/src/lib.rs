@@ -7,7 +7,7 @@ mod rows;
 mod tape;
 mod top;
 
-pub use body::{BELOW, Body, Do, Glow, OVER, glow};
+pub use body::{BELOW, Body, Do, EDGE_LESS, Glow, OVER, glow};
 
 use below::WHOLE;
 use deck_catalogue::{News, Source};

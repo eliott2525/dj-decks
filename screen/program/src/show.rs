@@ -477,9 +477,11 @@ fn land(deck: &DeckHandle, ticket: Ticket, id: SongId, opened: Opened, now: Nano
     }
 }
 
-/// How long the track is, or how long it says it is as long as it is being read.
+/// How long the track says it is, or how long it became. One that broke off before it came to the deck is known here only
+/// by what its song says. When it was read to its end, `keep_up` puts the right length in.
 fn frames(track: &Track, song: &Song) -> u64 {
     let said = song.seconds * f64::from(track.rate());
     let said = if said.is_finite() && said > 0.0 { said.min(deck_core::MAX_FRAMES as f64) as u64 } else { 0 };
-    track.expected_len().unwrap_or(said).max(track.decoded())
+    let own = if track.len().is_some() { None } else { track.expected_len() };
+    own.unwrap_or(said).max(track.decoded())
 }

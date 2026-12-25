@@ -16,8 +16,17 @@ pub enum Does {
     /// A hand on top of the wheel, or a wheel that it threw: how many seconds of music it moved the record since it came
     /// down.
     Hand { gone: f64, top: Top },
-    /// The edge moved the track by this many seconds.
-    Nudge(f64),
+    /// The edge turned.
+    Nudge(Edge),
+}
+
+/// How far a turn of the edge moves the track, in seconds of music (rules B7 and B13).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Edge {
+    /// While the track plays.
+    pub plays: f64,
+    /// While the deck stands still.
+    pub stands: f64,
 }
 
 /// What the top of the wheel does.
