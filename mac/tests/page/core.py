@@ -3,12 +3,12 @@ begins again, and quitting with unsaved work."""
 from hand import asked, deck, expect, load, opens, run
 
 PLAYING = """pretend => {
-  const { desk, tracks } = pretend, song = tracks[7000 % tracks.length]
+  const { desk, tracks } = pretend, song = tracks[11]
   desk.open = true
   desk.decks[1] = { ...song, state: 'playing', busy: true, position: 40, cue: 0, speed: 1, tempo: 0, keyLock: false,
     quantize: true, loop: null, decoded: song.seconds, missing: 0, damaged: false, at: performance.now() }
   desk.note = { number: 4, text: 'An old note' }
-  %s
+  MORE
 }"""
 
 
@@ -22,7 +22,7 @@ def test_one_part_that_fails_leaves_the_others(page):
     assert page.evaluate('heard && app.songs.size === 5000')
 
 
-@opens(before=PLAYING % 'const list = pretend.answers.list; pretend.answers.list = () => new Promise(done => setTimeout(() => done(list()), 800))')
+@opens(before=PLAYING.replace('MORE', 'const list = pretend.answers.list; pretend.answers.list = () => new Promise(done => setTimeout(() => done(list()), 800))'))
 def test_a_page_that_begins_again_finds_the_decks_first(page):
     page.reload()
     # The list needs longer, and the deck doesn't wait for it.
