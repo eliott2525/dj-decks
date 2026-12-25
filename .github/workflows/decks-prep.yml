@@ -1,11 +1,14 @@
 name: Decks preparation
 on:
   push:
-    # A branch export-check/rust/... runs only the Rust tests, which is the fastest answer. export-check/window/...
-    # runs the two jobs on Linux, export-check/app/... builds the Mac app, and
-    # export-check/mac/... builds it and then starts it on a real Mac. After the first and the last, the player on
-    # Linux ARM plays what the window exported. No `paths` here: a new branch with a commit that GitHub has already
-    # would start nothing.
+    # What a branch with one of these names runs:
+    #   export-check/page/...    the new window with a pretend program, in two browsers. No Rust, so it is the fastest
+    #   export-check/rust/...    the Rust tests
+    #   export-check/window/...  everything on Linux
+    #   export-check/app/...     builds the Mac app
+    #   export-check/mac/...     builds it and starts it on a real Mac
+    # After `window` and `mac`, the player on Linux ARM plays what the window exported. No `paths` here: a new branch
+    # with a commit that GitHub has already would start nothing.
     branches: ['t3/mac-music-prep-app', main, 'export-check/**']
   pull_request:
     branches: [main]
@@ -22,6 +25,31 @@ defaults:
   run:
     working-directory: mac
 jobs:
+  # The new window, mac/window. Each part has its own file of tests, and its own machine here.
+  page:
+    name: New window, ${{ matrix.part }}
+    if: ${{ !startsWith(github.ref, 'refs/heads/export-check/') || startsWith(github.ref, 'refs/heads/export-check/page/') || startsWith(github.ref, 'refs/heads/export-check/window/') }}
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [core, window, songs, decks, waveforms, mixer, music_in, music_out, together]
+    runs-on: ubuntu-24.04
+    # It has both browsers.
+    container: mcr.microsoft.com/playwright/python:v1.56.0-noble
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v5
+      - run: pip install --quiet --break-system-packages playwright==1.56.0 && mkdir -p shots
+      - run: python3 -u tests/page/${{ matrix.part }}.py
+        env:
+          DECKS_PICTURES: shots
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: Window-${{ matrix.part }}
+          path: mac/shots
+          retention-days: 7
+          if-no-files-found: ignore
   test:
     name: Library on Linux
     if: ${{ !startsWith(github.ref, 'refs/heads/export-check/') || startsWith(github.ref, 'refs/heads/export-check/window/') || startsWith(github.ref, 'refs/heads/export-check/rust/') }}
