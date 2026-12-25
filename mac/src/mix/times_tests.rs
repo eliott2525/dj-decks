@@ -240,3 +240,56 @@ fn i4_a_block_that_stays_silent_is_late() {
     let blocks = (0.1f64 * 44_100.0 / BLOCK as f64).ceil();
     assert_eq!((state["late"].as_f64(), state["times"]["silent"].as_f64()), (Some(blocks), Some(blocks)));
 }
+
+/// Everything that a block can hold, all of it at work: two fast decks with key lock, the effects of both, a song of the
+/// list in the headphones, and a hand on the knobs. Each block is made five times and the best one counts, because
+/// another program disturbs another one each time. Half of them must leave a slow computer time to spare.
+#[test]
+fn i5_everything_at_once_fits_into_a_block() {
+    const BLOCKS: usize = 1000;
+    println!("% of the time of a block:         half     99%  slowest");
+    for (frames, rate, full) in [(256, 48_000, false), (256, 48_000, true), (64, 48_000, true), (256, 192_000, true)] {
+        let mut best = vec![f64::MAX; BLOCKS];
+        for _ in 0..5 {
+            let mut t = Trial::new(&[("four", 4, rate)]);
+            for deck in 0..2 {
+                t.load(deck, sound("n", 20.0, noise(deck as u32 + 1)), grid(124.0, 0.2));
+                t.press(deck, "tempo", json!(0.06));
+                t.turn("cue", deck, 1.0);
+                if full {
+                    t.turn("echo", deck, 1.0);
+                    t.turn("reverb", deck, 1.0);
+                }
+            }
+            t.hear("separate");
+            (0..2).for_each(|deck| t.press(deck, "play", Value::Null));
+            if full {
+                let wish = t.desk.listen().unwrap();
+                assert_eq!(t.desk.hear(wish, 0.0, Ok(sound("list", 20.0, noise(3)))), Ok(true));
+            }
+            t.run(0.3);
+            let (row, stage) = t.bench.runs.lock().unwrap().clone().unwrap();
+            let mut out = vec![0.0; frames * row.channels];
+            let length = frames as u64 * 1_000_000_000 / u64::from(rate);
+            for (n, best) in best.iter_mut().enumerate() {
+                if full {
+                    let turn = (n as f64 / 40.0).sin();
+                    (0..2).for_each(|deck| ["filter", "low"].into_iter().for_each(|knob| t.turn(knob, deck, turn)));
+                }
+                let now = t.bench.now();
+                let start = std::time::Instant::now();
+                stage.fill(&mut out, row.channels, false, Some(now + 2 * length), || now);
+                *best = best.min(start.elapsed().as_nanos() as f64 / length as f64);
+                t.bench.clock.fetch_add(length, Ordering::Relaxed);
+            }
+            let state = t.desk.state();
+            assert_eq!((&state["decks"][0]["missing"], &state["decks"][1]["missing"]), (&json!(0), &json!(0)));
+            assert_eq!(state["hear"].is_null(), !full, "the song is still there");
+        }
+        best.sort_by(f64::total_cmp);
+        let [half, most, all] = [BLOCKS / 2, BLOCKS * 99 / 100, BLOCKS - 1].map(|n| best[n] * 100.0);
+        let what = if full { "everything" } else { "two decks" };
+        println!("{frames:4} at {rate:6}, {what:<10} {half:13.1} {most:7.1} {all:8.1}");
+        assert!(half < 50.0, "{half} % of a block of {frames} at {rate}");
+    }
+}
