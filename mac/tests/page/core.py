@@ -180,12 +180,12 @@ def test_decks_that_stop_answering(page):
 
 def test_an_answer_that_gets_lost_is_asked_again(page):
     load(page, 0, 1)
-    page.evaluate('() => { window.good = pretend.answers.mixState; pretend.answers.mixState = () => new Promise(done => { window.late ??= done }) }')
+    page.evaluate('() => { window.good = pretend.answers.mixState; pretend.answers.mixState = () => new Promise(done => { window.lost ??= done }) }')
     until(page, 'app.stale', 6)
     page.evaluate('() => { pretend.answers.mixState = good }')
     until(page, '!app.stale', 6)
     # The lost one comes after all. It is older than what the window knows, so it changes nothing.
-    page.evaluate('() => { const old = structuredClone(good()); old.decks[0] = null; late(old) }')
+    page.evaluate('() => { const old = structuredClone(good()); old.decks[0] = null; lost(old) }')
     page.wait_for_timeout(20)
     assert page.evaluate('app.decks[0]?.id') == '1'
 
