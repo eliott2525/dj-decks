@@ -627,7 +627,8 @@ fn edge_script(seed: u64) {
     if held {
         test.deck.act(Act::Up(Button::Cue), test.now);
     }
-    test.wait(1500);
+    // The card was away for up to a few seconds.
+    test.wait(5000);
     let deck = test.deck();
     let beat = f64::from(RATE / 2);
     let from = if cue { deck.status.cue as f64 } else { start };
