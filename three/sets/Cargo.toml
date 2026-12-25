@@ -1,0 +1,49 @@
+# Sets of two hours with two players and the mixer, in calculated time. A workspace of its own: it only reads `../../engine`,
+# `../../library` and `../../mixer`, and none of them needs it.
+[workspace]
+resolver = "3"
+
+[package]
+name = "deck-sets"
+description = "Two players and the mixer for two hours, in calculated time, while things fail"
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.95"
+license = "MIT"
+publish = false
+
+[lib]
+name = "deck_sets"
+path = "src/lib.rs"
+
+[[bin]]
+name = "sets"
+path = "src/main.rs"
+
+[dependencies]
+# The player.
+deck-core = { path = "../../engine/core" }
+deck-live = { path = "../../engine/live" }
+stretch-own = { path = "../../engine/stretch/own" }
+# The mixer.
+mixer-core = { path = "../../mixer/core" }
+mixer-live = { path = "../../mixer/live" }
+mixer-program = { path = "../../mixer/program" }
+# The sticks.
+decks-store = { path = "../../library/store" }
+decks-types = { path = "../../library/types" }
+blake3 = "1.8.9"
+serde_json = "1.0"
+
+[lints.rust]
+unused_must_use = "deny"
+unsafe_code = "deny"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+
+[profile.dev]
+opt-level = 2
+
+[profile.release]
+debug = "line-tables-only"
