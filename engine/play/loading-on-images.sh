@@ -194,6 +194,11 @@ for name in exfat fat32; do
   done
   # Otherwise the times are those of the memory of the computer. The smallest song has 12 MB.
   jq -es 'length == 164 and all(.[]; .disk_mb > 12)' "shelf-$name.jsonl" >/dev/null || { cat "shelf-$name.jsonl"; exit 1; }
+  # Another way to load gives the same sound, bit for bit.
+  jq -es 'group_by(.song) | length == 5 and all(.[]; [.[].sound] | unique | length == 1)' "shelf-$name.jsonl" >/dev/null ||
+    { echo "The sound is another one."; cat "shelf-$name.jsonl"; exit 1; }
+  say ""
+  say "Both versions gave the same sound, bit for bit."
   # The goals of chapter 5, for each single try.
   jq -c 'select(.version == "new" and .kind == "stick") |
     select(.whole != true or .beats_ms == null or .wave_ms == null or .first_sound_ms > 500 or

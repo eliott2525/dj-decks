@@ -11,6 +11,7 @@
 //! there, it runs the command in `SHELF_COLD`, which makes the computer forget what it has read.
 
 use deck_catalogue::{News, Source};
+use deck_core::Track;
 use deck_shelf::{Place, Shelf, Step, Told};
 use decks_store::{Load, Ready};
 use decks_types::{AudioId, Damage, Grid, Library, Song};
@@ -110,7 +111,7 @@ fn load(place: Place, title: &str, other: Option<&&str>) -> Result<(), Box<dyn E
     }
 
     let mut times: Vec<(&str, f64)> = Vec::new();
-    let mut whole = false;
+    let (mut whole, mut track) = (false, None);
     // Only the first time of each counts.
     let mut note = |what, begun: Instant| {
         if times.iter().all(|(other, _)| *other != what) {
@@ -131,6 +132,7 @@ fn load(place: Place, title: &str, other: Option<&&str>) -> Result<(), Box<dyn E
             match step {
                 Step::Open(open) => {
                     note("first_sound_ms", begun);
+                    track = Some(open.track.clone());
                     [("wave_ms", open.wave.is_some()), ("cover_ms", open.cover.is_some())]
                         .into_iter()
                         .chain([("beats_ms", open.beats.is_some())])
@@ -156,14 +158,28 @@ fn load(place: Place, title: &str, other: Option<&&str>) -> Result<(), Box<dyn E
         std::thread::sleep(LOOK);
     }
     let (asked_now, given_now) = reading();
+    let peak = number("/proc/self/status", "VmHWM:") / 1000.0 * 1.024;
     let times: String = times.iter().map(|(what, ms)| format!("\"{what}\": {ms:.1}, ")).collect();
     println!(
-        "{{\"song\": \"{title}\", \"whole\": {whole}, {times}\"asked_mb\": {:.1}, \"disk_mb\": {:.1}, \"peak_mb\": {:.0}}}",
+        "{{\"song\": \"{title}\", \"whole\": {whole}, {times}\"asked_mb\": {:.1}, \"disk_mb\": {:.1}, \"peak_mb\": {peak:.0}, \"sound\": \"{}\"}}",
         (asked_now - asked) / 1e6,
         (given_now - given) / 1e6,
-        number("/proc/self/status", "VmHWM:") / 1000.0 * 1.024,
+        sum(track.as_deref().ok_or("it never opened")?),
     );
     Ok(())
+}
+
+/// Another sound has another one, also when a single bit of it is different.
+fn sum(track: &Track) -> String {
+    let mut sum = blake3::Hasher::new();
+    let mut piece = [[0.0_f32; 2]; 4096];
+    for start in (0..track.decoded()).step_by(piece.len()) {
+        track.read(start as i64, &mut piece);
+        piece.as_flattened().iter().for_each(|sample| {
+            sum.update(&sample.to_le_bytes());
+        });
+    }
+    format!("{} frames, {}", track.decoded(), &sum.finalize().to_hex()[..16])
 }
 
 /// How many bytes this program has asked for so far, and how many the disk gave.
