@@ -23,7 +23,7 @@ fn main() {
         for file in &files {
             let ask = |covers: &mut Covers| {
                 let begun = Instant::now();
-                let answer = covers.read(&[file.clone()], &json!(side)).unwrap();
+                let answer = covers.read(std::slice::from_ref(file), &json!(side)).unwrap();
                 (begun.elapsed(), answer.as_str().map_or(0, str::len))
             };
             let mut covers = Covers::new(&dir);

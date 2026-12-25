@@ -236,9 +236,11 @@ fn writes_copies_for_ever() {
     let mut covers = Covers { settled: Duration::ZERO, ..Covers::new(&place) };
     let big = picture(RED, 400);
     println!("begun");
-    for n in 0.. {
+    let mut n = 0;
+    loop {
         let file = place.join(format!("{}.flac", n % 40));
         covers.keep(&Source::of(&file, 32).unwrap(), &big);
+        n += 1;
     }
 }
 
