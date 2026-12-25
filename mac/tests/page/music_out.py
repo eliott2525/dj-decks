@@ -16,6 +16,11 @@ def side(page):
     return page.locator('#out')
 
 
+def says(page, words):
+    """What stands there. Only what can be seen counts, because what isn't needed now is hidden there."""
+    expect(side(page)).to_contain_text(words, use_inner_text=True)
+
+
 def look(page, *lists):
     """Opens the choice, and ticks these playlists."""
     side(page).get_by_role('button', name='Copy to a stick').click()
@@ -23,6 +28,12 @@ def look(page, *lists):
     for name in lists:
         panel.get_by_role('checkbox', name=name).check()
     return panel
+
+
+def seen(*parts):
+    """They can be seen whole, and aren't only somewhere in the page."""
+    for part in parts:
+        expect(part).to_be_in_viewport(ratio=.99)
 
 
 def begin(page, *lists):
@@ -45,12 +56,12 @@ def ended(page, title, seconds=8):
 def test_a_stick_appears_by_itself_and_can_be_ejected(page):
     here = side(page)
     before = here.bounding_box()
-    expect(here).not_to_contain_text('MY STICK')
+    expect(here).not_to_contain_text('MY STICK', use_inner_text=True)
     plug(page)
-    expect(here).to_contain_text('MY STICK · 28 GB free')
+    says(page, 'MY STICK · 28 GB free')
     here.get_by_role('button', name='Eject MY STICK').click()
     expect(page.locator('#say')).to_contain_text('You can pull MY STICK out now.')
-    expect(here).not_to_contain_text('MY STICK')
+    expect(here).not_to_contain_text('MY STICK', use_inner_text=True)
     # Nothing in the sidebar moved.
     assert here.bounding_box() == before
     # One that a program still uses stays, with a reason.
@@ -63,7 +74,7 @@ def test_a_stick_appears_by_itself_and_can_be_ejected(page):
     panel.get_by_role('button', name='Try again').click()
     expect(page.get_by_role('dialog', name='You can pull BUSY out now')).to_be_visible()
     page.get_by_role('button', name='Done').click()
-    expect(here).not_to_contain_text('BUSY')
+    expect(here).not_to_contain_text('BUSY', use_inner_text=True)
 
 
 def test_two_playlists_go_to_a_new_stick(page):
@@ -76,22 +87,25 @@ def test_two_playlists_go_to_a_new_stick(page):
     expect(panel).to_contain_text(re.compile(r'\d+\s*songs are new\s*\d+ MB to copy'))
     expect(panel).to_contain_text('song can’t come along: its file is missing or has changed')
     expect(panel).to_contain_text(re.compile(r'\d+ songs, \d+ MB on the stick · \d+ GB stay free'))
+    seen(panel.get_by_role('checkbox', name='All music'), panel.get_by_role('radio', name='MY STICK'), panel.locator('.sums'))
     picture(page, 'plan')
     panel.get_by_role('button', name=COPY).click()
     running = page.get_by_role('dialog', name='Copying to MY STICK')
     expect(running).to_contain_text(FAR)
     expect(running).to_contain_text('You can close this and play on. Leave the stick in.')
     # The sidebar says it too, and goes on when the dialog is closed.
-    expect(side(page)).to_contain_text(FAR)
+    says(page, FAR)
+    seen(running.get_by_role('progressbar'), running.locator('.job small'))
     picture(page, 'copying')
     running.get_by_role('button', name='Close').click()
     expect(running).to_be_hidden()
     expect(side(page).get_by_role('progressbar')).to_be_visible()
     start = asked(page, 'exportStart')[-1]
     assert start['quiet'] and start['chosen'] == {'all': False, 'keys': ['own0', 'own1']}, start
-    done = ended(page, 'MY STICK is ready')
+    done = ended(page, 'Stick is ready')
     expect(done).to_contain_text('Eject it before you pull it out.')
     expect(done).to_contain_text(re.compile(r'\d+\s*songs in 2 playlists'))
+    seen(done.locator('.end .sums'))
     picture(page, 'ready')
     assert page.evaluate('pretend.sticks[0].had.lists') == ['Friday at the Cellar', 'Warm-up']
     done.get_by_role('button', name='Eject').click()
@@ -153,22 +167,23 @@ def test_after_the_copying_only_the_check_can_be_skipped(page):
     plug(page)
     begin(page, 'Closing')
     side(page).get_by_role('button', name='Skip this check').click()
-    expect(ended(page, 'MY STICK is ready')).to_contain_text('Not all of it was read again')
+    expect(ended(page, 'Stick is ready')).to_contain_text('Not all of it was read again')
 
 
 def test_pulled_out_in_the_middle(page):
     page.evaluate('pretend.pace = 100')
     plug(page, more=HAS)
     begin(page, 'Warm-up')
-    expect(side(page)).to_contain_text(re.compile('[2-9] of'))
+    says(page, re.compile('[2-9] of'))
     page.evaluate('pretend.pull("MY STICK")')
     # A mix can be on, so no dialog opens over the decks by itself. The words stay until somebody has read them.
-    expect(side(page)).to_contain_text('The copy isn’t finished')
+    says(page, 'Not finished')
     expect(page.locator('#send')).to_be_hidden()
-    panel = ended(page, 'The copy isn’t finished')
+    panel = ended(page, 'Not finished')
     expect(panel).to_contain_text(re.compile(r'\d+ of \d+ songs were copied\. A player still finds on it what was there before\.'))
     go = panel.get_by_role('button', name='Go on')
     expect(go).to_be_disabled()
+    seen(panel.locator('.alarm').filter(visible=True))
     picture(page, 'pulled')
     # It comes back with another number, and what the owner has agreed to already isn't asked again.
     plug(page, more=HAS)
@@ -183,7 +198,7 @@ def test_it_asks_again_when_more_would_go_than_before(page):
     plug(page)
     begin(page, 'Warm-up')
     page.evaluate('pretend.pull("MY STICK")')
-    panel = ended(page, 'The copy isn’t finished')
+    panel = ended(page, 'Not finished')
     # Another one with the same name, with songs that nobody has agreed to lose.
     plug(page, more=HAS)
     panel.get_by_role('button', name='Go on').click()
@@ -198,7 +213,7 @@ def test_it_never_begins_on_another_stick(page):
       const { exportStart } = pretend.answers
       pretend.answers.exportStart = async args => ({ ...await exportStart(args), failed: ['Levan Crow · Late Fever'] }) }''')
     begin(page, 'Closing')
-    panel = ended(page, 'MY STICK is ready')
+    panel = ended(page, 'Stick is ready')
     expect(panel).to_contain_text('MY STICK is ready, without 1 song')
     expect(panel).to_contain_text('Levan Crow · Late Fever')
     page.evaluate('pretend.pull("MY STICK")')
@@ -220,7 +235,7 @@ def test_a_stop_before_it_has_begun(page):
     panel = look(page, 'Warm-up')
     expect(panel.get_by_role('button', name=COPY)).to_be_enabled()
     page.evaluate('() => { app.change("playlistName", {id: "own2", name: "Last ones"}) }')
-    until(page, 'window.saved')
+    until(page, '!!window.saved')
     panel.get_by_role('button', name=COPY).click()
     page.get_by_role('dialog', name='Copying to').get_by_role('button', name='Stop').click()
     page.evaluate('saved()')
@@ -233,6 +248,7 @@ def test_too_full(page):
     panel = look(page, 'Everything from the last')
     expect(panel).to_contain_text(re.compile(r'MY STICK is too full\s*\d.* GB more must be free\. Choose fewer playlists'))
     expect(panel.get_by_role('button', name=re.compile('^Copy'))).to_be_disabled()
+    seen(panel.locator('.alarm').filter(visible=True))
     picture(page, 'full')
     # The new songs fit when the old ones go first, and only the owner can want that.
     page.evaluate('pretend.pull("MY STICK")')
@@ -248,7 +264,7 @@ def test_too_full(page):
 
 def test_a_stick_that_cant_be_used_says_why(page):
     plug(page, 'MAC DISK', '''{format: 'APFS', why: 'Its format is APFS, and the player reads exFAT and FAT32.'}''')
-    expect(side(page)).to_contain_text('MAC DISK can’t be used')
+    says(page, 'MAC DISK can’t be used')
     panel = look(page)
     expect(panel.get_by_role('radio', name='MAC DISK')).to_be_disabled()
     expect(panel).to_contain_text('the player reads exFAT and FAT32')
@@ -333,13 +349,13 @@ def test_playing_and_sorting_go_on(page):
     expect(panel.get_by_role('button', name=COPY)).not_to_have_text(before)
     panel.get_by_role('button', name=COPY).click()
     page.get_by_role('dialog').get_by_role('button', name='Close').click()
-    expect(side(page)).to_contain_text(FAR)
+    says(page, FAR)
     # With the hands, because a dialog that is still open would catch them.
     aside(page, 'Closing').click()
     page.evaluate('app.press(0, "play")')
     page.evaluate('app.change("playlistName", {id: "own2", name: "Last ones"})')
     until(page, 'app.moving(0) && app.open === "own2" && app.playlist("own2").name === "Last ones"')
-    expect(side(page)).to_contain_text(FAR)
+    says(page, FAR)
     # The dialog comes back for whoever wants to look.
     side(page).get_by_role('button', name='Copying').click()
     expect(page.get_by_role('dialog', name='Copying to MY STICK')).to_be_visible()
@@ -360,7 +376,7 @@ def test_a_copy_costs_the_moving_pictures_nothing(page):
       for (let done = 0; done < 200; done++) pretend.tell({ copying: { stage: 'Copying', done, total: 900, bytes: done * 9e6, of: 81e8 } })
       return (performance.now() - begin) / 200 }""")
     print(f'        {pictures:.0f} pictures in a second, {mean:.1f} ms each, 99% within {slowest:.1f} ms, {news:.2f} ms for each news')
-    expect(side(page)).to_contain_text(re.compile(r'\d+ of \d+|Reading it again'))
+    says(page, re.compile(r'\d+ of \d+|Reading it again'))
     assert mean < 8 and news < 1, (mean, slowest, news)
 
 
@@ -373,6 +389,8 @@ def test_it_fits_in_a_small_window(page):
         page.evaluate('view => app.show(view)', screen)
         at, foot = panel.bounding_box(), panel.locator('footer').bounding_box()
         assert at['x'] >= 0 and at['y'] >= 0 and foot['y'] + foot['height'] <= 760, (screen, at, foot)
+        # The rest is reached by scrolling.
+        seen(panel.get_by_role('checkbox', name='Warm-up'), panel.get_by_role('radio', name='MY STICK'), panel.locator('.sums > div').first)
         picture(page, screen)
     panel.get_by_role('button', name='Cancel').click()
     wide = page.locator('#side').bounding_box()['width']
