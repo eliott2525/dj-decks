@@ -114,7 +114,9 @@ class Usb:
         return f'/dev/{self.disk().name}1'
 
     def mount(self, how='rw'):
-        run('mount', '-t', {'FAT32': 'vfat', 'exFAT': 'exfat'}[self.kind], '-o', how, self.device(), self.top)
+        # Without `utf8`, FAT32 spoils all names with accents (rule S12 of `library/SPEC.md`).
+        kind, names = {'FAT32': ('vfat', ',utf8=1,shortname=mixed'), 'exFAT': ('exfat', '')}[self.kind]
+        run('mount', '-t', kind, '-o', how + names, self.device(), self.top)
 
     @staticmethod
     def put_in():
