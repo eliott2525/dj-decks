@@ -257,7 +257,13 @@ impl std::fmt::Display for Found {
             }
         }
         for sent in &self.sent {
-            let word = if sent.is_right() { "yes" } else { "NO " };
+            let word = if sent.gave_up.is_some() {
+                "?  "
+            } else if sent.is_right() {
+                "yes"
+            } else {
+                "NO "
+            };
             write!(f, "{word} player {:?}, life {}: ", sent.channel, sent.life)?;
             if sent.life == 0 {
                 writeln!(f, "{} frames came when no player of the plan can have sent them", sent.frames)?;

@@ -1,22 +1,14 @@
 //! The proof that the calculated deck is `deck-play`: both play the same lives, and every number has to be the same.
 //!
-//! With its pretended clock (`--to nowhere`) the player never sees the real time, so every bit must agree. With `--to clock` it
-//! does. What can be off then, and by how much, is told by [`Stretch`]:
-//!
-//! - The player waits as long between a press and its effect as its card needs, and it measures that once, when it makes its
-//!   first piece. When its thread woke up some microseconds late then, every press counts some frames earlier, all of them by
-//!   the same number. Its first sound says how many that are, and with that number the calculated deck is the same again.
-//! - A song needs some time to load, and its beats come even later. A press before that does something else.
-//! - When a piece came too late, the player left out whole pieces. What a hand does afterwards comes sooner in the sound.
+//! With its pretended clock (`--to nowhere`) the player never sees the real time, so every bit must agree. What changes in real
+//! time, and how a real set is compared all the same, stands in `replay/sent.rs`.
 
 use crate::deck::{Deck, Shelf, Sound, moment};
 use crate::dice::Dice;
 use crate::plan::{self, Do, Life, Song, Step};
 use crate::{PIECE, RATE, script, stick};
 use deck_core::{Frame, SILENCE};
-use deck_live::Nanos;
 use mixer_core::Channel;
-use std::fmt::Write as _;
 use std::fs::File;
 use std::io::{BufReader, Read as _};
 use std::path::{Path, PathBuf};
@@ -157,8 +149,8 @@ impl Saved {
     }
 }
 
-/// Plays the life once more in calculated time, and compares it with what the player has saved. Every piece begins `late`.
-fn compare(life: &Life, songs: &[Song], saved: &Path, late: Nanos) -> Result<(Hash, Option<Difference>), String> {
+/// Plays the life once more in calculated time, and compares it with what the player has saved.
+fn compare(life: &Life, songs: &[Song], saved: &Path) -> Result<(Hash, Option<Difference>), String> {
     let mut deck = Deck::new(life, Shelf::new(songs));
     let mut saved = Saved::open(saved)?;
     let (mut hash, mut found) = (Hash::default(), None);
@@ -166,7 +158,7 @@ fn compare(life: &Life, songs: &[Song], saved: &Path, late: Nanos) -> Result<(Ha
     let total = total(life);
     let mut frame = 0;
     while frame < total {
-        deck.piece(moment(frame) + late, &mut ours);
+        deck.piece(moment(frame), &mut ours);
         let count = (total - frame).min(PIECE as u64) as usize;
         hash.sound(&ours[..count]);
         let read = saved.read(&mut theirs[..count]);
@@ -198,18 +190,26 @@ pub struct Player {
 
 impl Player {
     /// Plays the life with the real program. Gives its report. The sound is in `sound.wav` then.
-    fn play(&self, songs: &[Song], life: &Life, to: &str) -> Result<serde_json::Value, String> {
+    fn play(&self, songs: &[Song], life: &Life) -> Result<serde_json::Value, String> {
         let at = |name: &str| self.folder.join(name);
         stick::write(&at("stick"), songs)?;
         let cant = |err| format!("can't work in '{}': {err}", self.folder.display());
         std::fs::write(at("script.txt"), script::write(life, songs)?).map_err(cant)?;
         let mut command = Command::new(&self.program);
-        command.args(["run", "--to", to, "--block", &PIECE.to_string(), "--rate", &RATE.to_string(), "--stick"]);
+        command.args([
+            "run",
+            "--to",
+            "nowhere",
+            "--runs",
+            "1",
+            "--block",
+            &PIECE.to_string(),
+            "--rate",
+            &RATE.to_string(),
+            "--stick",
+        ]);
         command.arg(at("stick")).arg("--script").arg(at("script.txt"));
         command.arg("--save").arg(at("sound.wav")).arg("--json").arg(at("report.json"));
-        if to == "nowhere" {
-            command.args(["--runs", "1"]);
-        }
         let first = songs.get(life.first).ok_or("the first song isn't in the plan")?;
         let done = command.arg(&first.name).output();
         let done = done.map_err(|err| format!("can't start '{}': {err}", self.program.display()))?;
@@ -224,13 +224,13 @@ impl Player {
     /// Plays a life with the pretended clock and compares it. Gives the number of frames, all of them the same.
     /// `plant` moves one press of the calculated deck by a frame.
     pub fn same(&self, songs: &[Song], life: &Life, plant: bool) -> Result<u64, String> {
-        let report = self.play(songs, life, "nowhere")?;
+        let report = self.play(songs, life)?;
         let mut life = life.clone();
         if let Some(step) = life.steps.iter_mut().rev().find(|step| plant && step.what == Do::Play) {
             step.at += 1.0 / f64::from(RATE);
         }
         let life = &life;
-        let (hash, found) = compare(life, songs, &self.folder.join("sound.wav"), 0)?;
+        let (hash, found) = compare(life, songs, &self.folder.join("sound.wav"))?;
         if let Some(found) = found {
             return Err(format!("the first difference is at frame {}: {found:?}", found.frame));
         }
@@ -240,109 +240,6 @@ impl Player {
             return Err(format!("the player says {theirs}, and it is {}", hash.text()));
         }
         Ok(total(life))
-    }
-}
-
-/// Some sound of the player that is the same as the calculated one, moved by some frames.
-#[derive(Debug, Clone, PartialEq)]
-pub struct Stretch {
-    /// The first frame of the player, and how many are the same from there on.
-    pub from: usize,
-    pub count: usize,
-    /// How many frames later the calculated deck does the same. `None` when it does something else.
-    pub moved: Option<i64>,
-    /// The last thing that a hand had done before.
-    pub after: Option<Step>,
-}
-
-/// Two sounds are compared again after so many frames when nothing fits.
-const LOOK: usize = 4800;
-/// So many frames have to be the same, one after the other, before a move is believed.
-const SURE: usize = 64;
-/// The farthest move that is looked for: a tenth of a second.
-const FARTHEST: i64 = 4800;
-
-fn same_bits(a: &[Frame], b: &[Frame]) -> usize {
-    a.iter().zip(b).take_while(|(a, b)| a.map(f32::to_bits) == b.map(f32::to_bits)).count()
-}
-
-/// Cuts what the player made into stretches that are the same as something calculated.
-pub fn stretches(life: &Life, played: &[Frame], calculated: &[Frame]) -> Vec<Stretch> {
-    let mut found: Vec<Stretch> = Vec::new();
-    let (mut from, mut moved) = (0, 0);
-    let rest = |from: usize, moved: i64| -> &[Frame] {
-        let at = from as i64 + moved;
-        usize::try_from(at).ok().and_then(|at| calculated.get(at..)).unwrap_or_default()
-    };
-    while from < played.len() {
-        let ahead = &played[from..];
-        // Silence fits everywhere, so it says nothing about a move.
-        let sounds = ahead.iter().take(SURE).any(|frame| *frame != SILENCE);
-        let mut count = same_bits(ahead, rest(from, moved));
-        if count < SURE.min(ahead.len()) && sounds {
-            let near = (1..=FARTHEST).flat_map(|by| [moved - by, moved + by]);
-            let other = near.map(|by| (same_bits(&ahead[..SURE.min(ahead.len())], rest(from, by)), by));
-            if let Some((_, by)) = other.into_iter().find(|(count, _)| *count >= SURE) {
-                moved = by;
-                count = same_bits(ahead, rest(from, moved));
-            }
-        }
-        let fits = count > 0;
-        let count = if fits { count } else { LOOK.min(ahead.len()) };
-        let seconds = life.at + from as f64 / f64::from(RATE);
-        let moved_now = fits.then_some(moved);
-        match found.last_mut() {
-            Some(last) if last.moved == moved_now => last.count += count,
-            _ => found.push(Stretch {
-                from,
-                count,
-                moved: moved_now,
-                after: life.steps.iter().rev().find(|step| step.at <= seconds).copied(),
-            }),
-        }
-        from += count;
-    }
-    found
-}
-
-/// What a life in real time was, next to the calculated one.
-#[derive(Debug, Clone)]
-pub struct Compared {
-    /// By how many frames every press counted earlier than with a thread that wakes up in time.
-    pub earlier: i64,
-    pub stretches: Vec<Stretch>,
-    pub report: serde_json::Value,
-}
-
-impl Compared {
-    /// Every bit is the same, and nothing is moved.
-    pub fn is_same(&self) -> bool {
-        self.stretches.iter().all(|stretch| stretch.moved == Some(0))
-    }
-}
-
-impl Player {
-    /// Plays a life in real time, and compares it.
-    pub fn alike(&self, songs: &[Song], life: &Life) -> Result<Compared, String> {
-        let report = self.play(songs, life, "clock")?;
-        let mut played = vec![SILENCE; total(life) as usize];
-        let read = Saved::open(&self.folder.join("sound.wav"))?.read(&mut played);
-        played.truncate(read);
-        let calculate = |late: Nanos| {
-            let mut deck = Deck::new(life, Shelf::new(songs));
-            let mut sound = vec![SILENCE; played.len().next_multiple_of(PIECE)];
-            for (number, piece) in sound.chunks_mut(PIECE).enumerate() {
-                deck.piece(moment((number * PIECE) as u64) + late, piece);
-            }
-            sound
-        };
-        let begins = |sound: &[Frame]| sound.iter().position(|frame| *frame != SILENCE).unwrap_or(0) as i64;
-        let first = calculate(0);
-        let earlier = begins(&first) - begins(&played);
-        // A delay never grows, because no thread wakes up too early.
-        let late = u64::try_from(earlier).unwrap_or(0);
-        let calculated = if late == 0 { first } else { calculate(moment(late)) };
-        Ok(Compared { earlier, stretches: stretches(life, &played, &calculated), report })
     }
 }
 
@@ -371,10 +268,9 @@ fn built() -> PathBuf {
     player.filter(|player| player.exists()).unwrap_or_else(|| "deck-play".into())
 }
 
-/// `sets same FOLDER [player=PROGRAM] [to=nowhere] [seed=1] [lives=10] [seconds=60]` plays lives with the real player, in which
+/// `sets same FOLDER [player=PROGRAM] [seed=1] [lives=10] [seconds=60]` plays lives with the real player, in which
 /// everything happens, and compares them. With `minutes=`, and `trouble=` if you like, it plays the lives of such a plan.
-/// With `to=clock` it plays them in real time, and says where the two part and how. `plant=1` moves one press of the
-/// calculated deck by one frame, to show that this is found.
+/// `plant=1` moves one press of the calculated deck by one frame, to show that this is found.
 pub fn word(words: &[String]) -> Result<bool, String> {
     let folder = PathBuf::from(words.first().filter(|word| !word.contains('=')).ok_or("it needs a folder")?);
     let number = |name: &str, usual: f64| {
@@ -383,7 +279,7 @@ pub fn word(words: &[String]) -> Result<bool, String> {
     let player = Player { program: value(words, "player").map_or_else(built, PathBuf::from), folder };
     let first = number("seed", 1.0)? as u64;
     let lives: Vec<(String, Vec<Song>, Life)> = if value(words, "minutes").is_some() {
-        let ours = ["player=", "to=", "plant="];
+        let ours = ["player=", "plant="];
         let words: Vec<String> =
             words[1..].iter().filter(|word| !ours.iter().any(|our| word.starts_with(our))).cloned().collect();
         let (plan, others) = plan::read(&words)?;
@@ -407,13 +303,6 @@ pub fn word(words: &[String]) -> Result<bool, String> {
     let plant = number("plant", 0.0)? != 0.0;
     let (mut right, mut frames) = (true, 0);
     for (name, songs, life) in &lives {
-        if value(words, "to") == Some("clock") {
-            let compared = player.alike(songs, life)?;
-            right &= compared.is_same();
-            println!("{} {name}: {} steps", if compared.is_same() { "yes" } else { "NO " }, life.steps.len());
-            println!("{}", tell(life, &compared));
-            continue;
-        }
         match player.same(songs, life, plant) {
             Ok(count) => {
                 frames += count;
@@ -432,45 +321,6 @@ pub fn word(words: &[String]) -> Result<bool, String> {
     Ok(right)
 }
 
-/// What came out of a comparison in real time, for a person.
-fn tell(life: &Life, compared: &Compared) -> String {
-    let report = &compared.report;
-    let mut text = format!(
-        "    Each press counts {} frames earlier than calculated. Late blocks {}, stood still {} ms, late presses {}.\n",
-        compared.earlier, report["late"]["blocks"], report["late"]["stood_still_ms"], report["late"]["presses"]
-    );
-    for load in report["loads"].as_array().into_iter().flatten() {
-        let _ = writeln!(
-            text,
-            "    A song was chosen at {} s, on the deck at {} s, and had its beats at {} s.",
-            load["at"], load["on_deck_at"], load["beats_at"]
-        );
-    }
-    let sum = |moved: fn(Option<i64>) -> bool| -> usize {
-        compared.stretches.iter().filter(|stretch| moved(stretch.moved)).map(|stretch| stretch.count).sum()
-    };
-    let _ = writeln!(
-        text,
-        "    {} frames are the same, {} are the same but moved, {} are others.",
-        sum(|moved| moved == Some(0)),
-        sum(|moved| moved.is_some_and(|by| by != 0)),
-        sum(|moved| moved.is_none())
-    );
-    for stretch in compared.stretches.iter().take(40).filter(|_| !compared.is_same()) {
-        let how = match stretch.moved {
-            Some(0) => "the same".to_string(),
-            Some(by) => format!("the same, {by} frames later in the calculated one"),
-            None => "something else".to_string(),
-        };
-        let after = stretch.after.map_or_else(String::new, |step| {
-            let since = stretch.from as f64 - (step.at - life.at) * f64::from(RATE);
-            format!(", {since:.0} frames after {:?} at {:.3} s", step.what, step.at - life.at)
-        });
-        let _ = writeln!(text, "    frame {}: {} frames are {how}{after}", stretch.from, stretch.count);
-    }
-    text.trim_end().into()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -485,21 +335,5 @@ mod tests {
             kinds.extend(life.steps.iter().map(kind));
         }
         assert_eq!(kinds.len(), 18, "{kinds:?}");
-    }
-
-    #[test]
-    fn a_press_that_was_moved_is_found() {
-        let (_, life) = wild(1, 1, 60.0);
-        let calculated: Vec<Frame> = (0..100_000).map(|i| [i as f32, 1.0]).collect();
-        let mut played = calculated.clone();
-        assert_eq!(stretches(&life, &played, &calculated).len(), 1);
-        // From here on everything comes three frames earlier.
-        played.drain(50_000..50_003);
-        let found = stretches(&life, &played, &calculated);
-        let moved: Vec<_> = found.iter().map(|one| (one.from, one.count, one.moved)).collect();
-        assert_eq!(moved, [(0, 50_000, Some(0)), (50_000, 49_997, Some(3))]);
-        played[70_000] = [0.5, 0.5];
-        let found = stretches(&life, &played, &calculated);
-        assert_eq!((found[1].count, found[2].from, found[2].moved), (20_000, 70_000, None));
     }
 }
