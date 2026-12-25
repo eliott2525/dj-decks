@@ -1,53 +1,41 @@
-//! `sets` plans, plays and judges sets of two hours. The first word says what it does.
+//! Each word is a program of its own. `three/README.md` says what they show.
 
-use deck_sets::same::{Player, wild};
-use std::path::PathBuf;
+use deck_sets::{plan, same, stick};
 use std::process::ExitCode;
 
-/// The value after `name=`.
-fn value<'a>(args: &'a [String], name: &str) -> Option<&'a str> {
-    args.iter().find_map(|arg| arg.strip_prefix(name)?.strip_prefix('='))
-}
-
-/// `sets same FOLDER [player=PROGRAM] [seed=1] [lives=10] [seconds=60]`: plays lives with the real player and compares.
-fn same(args: &[String]) -> Result<bool, String> {
-    let folder = PathBuf::from(args.first().filter(|arg| !arg.contains('=')).ok_or("it needs a folder")?);
-    let number = |name: &str, usual: f64| {
-        value(args, name).map_or(Ok(usual), |text| text.parse().map_err(|_| format!("'{name}' needs a number")))
-    };
-    let player = Player { program: value(args, "player").unwrap_or("deck-play").into(), folder };
-    let first = number("seed", 1.0)? as u64;
-    let (mut right, mut frames) = (true, 0);
-    for seed in first..first + number("lives", 10.0)? as u64 {
-        let (songs, life) = wild(seed, 4, number("seconds", 60.0)?);
-        match player.same(&songs, &life) {
-            Ok(count) => {
-                frames += count;
-                println!("yes seed {seed}: {count} frames and {} steps, every bit is the same", life.steps.len());
-            }
-            Err(why) => {
-                right = false;
-                println!("NO  seed {seed}: {why}");
-            }
-        }
-    }
-    println!("{frames} frames were the same");
-    Ok(right)
-}
-
 fn main() -> ExitCode {
-    let args: Vec<String> = std::env::args().skip(1).collect();
-    let (word, rest) = args.split_first().map_or(("", &[][..]), |(word, rest)| (word.as_str(), rest));
+    let words: Vec<String> = std::env::args().skip(1).collect();
+    let (word, rest) = words.split_first().map_or(("", &[][..]), |(word, rest)| (word.as_str(), rest));
     let done = match word {
-        "same" => same(rest),
-        _ => Err(format!("there is no word '{word}'. It can be: same")),
+        "plan" => show_plan(rest).map(|()| true),
+        "stick" => stick::word(rest).map(|()| true),
+        "same" => same::word(rest),
+        _ => Err("sets plan [seed=7] [minutes=120] [trouble=random:6] [json]\n\
+             sets stick [seed=7] [minutes=120] [trouble=random:6] FOLDER-A FOLDER-B\n\
+             sets same FOLDER [player=PROGRAM] [to=nowhere] [seed=1] [lives=10] [seconds=60]"
+            .into()),
     };
     match done {
         Ok(true) => ExitCode::SUCCESS,
+        // What it looked at isn't right.
         Ok(false) => ExitCode::from(1),
         Err(why) => {
-            eprintln!("sets {word}: {why}");
+            eprintln!("{why}");
             ExitCode::from(2)
         }
     }
+}
+
+/// The diary of a plan for a person, or all of it with `json`.
+fn show_plan(words: &[String]) -> Result<(), String> {
+    use std::io::Write;
+    let (plan, others) = plan::read(words)?;
+    let text = match others.iter().map(String::as_str).collect::<Vec<_>>()[..] {
+        [] => plan.text(),
+        ["json"] => plan.json()?.to_string() + "\n",
+        _ => return Err(format!("'plan' doesn't know '{}'", others.join(" "))),
+    };
+    // Whoever reads only the beginning closes the pipe early.
+    let _ = std::io::stdout().write_all(text.as_bytes());
+    Ok(())
 }

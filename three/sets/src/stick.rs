@@ -1,9 +1,10 @@
 //! Writes the songs of a plan on a stick, as the Mac would: WAV files, and the library with the beats of each one.
 
-use crate::plan::Song;
+use crate::plan::{self, Song};
 use crate::songs;
 use decks_store::{Ready, publish};
 use decks_types::{AudioId, Damage, Grid, Library};
+use mixer_core::Channel;
 use std::fs::File;
 use std::io::{BufWriter, Write as _};
 use std::path::Path;
@@ -87,10 +88,30 @@ pub fn write<'a>(folder: &Path, songs: impl IntoIterator<Item = &'a Song>) -> Re
     publish(&stick, &library).map_err(|problem| problem.to_string())
 }
 
+/// `sets stick seed=7 minutes=120 trouble=random:6 FOLDER-A FOLDER-B`: the sticks of player A and of player B in this plan.
+/// Without the second folder, only the one of player A.
+pub fn word(words: &[String]) -> Result<(), String> {
+    let (plan, folders) = plan::read(words)?;
+    if !(1..=2).contains(&folders.len()) {
+        return Err("it needs a folder for the stick of player A and one for player B".into());
+    }
+    let one = |(folder, on): (&String, Channel)| {
+        let songs = plan.songs.iter().filter(|song| song.on == on);
+        let count = songs.clone().count();
+        write(Path::new(folder), songs)?;
+        println!("{count} songs on the stick of player {on:?}: {folder}");
+        Ok(())
+    };
+    // One after the other would take twice as long.
+    std::thread::scope(|scope| {
+        let all: Vec<_> = folders.iter().zip([Channel::A, Channel::B]).map(|to| scope.spawn(move || one(to))).collect();
+        all.into_iter().try_for_each(|one| one.join().map_err(|_| "writing a stick stopped")?)
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use mixer_core::Channel;
 
     #[test]
     fn the_stick_has_the_same_sound_and_the_exact_beats() {

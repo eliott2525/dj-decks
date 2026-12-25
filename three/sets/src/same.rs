@@ -229,3 +229,34 @@ impl Player {
         Ok(total(life))
     }
 }
+
+/// The value after `name=`.
+fn value<'a>(words: &'a [String], name: &str) -> Option<&'a str> {
+    words.iter().find_map(|word| word.strip_prefix(name)?.strip_prefix('='))
+}
+
+/// `sets same FOLDER [player=PROGRAM] [seed=1] [lives=10] [seconds=60]`: plays lives with the real player and compares them.
+pub fn word(words: &[String]) -> Result<bool, String> {
+    let folder = PathBuf::from(words.first().filter(|word| !word.contains('=')).ok_or("it needs a folder")?);
+    let number = |name: &str, usual: f64| {
+        value(words, name).map_or(Ok(usual), |text| text.parse().map_err(|_| format!("'{name}' needs a number")))
+    };
+    let player = Player { program: value(words, "player").unwrap_or("deck-play").into(), folder };
+    let first = number("seed", 1.0)? as u64;
+    let (mut right, mut frames) = (true, 0);
+    for seed in first..first + number("lives", 10.0)? as u64 {
+        let (songs, life) = wild(seed, 4, number("seconds", 60.0)?);
+        match player.same(&songs, &life) {
+            Ok(count) => {
+                frames += count;
+                println!("yes seed {seed}: {count} frames and {} steps, every bit is the same", life.steps.len());
+            }
+            Err(why) => {
+                right = false;
+                println!("NO  seed {seed}: {why}");
+            }
+        }
+    }
+    println!("{frames} frames were the same");
+    Ok(right)
+}
