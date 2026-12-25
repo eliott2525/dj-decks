@@ -1,8 +1,9 @@
 //! A press takes a moment until the deck has done it, and with some cards a long one. The deck must know what is on its way
 //! (rules C2, C11, D4, D10, Q1 and W16 of `../SPEC.md`, and rule 22a of the engine). The cards are pretended, and so is
 //! the clock. Each track sounds only on the left or only on the right, so what is heard tells which one it is.
+use deck_board::Top;
 use deck_controls::{Act, Button};
-use deck_core::{Beats, CHUNK, Engine, Frame, SILENCE, State, Track, TrackWriter};
+use deck_core::{Beats, CHUNK, Engine, Frame, SILENCE, State, Track, TrackWriter, Wheel};
 use deck_face::{OnDeck, Scene};
 use deck_live::Player;
 use deck_screen::{
@@ -322,6 +323,37 @@ fn another_engine_begins_with_nothing_on_its_way() {
     assert_eq!((test.place(), test.deck().state, test.asks()), (16.0, State::Paused, false));
 }
 
+/// B12: one wheel takes the record out of the hand on the other, and it goes on evenly. The drawn wheel reports every
+/// 16 ms, and the real one every millisecond.
+#[test]
+fn a_record_that_goes_to_the_other_wheel_runs_evenly() {
+    for drawn_first in [false, true] {
+        let mut test = Test::new(64, &[], 0);
+        test.deck.set_wheel(Wheel::JOG);
+        test.next();
+        test.wait(300);
+        let mut speeds = Vec::new();
+        for (drawn, speed) in [(drawn_first, 1.5), (!drawn_first, 2.0)] {
+            speeds.clear();
+            for ms in 0..480 {
+                let gone = speed * ms as f64 / 1000.0;
+                match drawn {
+                    true if ms % 16 == 0 => test.deck.hand(gone, ms == 0, true, test.now),
+                    true => {}
+                    false => test.deck.wheel(gone, if ms == 0 { Top::Down } else { Top::Holds }, test.now),
+                }
+                test.wait(1);
+                // The first one is over by then.
+                if ms > 100 {
+                    speeds.push(test.deck().status.speed);
+                }
+            }
+        }
+        let (low, high) = speeds.iter().fold((f64::MAX, f64::MIN), |(low, high), v| (low.min(*v), high.max(*v)));
+        assert!(low > 1.98 && high < 2.02, "drawn first: {drawn_first}, the speed goes from {low} to {high}");
+    }
+}
+
 struct Dice(u64);
 
 impl Dice {
@@ -362,8 +394,9 @@ fn script(seed: u64) -> u64 {
             for (side, since) in silent.iter().enumerate() {
                 let Some(since) = *since else { continue };
                 let loud = |at: usize| test.card.out[at][side].abs();
-                // In the first 2 ms of a start, the volume still rises while it falls.
-                let rises = at > since + FALL / 5 && loud(at) > loud(at - 1) + 1e-3;
+                // In the first 2 ms of a start, the volume still rises while it falls, and under a hand it goes on with its
+                // own change (rules 5 and 68 of the engine).
+                let rises = test.now > hand_until && at > since + FALL / 5 && loud(at) > loud(at - 1) + 1e-3;
                 let sounds = rises || at >= since + FALL && loud(at) > HEARD;
                 assert!(!sounds, "seed {seed}, step {step}: side {side} sounds at frame {at}, silent since {since}");
             }
