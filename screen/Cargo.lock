@@ -501,6 +501,7 @@ dependencies = [
  "blake3",
  "deck-core",
  "deck-decode",
+ "libc",
 ]
 
 [[package]]

@@ -9,9 +9,11 @@
 //! - Whoever asks never waits. [`Load::turn`] gives what has happened since the last time.
 //!
 //! The rules are D2 to D9 and D12 of `screen/SPEC.md`, for each program that has a deck.
-#![forbid(unsafe_code)]
+#![deny(unsafe_code)]
 
 mod memory;
+#[allow(unsafe_code)]
+mod os;
 mod room;
 
 use deck_core::Track;

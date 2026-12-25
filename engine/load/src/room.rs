@@ -1,5 +1,6 @@
 //! Whether a song fits into the memory of this computer, where all of it is while it plays (rule D12 of `screen/SPEC.md`).
 
+use crate::os;
 use deck_core::{Frame, Track};
 use std::ops::RangeInclusive;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError, Weak};
@@ -25,7 +26,10 @@ impl Room {
     /// That of this computer.
     pub fn here() -> Arc<Room> {
         static HERE: OnceLock<Arc<Room>> = OnceLock::new();
-        Arc::clone(HERE.get_or_init(|| Arc::new(Room::new(memory()))))
+        Arc::clone(HERE.get_or_init(|| {
+            os::give_songs_back();
+            Arc::new(Room::new(memory()))
+        }))
     }
 
     /// Two songs of a third each always fit: the one that plays and the one that comes. The rest of the program and the

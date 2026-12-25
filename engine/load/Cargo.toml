@@ -13,6 +13,9 @@ deck-decode.workspace = true
 # The checksum that the library keeps of each music file.
 blake3 = "1.8.9"
 
+[target.'cfg(all(target_os = "linux", target_env = "gnu"))'.dependencies]
+libc = "0.2"
+
 [dev-dependencies]
 deck-bench = { path = "../bench" }
 
