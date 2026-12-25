@@ -4,6 +4,7 @@
 //! `moves.rs` has what a DJ does while all is well, and `rescue.rs` what is left to do when it isn't.
 
 use super::chunk::{Act, Chunk, Moment, Ready};
+use super::moves::Fun;
 use super::trouble::{Fate, part};
 use super::world::{Deck, World, other, place};
 use super::{Do, Failure, Life, Plan, Song, Step, Trouble, Turn, What, Who};
@@ -47,6 +48,9 @@ pub struct Dj {
     pub lost: [Option<(usize, f64)>; 2],
     /// When a player program starts again, and with which song.
     restart: [Option<(f64, usize)>; 2],
+    /// How much this DJ does with the song that plays now, and what came last.
+    pub mood: f64,
+    pub last_fun: [Option<Fun>; 2],
     pub lives: [Vec<Life>; 2],
     turns: Vec<Turn>,
     failures: Vec<Failure>,
@@ -85,6 +89,8 @@ impl Dj {
             mixer_back: 0.0,
             lost: [None; 2],
             restart: [None; 2],
+            mood: 1.0,
+            last_fun: [None; 2],
             lives: [Vec::new(), Vec::new()],
             turns: Vec::new(),
             failures: Vec::new(),
@@ -104,15 +110,23 @@ impl Dj {
     fn finish(mut self, seed: u64) -> Plan {
         self.diary.sort_by(|a, b| a.0.total_cmp(&b.0));
         let mut dice = Dice::of(seed, "clocks");
-        let drifts = std::array::from_fn(|_| {
-            // Quartz: some millionths off, and it changes a little when the box gets warm. One in eight is a bad one.
-            let most = if dice.chance(0.125) { 250.0 } else { 60.0 };
-            let start = dice.between(-most, most).round();
+        // Each clock hangs on a crystal. A cheap one is at most 50 millionths off, warmth and age included, so two of them
+        // are at most 100 apart. In five of 16 sets they are as far apart as that. In one of 16 they are 300 apart, which no
+        // real part does, but rule 102 of `mixer/SPEC.md` promises it.
+        let (most, apart) = match dice.below(16) {
+            0 => (150.0, true),
+            1..=5 => (50.0, true),
+            _ => (50.0, false),
+        };
+        let ends = *dice.one_of(&[[1.0, -1.0, -1.0], [-1.0, 1.0, 1.0], [1.0, -1.0, 1.0], [-1.0, 1.0, -1.0]]);
+        let drifts = std::array::from_fn(|of| {
+            let start: f64 = if apart { most * ends[of] } else { dice.between(-40.0, 40.0).round() };
             let mut drift = vec![(0.0, start)];
             for part in 1..=3 {
                 let at = (self.seconds * (f64::from(part) + dice.between(-0.3, 0.3)) / 4.0).round();
                 if at > drift[drift.len() - 1].0 {
-                    drift.push((at, start + dice.between(-15.0, 15.0).round()));
+                    // It changes a little when the box gets warm.
+                    drift.push((at, (start + dice.between(-15.0, 15.0).round()).clamp(-most, most)));
                 }
             }
             drift
@@ -157,7 +171,7 @@ impl Dj {
 
     /// The seconds of this chunk go by.
     fn happen(&mut self, chunk: Chunk) {
-        self.world.broken.retain(|f| f.at + f.lasts > self.world.now - 1.0);
+        self.world.broken.retain(|f| f.at + f.lasts > self.world.now - 60.0);
         self.fate.look(self.world.now, &chunk, &self.world.broken);
         let mut until = chunk.until.min(self.seconds);
         let loads: Vec<_> = (chunk.acts.iter())
@@ -242,7 +256,9 @@ impl Dj {
                 self.holding = None;
                 self.ready[place(on)] = Ready::Nothing;
                 let song = self.dice.between(170.0, 290.0) * self.pace;
-                self.leave = at + song.max(50.0);
+                // Some songs are played to their end.
+                self.leave = if self.dice.chance(0.2) { f64::INFINITY } else { at + song.max(50.0) };
+                self.mood = self.dice.between(0.3, 1.3);
                 self.bpm = self.world.deck(on).map_or(self.bpm, |d| d.heard_bpm());
             }
             Act::Blend(blend) => self.blend = blend,
@@ -401,8 +417,10 @@ impl Dj {
         let ready = self.ready[place(next)];
         // Whether the other deck can become the next one at all.
         let helps = self.can_use(next) && (ready != Ready::Nothing || self.can_load(next));
-        let time = self.leave.min(now + left - 64.0) - now;
-        if left < 45.0 && !(helps && ready == Ready::Checked && !ending && left > 40.0) {
+        // So many seconds before the end of the song the next one should begin, and so many before it there must be a loop.
+        let (early, close) = if self.leave.is_finite() || ending { (64.0, 45.0) } else { (42.0, 26.0) };
+        let time = self.leave.min(now + left - early) - now;
+        if left < close && !(helps && ready == Ready::Checked && !ending && left > close - 5.0) {
             return if left > 12.0 || !self.can_load(main) { self.hold(main) } else { self.next_on_one_deck(main) };
         }
         if !helps {
