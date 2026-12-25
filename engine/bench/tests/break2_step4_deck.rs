@@ -1150,7 +1150,9 @@ impl Room {
                     // The model doesn't know a blend that waits, or one that a move of the tempo makes longer.
                     let slow = |p: &&Pressed| !matches!(p.2, Do::In | Do::Lock(_) | Do::Quantize(_));
                     let after = take.presses.iter().rev().find(slow).map_or(0, |p| p.0 + 60 * ms + self.late);
-                    let at = if model.under || model.looping.is_none() { at } else { at.max(after) };
+                    // A Loop out that still waits counts like a loop: its late jump can make the next one wait.
+                    let looped = model.looping.is_some() || waiting.iter().any(|p: &Pressed| p.2 == Do::Out);
+                    let at = if model.under || !looped { at } else { at.max(after) };
                     touch += 1;
                     touch_at = at;
                     let all = gesture(&mut dice, self.card, wheel, touch, at);
