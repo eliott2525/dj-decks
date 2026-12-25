@@ -110,9 +110,11 @@ jobs:
       - name: Test the sets, the judge and the replay
         working-directory: three/sets
         run: |
-          cargo fmt --check
-          cargo clippy --locked --all-targets -- -D warnings
-          cargo test --locked --no-fail-fast
+          failed=0
+          cargo fmt --check || failed=1
+          cargo clippy --locked --all-targets -- -D warnings || failed=1
+          cargo test --locked --no-fail-fast || failed=1
+          exit $failed
       - name: Build the programs
         if: ${{ !cancelled() }}
         run: python3 three/set.py --build && python3 three/run.py --build
@@ -125,7 +127,7 @@ jobs:
           exit $failed
       - name: The calculated player is deck-play, bit by bit
         if: ${{ !cancelled() }}
-        run: three/sets/target/release/sets same "$RUNNER_TEMP/same" lives=20
+        run: three/sets/target/release/sets same "$RUNNER_TEMP/same" player=engine/target/release/deck-play lives=20
 
   calculated:
     name: Calculated ${{ matrix.set.trouble }}, ${{ matrix.set.minutes }} minutes, from ${{ matrix.set.from }} (${{ matrix.set.on }})

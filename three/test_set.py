@@ -13,6 +13,7 @@ import unittest
 
 sys.dont_write_bytecode = True
 
+import set as player
 import small
 import verdict
 import watch
@@ -267,6 +268,12 @@ class Sets(unittest.TestCase):
         for who, says in [("B", "Nothing comes from player B"), ("mixer", "The mixer doesn't answer")]:
             found = self.play(30, meanwhile=lambda one: one.programs[who].freeze())
             self.assertIn(says, found[WHOLE])
+
+    def test_a_computer_whose_disk_is_nearly_full(self):
+        before = player.ROOM
+        self.addCleanup(setattr, player, "ROOM", before)
+        found = self.play(30, meanwhile=lambda one: setattr(player, "ROOM", 1 << 60))
+        self.assertIn("GB are free on the disk", found[WHOLE])
 
     def test_a_failure_that_does_nothing(self):
         f, nothing = small.failure, lambda _: None
