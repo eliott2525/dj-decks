@@ -511,6 +511,9 @@ fn main() {
     if std::env::args_os().nth(1).is_some_and(|arg| arg == "--sound-check") {
         std::process::exit(mix::check());
     }
+    if std::env::args().nth(1).is_some_and(|arg| arg == "--control") {
+        std::process::exit(mix::control(std::env::args().nth(2).and_then(|n| n.parse().ok()).unwrap_or(10)));
+    }
     native::run();
 }
 

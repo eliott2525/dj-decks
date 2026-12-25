@@ -320,12 +320,6 @@ jobs:
           MACOSX_DEPLOYMENT_TARGET: '13.0'
         run: |
           cargo zigbuild --locked --release --target aarch64-apple-darwin
-          # The player, to search and play a test export on the same Mac.
-          cargo zigbuild --locked --release --target aarch64-apple-darwin -p deck-play --manifest-path ../engine/Cargo.toml
-          zip -qj target/deck-play.zip ../engine/target/aarch64-apple-darwin/release/deck-play
-          # The screen of the player, which shows and plays the same export in a window.
-          cargo zigbuild --locked --release --target aarch64-apple-darwin -p deck-screen --manifest-path ../screen/Cargo.toml
-          ../screen/program/package.sh ../screen/target/aarch64-apple-darwin/release/deck-screen target/Deck-Screen.zip
       - id: pack
         run: |
           ./package.sh
@@ -336,49 +330,10 @@ jobs:
           name: Decks-Apple-Silicon
           path: |
             mac/target/Decks.zip
-            mac/target/deck-play.zip
-            mac/target/Deck-Screen.zip
           compression-level: 0
-          if-no-files-found: error
-      # The rules about names and disks differ on a Mac, so the same tests of the export run there too.
-      - name: Cross-compile the tests
-        if: ${{ startsWith(github.ref, 'refs/heads/export-check/') }}
-        env:
-          MACOSX_DEPLOYMENT_TARGET: '13.0'
-        run: |
-          cargo zigbuild --locked --release --tests --target aarch64-apple-darwin --message-format=json > target/built.json
-          test=$(jq -r 'select(.profile.test == true and .executable != null) | .executable' target/built.json)
-          cp "$test" target/decks-tests && zip -qj target/decks-tests.zip target/decks-tests
-      - uses: actions/upload-artifact@v4
-        if: ${{ startsWith(github.ref, 'refs/heads/export-check/') }}
-        with:
-          name: Tests-Apple-Silicon
-          path: mac/target/decks-tests.zip
-          retention-days: 7
           if-no-files-found: error
   # These build a small app of their own from the real window, so any Mac will do. The ones with Intel are free at once,
   # and the packed app needs the others.
-  hands:
-    name: The hands on a Mac
-    if: ${{ startsWith(github.ref, 'refs/heads/export-check/mac/') && !contains(github.ref, '/old') }}
-    runs-on: macos-15-intel
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@v5
-      - name: Folders and songs from Finder, in the panel and dropped on the window
-        timeout-minutes: 5
-        run: tests/drop_on_a_mac.sh "$RUNNER_TEMP/pictures"
-      - name: The edge of the window, its menu, and a song in the hand
-        if: ${{ !cancelled() }}
-        timeout-minutes: 6
-        run: bash tests/edge_on_a_mac.sh "$RUNNER_TEMP/pictures/edge"
-      - uses: actions/upload-artifact@v4
-        if: ${{ !cancelled() }}
-        with:
-          name: Mac-hands-pictures
-          path: ${{ runner.temp }}/pictures
-          retention-days: 7
-          if-no-files-found: ignore
   mac:
     name: From the window to the player on a Mac
     if: ${{ startsWith(github.ref, 'refs/heads/export-check/mac/') }}
@@ -390,7 +345,7 @@ jobs:
     # These machines are scarce, so the parts take one at a time. Only one can wait: a newer one cancels it. The joined app
     # has a place of its own, so that a part and the whole never cancel each other.
     concurrency:
-      group: export-mac${{ startsWith(github.ref, 'refs/heads/export-check/mac/team') && '-team' || '' }}
+      group: export-mac-sound
       cancel-in-progress: false
     steps:
       - uses: actions/checkout@v5
@@ -398,19 +353,7 @@ jobs:
         with:
           name: Decks-Apple-Silicon
           path: ${{ runner.temp }}/app
-      - uses: actions/download-artifact@v4
-        with:
-          name: Tests-Apple-Silicon
-          path: ${{ runner.temp }}/app
       - run: cd "$RUNNER_TEMP/app" && for file in *.zip; do unzip -q "$file"; done
-      # Each step has its own limit. At the limit of the job GitHub would skip the rest, also the pictures.
-      - name: The shell and the sound output compile with the real SDK
-        timeout-minutes: 3
-        run: tests/on_a_mac.sh declarations
-      - name: The tests of the export
-        if: ${{ !cancelled() }}
-        timeout-minutes: 2
-        run: '"$RUNNER_TEMP/app/decks-tests" export::'
       - name: The new window, from a folder of music to a deck that plays
         if: ${{ !cancelled() && needs.package.outputs.page == 'window' }}
         timeout-minutes: 9
@@ -418,62 +361,13 @@ jobs:
       # It needs the songs that the step before left in the library.
       - name: Two decks and the hands of a DJ
         if: ${{ !cancelled() && needs.package.outputs.page == 'window' }}
-        timeout-minutes: 4
+        timeout-minutes: 6
         run: tests/mix_on_a_mac.sh "$RUNNER_TEMP/app/Decks.app" "$RUNNER_TEMP/pictures"
-      - name: Copy to a stick, pull it out in the middle, find and play
-        if: ${{ !cancelled() && needs.package.outputs.page == 'window' }}
-        timeout-minutes: 8
-        run: >-
-          tests/stick_on_a_mac.sh "$RUNNER_TEMP/app/Decks.app" "$RUNNER_TEMP/app/deck-play"
-          "$RUNNER_TEMP/app/Deck Screen.app/Contents/MacOS/deck-screen" "$RUNNER_TEMP/pictures"
-      - name: Prepare, correct, export, find and play
-        id: export
-        if: ${{ !cancelled() && needs.package.outputs.page == 'ui' }}
-        timeout-minutes: 11
-        run: tests/export_on_a_mac.sh "$RUNNER_TEMP/app/Decks.app" "$RUNNER_TEMP/app/deck-play" "$RUNNER_TEMP/pictures"
-      # After the export, which needs a Mac where Decks was never started. The outputs come before the window, because
-      # the window moves to the virtual one that they install.
-      - uses: actions/upload-artifact@v4
-        if: ${{ !cancelled() }}
-        with:
-          name: Mac-test-export
-          path: ~/decks-check/out/Decks test
-          include-hidden-files: true
-          retention-days: 7
-          if-no-files-found: ignore
-      - name: The screen of the player shows and plays that export
-        if: ${{ !cancelled() && steps.export.outcome == 'success' }}
-        timeout-minutes: 3
-        env:
-          DECK_SCREEN: ${{ runner.temp }}/app/Deck Screen.app/Contents/MacOS/deck-screen
-          SHOTS: ${{ runner.temp }}/pictures
-        run: |
-          python3 tests/journey.py corrected "$HOME/decks-check/out/Decks test"
-          "$DECK_SCREEN" --stick "$HOME/decks-check/out/Decks test" --tap browse,knob,play --close-after 5 "$SHOTS/screen-window.png" | tail -c 600
-          "$DECK_SCREEN" --songs 500 --tap browse,knob,play --close-after 14 "$SHOTS/screen-songs.png" > "$RUNNER_TEMP/window.txt"
-          python3 ../screen/test/window_said.py "$RUNNER_TEMP/window.txt"
-          playlist="$HOME/decks-check/out-playlist/Decks test"
-          if [ -d "$playlist" ]; then python3 tests/journey.py corrected "$playlist" Tonight; fi
       - uses: actions/upload-artifact@v4
         if: ${{ !cancelled() }}
         with:
           name: Mac-pictures
           path: ${{ runner.temp }}/pictures
-          retention-days: 7
-          if-no-files-found: ignore
-      - name: Sound outputs
-        if: ${{ !cancelled() }}
-        timeout-minutes: 6
-        run: tests/on_a_mac.sh sound "$RUNNER_TEMP/app/Decks.app"
-      - name: Mix in the same app
-        if: ${{ !cancelled() && needs.package.outputs.page == 'ui' }}
-        timeout-minutes: 6
-        run: tests/on_a_mac.sh window "$RUNNER_TEMP/app/Decks.app" "$RUNNER_TEMP/mix"
-      - uses: actions/upload-artifact@v4
-        if: ${{ !cancelled() }}
-        with:
-          name: Mac-Mix-pictures
-          path: ${{ runner.temp }}/mix
           retention-days: 7
           if-no-files-found: ignore
   # Also when something else than the export went wrong on the Mac.

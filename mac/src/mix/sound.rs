@@ -125,7 +125,13 @@ impl Context {
             self.ahead[1].fetch_max(ahead, Ordering::Relaxed);
             self.behind.fetch_add(u64::from(ahead <= 0), Ordering::Relaxed);
         }
-        self.stage.fill(out, channels, slept, leaves, self::now);
+        let spy = spy::begin();
+        if spy::CONTROL.load(Ordering::Relaxed) {
+            spy::sum(spy::STEPS.load(Ordering::Relaxed));
+        } else {
+            self.stage.fill(out, channels, slept, leaves, self::now);
+        }
+        spy::end(spy, out.len() / channels.max(1), leaves.map_or(0, |t| t as i64 - now as i64));
         self.calls.fetch_add(1, Ordering::Relaxed);
     }
 
@@ -348,6 +354,7 @@ fn open(id: Option<&str>, stage: &Arc<Stage>) -> Result<(Opened, Running), Strin
         context.leave();
     }
     stage.restart(rate);
+    spy::start(rate);
     // SAFETY: `running` stops it.
     let error = unsafe { decks_sound_start(unit) };
     if error != 0 {
@@ -470,4 +477,121 @@ fn measure(id: Option<&str>) -> Result<(String, bool, bool), String> {
     let steady = (came as f64 - expected).abs() <= 3.0 + expected * 0.05;
     // One block in a hundred may be late: this program has no say in what else the machine does.
     Ok((text, sensible && !changed && quiet, steady && late.max(behind) * 100 <= came))
+}
+
+/// Only for one measurement on a Mac of GitHub.
+pub mod spy {
+    use std::io::Write;
+    use std::sync::Once;
+    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
+    unsafe extern "C" {
+        fn clock_gettime_nsec_np(clock: u32) -> u64;
+        fn getrusage(who: i32, usage: *mut [i64; 18]) -> i32;
+    }
+    const ROOM: usize = 1 << 14;
+    const BINS: usize = 44;
+    pub static CONTROL: AtomicBool = AtomicBool::new(false);
+    pub static STEPS: AtomicU64 = AtomicU64::new(0);
+    static RATE: AtomicU64 = AtomicU64::new(48_000);
+    static COUNT: AtomicU64 = AtomicU64::new(0);
+    static LINES: [[AtomicU64; 8]; ROOM] = [const { [const { AtomicU64::new(0) }; 8] }; ROOM];
+    static WALL: [AtomicU64; BINS] = [const { AtomicU64::new(0) }; BINS];
+    static CPU: [AtomicU64; BINS] = [const { AtomicU64::new(0) }; BINS];
+
+    pub fn sum(steps: u64) {
+        let mut x = 1.0f64;
+        for n in 0..steps {
+            x = x.mul_add(0.999, n as f64 * 1e-9);
+        }
+        std::hint::black_box(x);
+    }
+
+    fn cpu() -> u64 {
+        unsafe { clock_gettime_nsec_np(16) }
+    }
+
+    fn usage() -> [i64; 18] {
+        let mut usage = [0; 18];
+        unsafe { getrusage(0, &mut usage) };
+        usage
+    }
+
+    pub fn begin() -> (u64, u64, [i64; 18]) {
+        let usage = usage();
+        let cpu = cpu();
+        (super::now(), cpu, usage)
+    }
+
+    pub fn end((wall, cpu, before): (u64, u64, [i64; 18]), frames: usize, ahead: i64) {
+        let begun = wall;
+        let wall = super::now() - wall;
+        let cpu = self::cpu() - cpu;
+        let after = usage();
+        let length = frames as u64 * 1_000_000_000 / RATE.load(Relaxed);
+        for (bins, took) in [(&WALL, wall), (&CPU, cpu)] {
+            bins[((took * 20 / length) as usize).min(BINS - 1)].fetch_add(1, Relaxed);
+        }
+        if wall * 5 > length || ahead <= 0 {
+            let at = COUNT.load(Relaxed);
+            if let Some(line) = LINES.get(at as usize) {
+                let faults = [8, 9, 17].map(|n: usize| (after[n] - before[n]) as u64);
+                for (to, n) in line.iter().zip([begun, wall, cpu, length, faults[0], faults[1], faults[2], ahead as u64]) {
+                    to.store(n, Relaxed);
+                }
+                COUNT.store(at + 1, std::sync::atomic::Ordering::Release);
+            }
+        }
+    }
+
+    pub fn start(rate: u32) {
+        static ONCE: Once = Once::new();
+        RATE.store(rate.into(), Relaxed);
+        ONCE.call_once(|| {
+            let kind = if CONTROL.load(Relaxed) { "control" } else { "app" };
+            let path = format!("/tmp/decks-blocks-{kind}-{}.txt", std::process::id());
+            let Ok(mut file) = std::fs::File::create(path) else { return };
+            std::thread::spawn(move || {
+                let mut done = 0;
+                loop {
+                    std::thread::sleep(std::time::Duration::from_secs(1));
+                    let count = COUNT.load(std::sync::atomic::Ordering::Acquire).min(ROOM as u64);
+                    for line in &LINES[done..count as usize] {
+                        let [begun, wall, cpu, length, minor, major, switches, ahead] = line.each_ref().map(|n| n.load(Relaxed));
+                        let ms = |n: u64| n as f64 / 1e6;
+                        let _ = writeln!(file, "slow at={:.3} wall={:.2} cpu={:.2} of={:.2} minor={minor} major={major} switches={switches} ahead={:.2}",
+                            begun as f64 / 1e9, ms(wall), ms(cpu), ms(length), ahead as i64 as f64 / 1e6);
+                    }
+                    done = count as usize;
+                    let show = |bins: &[AtomicU64; BINS]| bins.iter().map(|n| n.load(Relaxed).to_string()).collect::<Vec<_>>().join(",");
+                    let _ = writeln!(file, "bins at={:.3} wall={} cpu={}", super::now() as f64 / 1e9, show(&WALL), show(&CPU));
+                }
+            });
+        });
+    }
+}
+
+/// `Decks --control SECONDS`: a callback that only does a sum of about 180 microseconds.
+pub fn control(seconds: u64) -> i32 {
+    let mut best = u64::MAX;
+    for _ in 0..20 {
+        let start = now();
+        spy::sum(100_000);
+        best = best.min(now() - start);
+    }
+    let steps = 100_000 * 180_000 / best.max(1);
+    println!("control: 100000 steps take {best} ns, so {steps} for a block");
+    spy::STEPS.store(steps, Ordering::Relaxed);
+    spy::CONTROL.store(true, Ordering::Relaxed);
+    let (_decks, _lates, rig) = rig(48_000);
+    match open(None, &Stage::new(rig)) {
+        Ok((opened, _card)) => {
+            println!("control: {} at {} Hz, block {}", opened.device.name, opened.rate, opened.block);
+            thread::sleep(Duration::from_secs(seconds));
+            0
+        }
+        Err(why) => {
+            println!("control: {why}");
+            1
+        }
+    }
 }
