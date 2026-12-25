@@ -1,5 +1,6 @@
 //! The edge of the wheel on a deck that stands still (rule B13): how a cue point gets exactly on the kick.
 use crate::clock::Card;
+use crate::robot::Robot;
 use deck_board::{Edge, Top};
 use deck_controls::{Act, Button};
 use deck_core::{CHUNK, State, Track};
@@ -281,4 +282,38 @@ fn a_wheel_that_trembles_moves_nothing() {
     card.deck.act(Act::Down(Button::Cue), card.now);
     card.wait(200);
     assert_eq!(card.state(), State::Previewing);
+}
+
+/// The wheel that the window draws, with a finger on its rim, and with a scroll over it.
+#[test]
+fn the_drawn_wheel_does_the_same() {
+    // Its middle, and how far from there a finger is on the rim.
+    let (x, y, far) = (103.6, 884.0, 60.0);
+    let mut robot = Robot::start(&["--songs", "5", "--scale", "0.1", "--body"]);
+    robot.all(&["wait 200", "tap browse", "wait 400", "tap knob", "wait 1500", "tap play", "wait 1000", "tap play"]);
+    robot.wait(400);
+    let before = robot.deck();
+    assert_eq!(before.text("/deck/state"), "paused");
+    // A quarter of a turn, clockwise.
+    robot.say(&format!("touch down {x} {}", y - far));
+    for n in 1..=30 {
+        let angle = std::f64::consts::FRAC_PI_2 * f64::from(n) / 30.0;
+        robot.say(&format!("touch move {:.2} {:.2}", x + far * angle.sin(), y - far * angle.cos()));
+        robot.wait(16);
+    }
+    robot.say(&format!("touch up {} {y}", x + far));
+    robot.wait(300);
+    let turned = robot.deck();
+    let moved = turned.place() - before.place();
+    assert!((moved - TURN / 4.0 + STARTS).abs() < 0.003, "{moved}");
+    // 700 steps of a scroll are a turn.
+    for _ in 0..10 {
+        robot.say(&format!("scroll {x} {y} -35"));
+        robot.wait(16);
+    }
+    robot.wait(300);
+    let back = robot.deck();
+    let moved = back.place() - turned.place();
+    assert!((moved + TURN / 2.0 - STARTS).abs() < 0.003, "{moved}");
+    assert_eq!((back.text("/deck/state"), back.yes("/deck/hand")), ("paused", false));
 }

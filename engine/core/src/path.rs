@@ -2229,7 +2229,7 @@ mod tests {
                 let moves = 20 + rng.next_u64() % 100;
                 // It stands still before it goes, so that nothing glides. A hand that only leaves lets go or not.
                 let stays = 60;
-                let lets_go = rng.next_u64() % 2 == 0;
+                let lets_go = rng.next_u64().is_multiple_of(2);
                 path.set_wheel(wheel);
                 let mut gone = 0.0;
                 for ms in 0..moves + stays + rng.next_u64() % 3 * 20 {
@@ -2240,13 +2240,13 @@ mod tests {
                     if ms == moves + stays && lets_go {
                         path.push(Hand { touch, at: path.frame(), gone, on: false }).unwrap();
                     }
-                    if rng.next_u64() % 400 == 0 {
+                    if rng.next_u64().is_multiple_of(400) {
                         rate = if rate == 48_000 { 96_000 } else { 48_000 };
                         path.set_rate(rate);
                         other = Path::new(rate);
                         was = path.peek();
                     }
-                    if rng.next_u64() % 100 == 0 {
+                    if rng.next_u64().is_multiple_of(100) {
                         other.move_like(&path);
                         assert_eq!(other.peek(), path.peek(), "seed {seed}");
                         // Until the next report, both go the same way.

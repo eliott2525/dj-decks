@@ -1,7 +1,7 @@
 //! A press takes a moment until the deck has done it, and with some cards a long one. The deck must know what is on its way
 //! (rules C2, C11, D4, D10, Q1 and W16 of `../SPEC.md`, and rule 22a of the engine). The cards are pretended, and so is
 //! the clock. Each track sounds only on the left or only on the right, so what is heard tells which one it is.
-use deck_board::Top;
+use deck_board::{Edge, Top};
 use deck_controls::{Act, Button};
 use deck_core::{Beats, CHUNK, Engine, Frame, SILENCE, State, Track, TrackWriter, Wheel};
 use deck_face::{OnDeck, Scene};
@@ -521,6 +521,21 @@ fn script(seed: u64) -> u64 {
             18 if dice.below(8) == 0 => {
                 // The card is gone, and the engine with it. The new one goes on.
                 test.card.player = test.deck.replace(RATE, test.now);
+            }
+            19 => {
+                // The edge, also over a hand and over a song that comes. One way, or to and fro. While a song comes and
+                // the deck stands still, it moves nothing (B13).
+                if !(free && since.is_some_and(|since| test.now + 50 * MS - since < 2 * SECOND)) {
+                    silent[on] = None;
+                    hand_until = test.now + 5 * SECOND;
+                }
+                let (speed, back) = (dice.one(&[-9.0, -1.0, 0.2, 2.0, 9.0]), dice.one(&[1.0, -1.0]));
+                let (from, rests) = (test.now, dice.one(&[4, 8]));
+                for n in 0..6 {
+                    test.until(from + n * rests * MS);
+                    let moved = speed * (rests * MS) as f64 / SECOND as f64 * if n < 3 { 1.0 } else { back };
+                    test.deck.wheel_nudge(Edge { plays: moved / 20.0, stands: moved }, test.now);
+                }
             }
             _ => {}
         }
