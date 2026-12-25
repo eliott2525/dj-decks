@@ -1,6 +1,6 @@
 # Where we are
 
-**Now: chapter 2, The sound engine.** Updated 2026-12-24.
+**Now: chapter 2, The sound engine.** Updated 2026-12-25.
 
 ## Next step
 
@@ -14,6 +14,7 @@ The owner plays for 30 minutes with the newest Mac version, `try-6a`. That test 
 
 ## Last things done
 
+- The owner chose [the look of the Mac app](DECISIONS.md#decided): two decks on top, the music below, and a sidebar over the full height. It is a drawing. Building it has not started.
 - Tried out the music library ahead of chapter 3, with throwaway programs beside the engine: the key, the waveform, a night of analysis, and a stick with 50,000 made-up songs. [What we advise, and what nobody has tried yet](research/library/README.md). Nothing is decided. That waits for chapter 3.
 - Built step 6: the engine needs 40% less time for an average block and 35% less for the slowest one, and its sound is the same in every bit. The engine and its new player were each attacked twice, by agents that didn't build them. [What we measured](chapters/02-the-sound-engine/README.md#step-6-faster-and-lighter). It kept up in real time for 30 minutes on the server, without a sound card. Not tried on a Raspberry Pi: we have none yet.
 - Built [`deck-play`](engine/play/README.md), which plays and times a track without a window, and compares two versions of the engine with one command.
@@ -30,7 +31,6 @@ The owner plays for 30 minutes with the newest Mac version, `try-6a`. That test 
 - Built step 1: the engine reads a track, plays, pauses and cues it, in a plain window for the Mac. Three rounds of attacks by two models from different companies. [What we built and measured](chapters/02-the-sound-engine/README.md#step-1-play-pause-and-cue).
 - Read how Mixxx and OpenDeck do it: [the note](engine/notes/01-play-and-cue.md).
 - Wrote the lesson of chapter 2, with an engine you can play.
-- Decided to prepare tracks in our own Mac app. The player finds only the beat lines when a track was not prepared.
 - Put key lock, scratching, filter and effects in version 1, and left sync and the crossfader for later.
 - Tried a beat finder on ten songs and chose it as the first candidate for chapter 3.
 - Chose loops with quantize for version 1, and left hot cues for later.
