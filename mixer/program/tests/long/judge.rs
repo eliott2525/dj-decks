@@ -151,6 +151,8 @@ pub struct Judge {
     all: u64,
     /// The board can be reached and heard, without a break since then.
     good: Option<u64>,
+    /// When the last message that the program had read was last an old one, because others were lost after it.
+    old: u64,
     /// Nobody has been able to see the knobs for so long, while the program ran. And the numbers after that.
     blind: u64,
     held: Option<[f32; CONTROLS]>,
@@ -181,6 +183,7 @@ impl Judge {
             quieter: QUIETER,
             all: ALL,
             good: None,
+            old: 0,
             blind: 0,
             held: None,
             back: None,
@@ -219,6 +222,7 @@ impl Judge {
         } else {
             self.good.get_or_insert(t);
             if age > OLDEST {
+                self.old = t;
                 (self.quieter, self.all) = (self.quieter.max(t + LATE), self.all.max(t + LATE));
             }
         }
@@ -371,7 +375,7 @@ impl Judge {
             if world.shut[channel].is_some_and(|(since, _)| since == t)
                 && let Some((since, back)) = self.closing[channel].filter(|(since, _)| *since < t)
             {
-                let perfect = world.plan.lost == 0.0 && world.plan.late <= MS;
+                let perfect = world.plan.lost == 0.0 && world.plan.late <= MS && self.old < since;
                 let worst = match (back, perfect) {
                     (true, _) => &mut self.worst.back,
                     (_, true) => &mut self.worst.closes,
