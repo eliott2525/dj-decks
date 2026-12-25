@@ -1216,8 +1216,16 @@ async def quitting(run, case):
             if not await w.sent(0, 'cancel'):
                 w.fault('hangs', 'quitting doesn’t stop the preparation', 'Music in', case)
         elif case == 'a running copy':
-            if await w.press('button', '^copy to a stick', True):
-                await asyncio.sleep(.3)
+            await w.js("pretend.plug?.('GIG 32')")
+            await asyncio.sleep(.1)
+            if await w.press('button', '^copy to (gig 32|a stick)', True):
+                for _ in range(40):
+                    at = await w.find(*COPY)
+                    if at and not at['off']:
+                        await w.mouse.click(at['x'], at['y'])
+                        break
+                    await asyncio.sleep(.05)
+                await asyncio.sleep(.2)
             if not await w.sent(0, 'exportStart'):
                 # The window for the copy isn't driven here: only the message counts for quitting.
                 await w.js("() => { app.call('exportStart', {tracks: 1, place: 2}).catch(() => {}) }")
@@ -1318,6 +1326,144 @@ async def real_robot(run, seed, steps):
     finally:
         await w.close()
         shutil.rmtree(root, ignore_errors=True)
+
+
+# ---------- 6b. the stick and the folders ----------
+
+COPY = 'button', '^(copy [\\d.,]+ songs?|copy|update)$', True
+
+
+async def copying(run):
+    """A copy to a stick by hand: a double-click, a stick that is pulled out, another stick beside it, and Cancel."""
+    w = await Window(run, 'copy by hand').open(size=(1440, 900), songs=200)
+    try:
+        if not await w.js('!!pretend.plug'):
+            return w.lacks('a copy to a stick', 'Music out')
+        await w.js("pretend.pace = 40; pretend.plug('GIG 32')")
+        await w.put(0, 1)
+        await w.press('button', '^play, deck a$', True)
+        own = (await w.own())[0]['name']
+        await w.open_list(own)
+
+        async def ready():
+            if not await w.press('button', '^copy to (gig 32|a stick)', True):
+                return w.fault('lost press', 'nothing opens the copy to a stick that is in', 'Music out')
+            for _ in range(60):
+                at = await w.find(*COPY)
+                if at and not at['off']:
+                    return at
+                await asyncio.sleep(.05)
+            return w.fault('lost press', 'Copy can’t be pressed 3 s after the stick was chosen', 'Music out')
+
+        # A double-click, because the hand does that everywhere on a Mac.
+        if not (at := await ready()):
+            return
+        since = await w.mark()
+        await w.mouse.dblclick(at['x'], at['y'])
+        n = await w.counted(since, 'exportStart', 1)
+        if n != 1:
+            w.fault('lost press' if not n else 'doubled', f'a double-click on Copy starts {n} copies', 'Music out')
+        other = [one['op'] for one in await w.sent(since) if CHANGES.match(one['op']) and one['op'] != 'exportStart']
+        if other:
+            w.fault('nobody asked', f'the second click of a double-click on Copy falls through the sheet and sends {", ".join(other)}', 'Music out')
+        w.held('copies started by hand')
+
+        # The playlist that is copied is deleted meanwhile, and the deck plays on.
+        await w.settle(way='during a copy')
+        if (await w.js('hands.truth()'))['decks'][0]['state'] != 'playing':
+            w.fault('nobody asked', 'deck A stopped when a copy began', 'Music out')
+        await w.js("pretend.pull('GIG 32')")
+        if not await w.until("/pulled out/.test(document.body.innerText) || null", 2500):
+            w.fault('says nothing', 'the stick is pulled out in the middle of a copy, and the window doesn’t say it', 'Music out')
+        await w.settle(way='the stick was pulled out during a copy')
+
+        # Cancel: once, and the window is free again.
+        await w.js("pretend.plug('GIG 32')")
+        await asyncio.sleep(.1)
+        if at := await ready():
+            await w.mouse.click(at['x'], at['y'])
+            since = await w.mark()
+            await asyncio.sleep(.4)
+            if not await w.press('button', '^cancel$', True):
+                w.fault('lost press', 'no Cancel while a copy runs', 'Music out')
+            elif not await w.until("pretend.sticks[0] && !pretend.sticks[0].had && /cancelled/i.test(hands.message() ?? '')", 3000):
+                w.fault('says nothing', 'Cancel during a copy doesn’t say that it is cancelled', 'Music out')
+
+        # Two sticks. The chosen one goes away while the sheet is open.
+        await w.js("pretend.plug('OLD 16', {had: {ids: ['7', '8', '9'], lists: ['Last summer']}})")
+        await asyncio.sleep(.1)
+        if await ready():
+            chosen = "document.querySelector('[role=dialog] input[type=radio]:checked')?.closest('label')?.textContent ?? null"
+            if 'GIG 32' in (await w.js(chosen) or ''):
+                await w.js("pretend.pull('GIG 32')")
+                await asyncio.sleep(1)
+                now, at = await w.js(chosen), await w.find(*COPY)
+                if now and 'OLD 16' in now and at and not at['off']:
+                    w.fault('wrong stick', 'the chosen stick is pulled out while the sheet is open, and the sheet chooses the other stick by itself. Copy then takes the songs off that one',
+                            'Music out', 'two sticks, Copy to GIG 32, pull it out, look at the sheet')
+                else:
+                    w.held('sheets that didn’t choose another stick')
+            since = await w.mark()
+            await w.keys.press('Escape')
+            await asyncio.sleep(.1)
+            if await w.js("[...document.querySelectorAll('[role=dialog]')].some(one => one.getClientRects().length)"):
+                w.fault('hangs', 'Escape doesn’t close the sheet of the copy', 'Music out')
+        await w.settle(way='after all copies')
+    except Error as error:
+        w.fault('stopped', str(error)[:160], 'Shared')
+    finally:
+        await w.close()
+
+
+async def places(run):
+    """The folders by hand, while a deck plays: a double-click on Forget, a song without a file, and ⌘Z."""
+    w = await Window(run, 'folders by hand').open(size=(1440, 900), songs=200)
+    try:
+        if not await w.js("!!pretend.answers.leave"):
+            return w.lacks('the folders of the music', 'Music in')
+        await w.put(0, 1)
+        await w.press('button', '^play, deck a$', True)
+        if not await w.press('button', '^folders', True):
+            return w.fault('lost press', 'nothing opens the folders', 'Music in')
+        await asyncio.sleep(.3)
+        await w.settle(way='the folders are open')
+        since = await w.mark()
+        if at := await w.find('button', '^forget the folder', True):
+            await w.mouse.dblclick(at['x'], at['y'])
+            await asyncio.sleep(.2)
+            if await w.sent(since, 'leave'):
+                w.fault('nobody asked', 'a double-click on Forget forgets the folder without a question', 'Music in')
+            else:
+                w.held('folders that a double-click didn’t forget')
+        # A song without a file is taken out twice as fast as the program answers, and comes back.
+        gone = await w.js("[...app.songs.values()].filter(song => !song.available).map(song => song.id)")
+        await w.js('hands.hold = {takeOut: 400}')
+        since = await w.mark()
+        if gone and (at := await w.find('button', '^take .* out of the library$', True)) and not at['covered']:
+            await w.mouse.dblclick(at['x'], at['y'])
+            await asyncio.sleep(1.1)
+            sent = await w.sent(since, 'takeOut')
+            ids = [id for one in sent for id in one['args']['ids']]
+            if len(ids) != len(set(ids)):
+                w.fault('doubled', f'a double-click on “Take out” sends it {len(sent)} times for the same song, so ⌘Z must be pressed as often', 'Music in')
+            await w.js("document.activeElement?.blur()")
+            for _ in sent:
+                await w.keys.press('Control+z')
+                await asyncio.sleep(.2)
+            if not await w.until('ids => ids.every(id => app.songs.has(id))', 2000, gone):
+                w.fault('lost change', 'a song that was taken out doesn’t come back with ⌘Z', 'Music in')
+            w.held('songs taken out and brought back')
+        await w.js('hands.hold = {}')
+        if (await w.js('hands.truth()'))['decks'][0]['state'] != 'playing':
+            w.fault('nobody asked', 'deck A stopped while the folders were open', 'Music in')
+        await w.press('button', '^folders', True)
+        await w.keys.press('Escape')
+        await asyncio.sleep(.1)
+        await w.settle(way='after the folders')
+    except Error as error:
+        w.fault('stopped', str(error)[:160], 'Shared')
+    finally:
+        await w.close()
 
 
 # ---------- 7. only the keyboard ----------
@@ -1558,6 +1704,8 @@ def attacks(run, o):
                                        ((1180, 760), 1, 'large', '1180x760 larger text'), ((1180, 680), 1, 'large', '1180x680 larger text'),
                                        ((1280, 720), 2, 'plain', '2560x1440 at 200 percent')]:
         add('sizes', words, lambda size=size, scale=scale, folder=folder, words=words: sizes(run, size, scale, folder, words))
+    add('panels', 'copy by hand', lambda: copying(run))
+    add('panels', 'folders by hand', lambda: places(run))
     add('keys', 'keyboard', lambda: keyboard(run))
     for case in QUITS:
         add('quit', case, lambda case=case: quitting(run, case))
@@ -1673,7 +1821,7 @@ def options():
     ask.add_argument('--mac', type=Path, default=HERE.parent, help='the folder `mac` to break')
     ask.add_argument('--ref', default='', help='take the window of these branches from git: names with commas, `together` for all pushed t3/mac-* merged in one, or `all` for each of them and together')
     ask.add_argument('--browser', default='chromium,webkit')
-    ask.add_argument('--only', type=lambda text: text.split(','), help='robot, slow, refused, amount, names, lists, sizes, keys, quit, real, and self: does it see a window that is broken on purpose?')
+    ask.add_argument('--only', type=lambda text: text.split(','), help='robot, slow, refused, amount, names, lists, sizes, panels, keys, quit, real, and self: does it see a window that is broken on purpose?')
     ask.add_argument('--seeds', default='1-2', type=lambda text: [n for piece in text.split(',') for n in range(int(piece.split('-')[0]), int(piece.split('-')[-1]) + 1)])
     ask.add_argument('--steps', type=int, default=40)
     ask.add_argument('--part', default='1/1', help='2/3 is the second third of the work, for three machines')
