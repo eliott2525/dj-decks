@@ -17,7 +17,7 @@ SECTIONS {
 _stext = ADDR(.start_block) + SIZEOF(.start_block);
 
 /* The whole program runs from the memory and not from the flash. The first step into a part of the flash that wasn't used
-   for a while takes up to a microsecond, and a look of 100 of them has many such steps. The start of cortex-m-rt copies
+   for a while takes up to a microsecond, and a look of 100 of them has many such steps, and the clock of the converters would lose a part of a half. The start of cortex-m-rt copies
    everything up to `__edata`, so this needs no code of its own. What runs before that copy stays in the flash. */
 SECTIONS {
     .before_the_copy : ALIGN(4)

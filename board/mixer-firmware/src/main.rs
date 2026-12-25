@@ -298,8 +298,9 @@ fn show(sio: &pac::SIO, lights: u64) {
     low(sio, LIGHTS_LATCH | LIGHTS_OFF);
 }
 
-/// Until so many steps of the chip after the last mark. A step that came late moves everything behind it, so no half of a
-/// clock is ever shorter.
+/// Until so many steps of the chip after the last mark. What is lost between the mark and the wire is missing in the next
+/// half of a clock. In the interrupt that is a few steps, because nothing comes in between and nothing waits for the flash
+/// (`memory.x`).
 fn wait(mark: &mut u32, steps: u32) {
     while DWT::cycle_count().wrapping_sub(*mark) < steps {}
     *mark = DWT::cycle_count();
