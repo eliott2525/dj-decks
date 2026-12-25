@@ -57,8 +57,9 @@ A_FROZEN_MIXER_ADDS = {"stops": 2, "jumps": 1}
 # 6 of 254 that had cost one. When the thread of the mixer slept just then, it knows itself that it was woken up too late. When it
 # was making a block, nobody knows. That is 1 of 80 blocks that were missed, and never more than one in a set of ten minutes or two
 # hours. So it is a question on a computer that stands still all the time: once for every four minutes in which it was seen, and
-# after the first one, once for every 40 blocks. On any other computer it is a no.
-MINUTES, MISSED = 4, 40
+# after the first one, once for every 40 blocks. On any other computer it is a no. When it had no time in half of the set, the
+# minutes don't count: such a set ends with 4 anyway, however short it is.
+MINUTES, MISSED, NO_TIME = 4, 40, 0.5
 # One block of the card that the mixer has counted without a plan: when, what, and why: `busy`, `unseen` or None. It was after the
 # moment `since`, and so many `blocks` at once. `known` says that the mixer itself knows the reason.
 Lost = namedtuple("Lost", "at what reason since blocks known")
@@ -365,7 +366,9 @@ class Evening:
             busy = [one for one in found if one.reason == "busy"]
             # Many blocks at once are no standstill that was too short to be seen.
             unseen = [one.blocks for one in found if one.reason is None]
-            most = min(len({one.at // 60 for one in busy}) // MINUTES, max(1, len(busy) // MISSED))
+            most = max(1, len(busy) // MISSED) if busy else 0
+            if self.excused() < NO_TIME:
+                most = min(most, len({one.at // 60 for one in busy}) // MINUTES)
             few = len(unseen) <= most and all(more == 1 for more in unseen)
             self._blocks = [one._replace(reason=one.reason or ("unseen" if few else None)) for one in found]
         return self._blocks
@@ -415,21 +418,33 @@ class Evening:
             return "busy"
         return "busy" if any(since - AROUND <= at <= until + AROUND and late >= STOOD_BLOCK for at, late in self.waits[who]) else None
 
-    def pressed_late(self, who, life, presses, hands):
-        """Why so many presses and movements of a hand came late in this life: `planned`, `busy` or None. That needs less than a late
-        block. But each time that was lost explains only what falls into it."""
+    def pressed_late(self, who, life, report):
+        """Why presses and movements of a hand came late in this life: `planned`, `busy` or None. That needs less than a late block.
+        But each time that was lost explains only what falls into it."""
         begun, over = self.ran[who, life]
-        # From when to when, and how much of that was lost. A wait is somewhere in the time since the last question.
-        own = [(at - late - JUST_BEFORE, at, late) for at, late in self.waits[who] if begun <= at <= over and late >= TO_SPARE]
-        own += [(at - late, at, late) for at, late in self.stands if begun <= at <= over and late >= STOOD_BLOCK]
-        planned = [(one.begins, back := self._until(one) + BACK, back - one.begins) for one in self.failures
+        planned = [(one.begins, self._until(one) + BACK) for one in self.failures
                    if (one.kind == "busy" or (one.kind, one.who) == ("freeze", who)) and one.begins is not None]
+        # A wait is somewhere in the time since the last question. A standstill is seen when it is over.
+        waits = [(at - late - JUST_BEFORE, at, late) for at, late in self.waits[who] if begun <= at <= over and late >= TO_SPARE]
+        stands = [(at - late, at) for at, late in self.stands if begun <= at <= over and late >= STOOD_BLOCK]
         steps = [line.split() for line in self.plan["lives"][who][life - 1]["script"].splitlines()]
-        pressed = sorted(begun + float(at) for at, what, *_ in steps if what not in (*WHEEL, "end"))
-        moved = [(begun + float(at), begun + float(at) + float(rest[0])) for at, what, *rest in steps if what in WHEEL]
-        for reason, lost in [("planned", planned), ("busy", planned + own)]:
-            most = sum(1 + int(min(late, off - on) / MOVES) for since, until, late in lost for on, off in moved if since - BEGINS <= off and on <= until)
-            if presses <= _fall_into(pressed, lost) and hands <= most:
+        pressed = [float(at) for at, what, *_ in steps if what not in (*WHEEL, "end")]
+        # The player itself gives each song to the deck, and then its beats when they are found.
+        pressed += [load[when] for load in report.get("loads", ()) for when in ("on_deck_at", "beats_at") if load.get(when) is not None]
+        pressed = sorted(begun + at for at in pressed)
+        for reason, own in [("planned", 0), ("busy", 1)]:
+            most = 0
+            for at, what, *rest in steps:
+                if what in WHEEL:
+                    on, off = begun + float(at), begun + float(at) + float(rest[0])
+                    lost = sum(until - since for since, until in planned if since - BEGINS <= off and on <= until)
+                    # The processes that watch, and the player itself, can all tell the same standstill. It counts once.
+                    waited = sum(late for since, until, late in waits if since - BEGINS <= off and on <= until)
+                    lost += own * max(waited, self.still(on, off + BEGINS, STOOD_BLOCK))
+                    # It is counted in whole movements, and the first one may have begun before it.
+                    most += 1 + int(min(lost, off - on) / MOVES + 0.01) if lost else 0
+            times = planned + own * [*((since, until) for since, until, _ in waits), *stands]
+            if report["late"]["presses"] <= _fall_into(pressed, times) and report["late"]["hands"] <= most:
                 return reason
         return None
 
@@ -444,7 +459,7 @@ def _fall_into(presses, lost):
     """How many of these presses fall into one of these times, at most. When its script really began, a player doesn't say, only that
     it is the same for all of them. So every beginning is tried."""
     edges, times = [], []
-    for since, until, _ in sorted(lost):
+    for since, until in sorted(lost):
         if times and since <= times[-1][1]:
             since, before = times.pop()
             until = max(until, before)
@@ -502,8 +517,7 @@ def _endings(evening, reports):
         for one in report["late"]["events"]:
             begun = since + one["at"]
             late.append((begun, f"player {who} had {one['blocks']} late blocks", evening.slowed(who, begun, begun, begun + one.get("took_us", 0.0) / 1e6)))
-        counts = [_said(report, place) for place, _ in PRESSES]
-        presses = [f"{count:,} {what}" for count, (_, what) in zip(counts, PRESSES) if count]
+        presses = [f"{count:,} {what}" for place, what in PRESSES if (count := _said(report, place))]
         slows = [f"{count:,} {what}" for place, what in SLOW if (count := _said(report, place))]
         # It lists only so many of them with their moment.
         if (count := report["late"]["blocks"] - sum(one["blocks"] for one in report["late"]["events"])) > 0:
@@ -511,7 +525,7 @@ def _endings(evening, reports):
         nevers = [f"{count:,} {what}" for place, what in NEVER if (count := _said(report, place))]
         odd += [f"{life_of}: {what}" for what in nevers]
         if presses:
-            slow.append((end["at"], f"{life_of}: {', '.join(presses)}", evening.pressed_late(who, life, *counts)))
+            slow.append((end["at"], f"{life_of}: {', '.join(presses)}", evening.pressed_late(who, life, report)))
         if slows:
             slow.append((end["at"], f"{life_of}: {', '.join(slows)}", reason))
         if code == 1 and not (presses or slows or nevers or report["late"]["blocks"]):
@@ -699,7 +713,7 @@ def judge(plan, events, samples=None, reports=None):
     checks += _endings(evening, reports)
 
     excused, longest = evening.excused(), max((late for _, late in evening.stands), default=0)
-    check(HAD_TIME, True if excused < 0.5 else None,
+    check(HAD_TIME, True if excused < NO_TIME else None,
           f"it stood still for {longest * 1000:.0f} ms at most, and in {excused:.1%} of the set a player could be late because of it")
 
     lost = max((at["look"]["not_saved"] for at in evening.seen), default=0)

@@ -341,6 +341,11 @@ class Verdicts(unittest.TestCase):
             ([], [42.01], 1), ([10.01 + number / 5 for number in range(100)], [42.01], 1), (stands, [42.01, 52.01], 1), (stands, [42.01], 3),
         ]:
             self.assertWrong(self.GAP, self.restless(plan, some, unseen, more=more), False, plan)
+        # A computer that stood still in at least half of a short set. That set ends with 4 anyway.
+        short = small.plan(SONGS, 20)
+        for each, unseen, right in [(0.5, [12.26], None), (0.5, [12.26, 14.26], False), (2.5, [11.26], False)]:
+            often = [0.01 + number * each for number in range(int(20 / each))]
+            self.assertIs(wrong(short, self.restless(short, often, unseen))[self.GAP].right, right, (each, unseen))
         # The judge has heard the same block, and no other one.
         events = self.restless(plan, stands, [42.01])
         for at, lasts, right in [([42.0], block, None), ([42.0], 2 * block, False), ([41.99, 42.0], block, False), ([43.0], block, False), ([70.01, 42.0], block, None)]:
@@ -471,12 +476,16 @@ class Verdicts(unittest.TestCase):
         plan["lives"]["B"][0]["script"] = "0.05 play\n10 bend 1\n10.001 bend 0\n20 bend 1\n30 scratch 1 80 2\n60 end\n"
         frozen = {**plan, "failures": [small.failure(19.5, "freeze", "B")]}
 
-        def right(waits=(), stands=(), plan=plan, **counts):
+        def right(waits=(), stands=(), plan=plan, loads=(), **counts):
             waits = [(at, "B", late) for at, late in waits]
-            found = self.ended(plan, ("B", 1, 1), late={**self.REPORT["late"], **counts}, waits=waits, stands=stands)
+            found = self.ended(plan, ("B", 1, 1), late={**self.REPORT["late"], **counts}, waits=waits, stands=stands, loads=loads)
             return found[self.ENDED].right if self.ENDED in found else True
 
         short, long = 0.0012, 0.003
+        # Two watchers and the player tell the same standstill.
+        same = {"waits": [(30.51, long)], "stands": [(30.5, long), (30.5004, long)]}
+        # The player gives a song to the deck, and then its beats.
+        loads = [{"at": None, "on_deck_at": 0.0, "beats_at": 0.001}, {"at": 40.0, "on_deck_at": None, "beats_at": 40.05}]
         for expected, cases in {
             None: [
                 {"waits": [(20.1, short)], "presses": 1}, {"stands": [(20.1, long)], "presses": 1},
@@ -484,8 +493,11 @@ class Verdicts(unittest.TestCase):
                 # The script began 0.3 s after its program, for both of them.
                 {"waits": [(10.35, short), (20.33, short)], "presses": 3},
                 {"waits": [(30.5, long)], "hands": 4}, {"waits": [(20.1, short), (30.5, long)], "presses": 1, "hands": 4},
+                {**same, "hands": 4}, {"waits": [(30.3, long), (30.6, long)], "hands": 7},
+                {"waits": [(0.2, short)], "loads": loads, "presses": 3}, {"waits": [(40.1, short)], "loads": loads, "presses": 1},
             ],
             False: [
+                {**same, "hands": 5}, {"waits": [(0.2, short)], "presses": 2}, {"waits": [(40.1, short)], "loads": loads, "presses": 2},
                 # Many at once, after one short wait.
                 {"waits": [(20.1, short)], "presses": 2}, {"waits": [(20.1, short)], "presses": 5000}, {"waits": [(30.5, long)], "hands": 5},
                 {"waits": [(30.5, short)], "hands": 100_000}, {"stands": [(30.5, long)], "hands": 100_000},
