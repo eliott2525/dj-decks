@@ -165,6 +165,7 @@ fn program(arguments: &[&str], answers: &[&str], interrupt: bool) -> (Option<i32
         .spawn()
         .unwrap();
     let (mut to, mut from) = (child.stdin.take().unwrap(), child.stdout.take().unwrap());
+    let first = answers.first();
     let (mut all, mut answers) = (String::new(), answers.iter());
     let mut byte = [0];
     while from.read(&mut byte).unwrap_or(0) == 1 {
@@ -183,7 +184,9 @@ fn program(arguments: &[&str], answers: &[&str], interrupt: bool) -> (Option<i32
     let written = std::fs::read_to_string(&log).unwrap();
     let _ = std::fs::remove_file(&log);
     println!("{all}\nends with {code:?}\n{written}");
-    assert!(written.contains("NOT THE REAL ONE") && written.contains("playing=nothing"));
+    assert!(written.contains("NOT THE REAL ONE"));
+    // Without the word it ends before the first measurement. Otherwise there is a line for each second.
+    assert_eq!(written.contains("playing=nothing"), first == Some(&"silent"));
     (code, all)
 }
 

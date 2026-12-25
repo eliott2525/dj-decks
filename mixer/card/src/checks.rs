@@ -363,6 +363,8 @@ impl<'a> Bench<'a> {
             self.base = now;
             return Ok(());
         }
+        // Before anything can say NO, so that the pause of the gap itself is in the last lines.
+        self.longest = self.longest.max(w.pause);
         let was = self.base;
         let cable = "Look at the card's USB cable and its supply, and at what else this computer does at the same time";
         if w.view.card != Card::Running {
@@ -384,7 +386,6 @@ impl<'a> Bench<'a> {
                 "It came back as something else. Pull it out and put it back",
             );
         }
-        self.longest = self.longest.max(w.pause);
         let most = self.first.buffer() as f64 / f64::from(RATE) * 1000.0;
         if w.pause as f64 / 1e6 > most {
             return no(

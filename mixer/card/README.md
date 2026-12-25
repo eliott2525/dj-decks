@@ -70,7 +70,7 @@ They are proposals. The first real card will correct them. Each input is measure
 - **A card can round what it is asked for.** So the program reads back which rate, which block and how many blocks each direction really took. If one of them is different, it ends before anything runs, and says both numbers.
 - **When the card comes back with other blocks** (check 10), it isn't taken, and that is a NO after a minute.
 
-The first line of the log says which card, format and blocks it has.
+The line `card` in the log says which card, format and blocks it has.
 
 ## Which check finds which mistake
 
@@ -129,4 +129,25 @@ Each mistake was made on the pretended card, with each check on its own and a pe
 
 ## What was tested
 
-MEASURED
+Nothing here was measured on a real card.
+
+**On the pretended card, in calculated time:**
+
+- A right card passes all checks. Its map is right, the room arrives at -37.0 dB, and the delay is found to the frame: 316, of which 256 wait in two blocks.
+- All 42 mistakes above, each with each of the 11 checks: 462 runs, and the table says what really happened. The five that no program can find pass the whole order of checks when nobody looks, and are found by a person who does.
+- Nothing above -20 dB ever got to that card, in any run. The note has no step larger than its own wave: also when the program is stopped, when it panics, when the card goes and comes back, and with blocks from 64 to 1,024.
+- The last stage was fed infinite and broken numbers and 640,000 random patterns of bits. Nothing above the limit left it.
+- Between two blocks no memory is reserved.
+
+**With ALSA, on `snd-aloop`:** a pretended card inside Linux, where whatever is played comes back. It is a perfect cable. So it proves that the program works with ALSA, and nothing about a UMC404HD.
+
+- Each of the four outputs arrives on its own input at -20.0 dB, and the others get exactly 0.
+- The delay is the same after each start: 768 frames, four times out of four, with four blocks of 256.
+- When the program is late by 300 ms, a gap is counted for the outputs and for the inputs. The note ends and doesn't begin again, and the card goes on.
+- **On that rented machine, shared with others, three blocks of 128 were too few:** check 2 found gaps that really happened, after pauses of 12 ms. Three blocks of 256 had one gap in 33 seconds. Eight blocks of 128 and three of 512 ran 45 seconds without one. How a computer of our own does is not measured.
+- A card that is in use is refused with a sentence. `snd-aloop` isn't taken in place of the real one.
+- The program itself was run with typed answers: a check that passes, one that says NO, one without the word `silent`, and one that is stopped with Ctrl-C.
+
+On GitHub, [`mixer.yml`](../../.github/workflows/mixer.yml) makes the whole table with the tests of the mixer. Its job `card` does a whole pretended run and the part with ALSA. When its machine has no `snd-aloop`, it shows a warning, and that part was built and not run.
+
+**Not known before the real card is here:** whether three blocks of 128 run without a gap on the computer of the mixer, how loud `PHONES` is in its middle, whether `MIX` reaches the room, how quiet the inputs are, and how Linux shows the card after its cable was pulled.
