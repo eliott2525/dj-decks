@@ -36,6 +36,11 @@ Object.defineProperty(window, 'webkit', {value: {messageHandlers: {library: port
 CHANGES = re.compile(r'^(mixPress|mixTurn|mixLoad|mixOutput|mixListen|mixHear|playlist\w+|edit|undo|choose|resume|exportStart|exportTo|audio)$')
 SIZES = [(960, 560), (1180, 760), (1440, 900), (2560, 1440)]
 SCREENS = ['One deck', 'Two decks', 'Library']
+ADD = '^add music|^choose|^add a folder'
+# A playlist can be a link or a button.
+LIST = 'button|link'
+# What opens a sheet or a menu, by its name.
+SHEETS = ['^sound output', '^echo,', '^copy to a stick', '^tempo of deck a', '^grid, deck a$', '^order:', '^add .* to a playlist$', '^more for ']
 # The attack that runs now, so that each fault knows which one to try again.
 ATTACK = ContextVar('attack', default='')
 
@@ -170,7 +175,14 @@ class Window:
         return len(await self.sent(since, op, **args))
 
     async def rows(self):
-        return await self.js('hands.rows()')
+        return await self.js('hands.rows().filter(row => row.free)')
+
+    async def own(self):
+        """The playlists of the owner, as the program has them."""
+        return (await self.js('hands.truth()'))['playlists']
+
+    async def open_list(self, name):
+        return await self.press(LIST, called(name), True)
 
     async def carry(self, row, to, steps=5):
         await self.mouse.move(row['x'], row['y'])
@@ -196,6 +208,11 @@ class Window:
         return row
 
 
+def called(name):
+    """A playlist in the sidebar, by its whole name. The number of its songs can stand behind it."""
+    return '^' + re.escape(re.sub(r'\s+', ' ', name).strip()) + r'\s*([\d.,\s]+( songs?)?)?$'
+
+
 def all_in(want, args):
     return all((args or {}).get(key) == value for key, value in want.items())
 
@@ -206,7 +223,7 @@ class Robot:
     """Presses, drags, types, scrolls and resizes. The same seed does the same again."""
 
     WORDS = ['late', 'éTU', ' ', 'zzzz', 'a b', '<b>', 'var', '’', 'W' * 80, 'light  late', '0', '🎧']
-    KEYS = [' ', 'ArrowDown', 'ArrowUp', 'ArrowDown', 'Enter', 'Escape', 'Tab', 'Home', 'End', 'PageDown', 'ArrowLeft', 'ArrowRight', 'Shift+Tab', 'Control+z', 'Backspace', 'a', '2']
+    KEYS = [' ', 'ArrowDown', 'ArrowUp', 'Shift+ArrowDown', 'Shift+ArrowLeft', 'Shift+ArrowRight', 'Enter', 'Escape', 'Tab', 'Home', 'End', 'PageDown', 'ArrowLeft', 'ArrowRight', 'Shift+Tab', 'Control+z', 'Backspace', 'a', '2']
 
     def __init__(self, window, seed, steps):
         self.w, self.r, self.steps, self.done, self.asked = window, random.Random(seed), steps, [], []
@@ -224,6 +241,9 @@ class Robot:
         named = lambda role, test: [one['name'] for one in controls if one['role'] == role and re.search(test, one['name'], re.I) and not one['off']]
         if what == 'press':
             all = [one for one in controls if one['role'] not in ['slider', 'listbox', 'option', 'searchbox', 'textbox', 'row'] and one['name'] and not one['off']]
+            # The buttons of all songs together count as one.
+            inside = [one for one in all if one['row']]
+            all = [one for one in all if not one['row']] + (r.sample(inside, 1) if inside else [])
             if all:
                 one = r.choice(all)
                 return ['press', one['role'], one['name'], r.choice([1, 1, 1, 2, 3])]
@@ -236,7 +256,7 @@ class Robot:
         if what in ['load', 'carry', 'drop']:
             rows = await w.rows()
             if rows:
-                own = [one['name'] for one in (await w.js('hands.truth()'))['playlists']]
+                own = [one['name'] for one in await w.own()]
                 to = r.choice(['deck A', 'deck B'] * 3 + own[:6]) if what == 'carry' else r.choice(['Escape', 'outside'])
                 return [what, r.randrange(len(rows)), to]
         if what == 'type':
@@ -253,6 +273,9 @@ class Robot:
         """Does it, and says which messages must leave: {(op, deck, press): how many}."""
         w, (what, *more) = self.w, step
         must = Counter()
+        # A name that is being typed is saved when the hand goes elsewhere.
+        if await w.js('hands.naming()'):
+            self.allow('playlistMake', 'playlistName')
         deck_of = lambda name: {'a': 0, 'b': 1}.get((re.search(r'deck ([ab])\b', name, re.I) or ' ' * 2)[1].lower())
         if what == 'press':
             role, name, count = more
@@ -260,7 +283,7 @@ class Robot:
                 if not await w.press(role, name):
                     break
             # A button with a deck in its name works on that deck alone. A button of a screen or a playlist changes nothing.
-            if name not in SCREENS and not any(name.startswith(one['name']) for one in (await w.js('hands.truth()'))['playlists']) and not name.startswith('All music'):
+            if name not in SCREENS and not (role in LIST and any(re.search(called(one['name']), name) for one in [*await w.own(), {'name': 'All music'}])):
                 self.allow('any', deck=deck_of(name))
         elif what in ['play', 'cue']:
             name, count, wait = more
@@ -296,8 +319,8 @@ class Robot:
                 return must
             row = rows[more[0] % len(rows)]
             ids = await w.js('text => hands.idsOf(text)', row['text'])
-            # A name without a title fits every song.
-            if not row['text'].strip():
+            # A name without a title fits every song, and several songs can be in the hand together.
+            if len(ids) > 3 or await w.js("hands.rows().filter(row => row.picked).length > 1"):
                 ids = None
             if what == 'load':
                 self.allow('mixLoad', ids=ids)
@@ -317,9 +340,9 @@ class Robot:
                 to, deck = more[1], deck_of(more[1])
                 if deck is not None and not to.startswith('deck'):
                     deck = None
-                place = await w.js('deck => hands.deckPlace(deck)', deck) if deck is not None else await w.find('button', '^' + re.escape(to), True)
+                place = await w.js('deck => hands.deckPlace(deck)', deck) if deck is not None else await w.find(LIST, called(to), True)
                 if place and place.get('share', 1) > .3:
-                    key = None if deck is not None else next((one['key'] for one in (await w.js('hands.truth()'))['playlists'] if one['name'] == to), None)
+                    key = None if deck is not None else next((one['key'] for one in await w.own() if one['name'] == to), None)
                     self.allow('mixLoad' if deck is not None else 'playlistAdd', deck=deck, ids=ids, key=key)
                     await w.carry(row, place)
                     must['load' if deck is not None else 'playlistAdd'] = 1 if ids else 0
@@ -367,7 +390,7 @@ class Robot:
         w = self.w
         steps = iter(plan) if plan is not None else None
         for n in range(len(plan) if plan is not None else self.steps):
-            since = await w.mark()
+            since, words = await w.mark(), await w.js('hands.message()')
             must, burst = Counter(), []
             for _ in range(1 if plan is not None else self.r.choice([1, 1, 1, 2, 4])):
                 step = next(steps, None) if steps else await self.pick()
@@ -391,7 +414,7 @@ class Robot:
             for wants, op, part in [(loads, 'mixLoad', 'Songs'), (adds, 'playlistAdd', 'Window')]:
                 if wants:
                     got = await w.counted(since, op, wants, 500 + 4 * w.slow)
-                    if got < wants and not await w.js('hands.message()') and not loose:
+                    if got < wants and await w.js('hands.message()') == words and not loose:
                         w.fault('lost press', f'{op}: {wants} songs carried or double-clicked, {got} messages and no word about it', part, way)
                     elif got > wants and not loose:
                         w.fault('doubled press', f'{op}: {wants} songs carried or double-clicked, {got} messages', part, way)
@@ -440,9 +463,12 @@ async def slow(run, wait):
                 w.fault('wrong song', 'a double-click loaded another song than the one under the hand', 'Songs')
             else:
                 w.held('double-clicks that loaded the song under the hand')
-        if not await w.loaded(0, rows[n], patient):
+        last = await w.sent(0, 'mixLoad')
+        if last and not await w.loaded(last[-1]['args']['deck'], rows[n], patient):
             w.fault('wrong song', f'the last song that was double-clicked isn’t on the deck {patient} ms later', 'Songs')
+        if not await w.js('hands.truth().decks[0]'):
             await w.put(0, n)
+        await w.until('!app.loading[0] && !app.loading[1]', patient)
         await w.settle()
         # Play five times, faster than any answer. Then it must play.
         for role, count, presses in [('play', 5, ['play']), ('cue', 3, ['cueDown', 'cueUp'])]:
@@ -493,17 +519,17 @@ async def slow(run, wait):
         await asyncio.sleep(wait / 1000 + .2)
         await w.settle()
         # Words, and another playlist before the answer.
-        own = (await w.js('hands.truth()'))['playlists']
+        own = await w.own()
         await w.press('searchbox', '^search', True)
         await w.keys.type('la', delay=5)
-        await w.press('button', '^' + own[1]['name'], True)
+        await w.open_list(own[1]['name'])
         w.log.append(f'type in the search, then open {own[1]["name"]}')
         await asyncio.sleep(wait / 1000 + .2)
         await w.settle()
         # Songs into one playlist, one after the other, without waiting.
-        await w.press('button', '^All music', True)
-        await asyncio.sleep(.1)
-        rows, place = await w.rows(), await w.find('button', '^' + own[2]['name'], True)
+        await w.open_list('All music')
+        await asyncio.sleep(wait / 1000 + .1)
+        rows, place = await w.rows(), await w.find(LIST, called(own[2]['name']), True)
         since, wants = await w.mark(), []
         for n in range(-1, -(4 if wait < 1000 else 3), -1):
             await w.carry(rows[n], place, 3)
@@ -513,7 +539,7 @@ async def slow(run, wait):
         if got != len(wants):
             w.fault('lost press', f'{len(wants)} songs carried to a playlist, {got} messages, with answers after {wait} ms', 'Window')
         await asyncio.sleep(wait / 1000 + .1)
-        ids = next(one['ids'] for one in (await w.js('hands.truth()'))['playlists'] if one['key'] == own[2]['key'])
+        ids = next(one['ids'] for one in await w.own() if one['key'] == own[2]['key'])
         for text, id in zip(wants, ids[-len(wants):]):
             if id not in await w.js('text => hands.idsOf(text)', text):
                 w.fault('wrong song', 'the songs in the playlist aren’t the ones that were carried, in their order', 'Window')
@@ -527,14 +553,14 @@ async def slow(run, wait):
 
 async def refused(run):
     """The program says no, or nothing. The window must say so, show what is so, and work afterwards."""
-    w = await Window(run, 'answers that fail').open(songs=300)
+    w = await Window(run, 'answers that fail').open(size=(1440, 900), songs=300)
     try:
-        row = await w.put(0, 1)
-        own = (await w.js('hands.truth()'))['playlists']
+        await w.put(0, 1)
+        own = await w.own()
 
         async def song_to(place):
             rows = await w.rows()
-            await w.carry(rows[4], place)
+            await w.carry(rows[-1], place)
 
         async def slide():
             at = await w.find('slider', 'Volume, deck A')
@@ -553,7 +579,7 @@ async def refused(run):
             await w.keys.press('Backspace')
 
         hands = [('mixLoad', 'Decks', lambda: w.js('deck => hands.deckPlace(deck)', 1), song_to), ('mixPress', 'Decks', None, lambda: w.press('button', '^(play|pause), deck a$', True)),
-                 ('mixTurn', 'Mixer', None, slide), ('playlistAdd', 'Window', lambda: w.find('button', '^' + own[1]['name'], True), song_to), ('search', 'Songs', None, search)]
+                 ('mixTurn', 'Mixer', None, slide), ('playlistAdd', 'Window', lambda: w.find(LIST, called(own[1]['name']), True), song_to), ('search', 'Songs', None, search)]
         for op, part, where, hand in hands:
             words = f'No answer for {op} today.'
             await w.js('([op, words]) => { app.say(""); hands.refuse = {[op]: words} }', [op, words])
@@ -580,12 +606,11 @@ async def refused(run):
         # The decks don't answer for a while, and then they do.
         await w.js('() => { hands.never = {mixState: true} }')
         await asyncio.sleep(2.4)
-        since, stale = await w.mark(), await w.js('app.stale')
+        since, stale = await w.mark(), await w.js('app.stale && /answer/.test(hands.message())')
         await w.press('button', '^(play|pause), deck a$', True)
         if not await w.counted(since, 'mixPress', 1):
             w.fault('lost press', 'Play sends nothing while the state of the decks doesn’t come', 'Decks')
-        said = await w.js('hands.message()')
-        if stale and said:
+        if stale:
             w.held('decks that stopped answering, and the window says so')
         else:
             w.fault('says nothing', 'the decks don’t answer for 2.4 s, and the window doesn’t say so', 'Shared', 'one mixState without an answer')
@@ -608,7 +633,7 @@ async def first_list(run):
         w.console, w.mouse, w.keys = [], w.page.mouse, w.page.keyboard
         await w.page.goto((run.folder('plain', False) / 'index.html').as_uri() + '?songs=20&fail=list')
         await w.until('app.failed || app.ready', 5000)
-        if not await w.until('hands.message()', 1000):
+        if not await w.until("/can’t be read/.test(document.getElementById('music').innerText + hands.message())", 1000):
             w.fault('says nothing', 'the library couldn’t be read at the start, and the window doesn’t say so', 'Songs', 'the first `list` is refused')
         w.lacks('trying again when the library can’t be read, other than to open Decks again', 'Songs') if not await w.find('button', 'again|retry', True) else None
         await w.errors()
@@ -627,7 +652,7 @@ async def amount(run, count):
         await w.settle(500)
         rows = await w.rows()
         if not count:
-            if not await w.js("/\\w{4}/.test(document.getElementById('music').innerText.replace(/All music|0 songs|Search.*/g, ''))"):
+            if not await w.js("/\\w{4}/.test([...document.querySelectorAll('#music p, [role=listbox]')].filter(e => e.checkVisibility()).map(e => e.innerText).join(' '))"):
                 w.fault('says nothing', 'without a song, the empty list doesn’t say what to do next', 'Songs', '?songs=0')
             for key in ['ArrowDown', 'Enter', ' ', 'End']:
                 await w.press('listbox', 'Songs')
@@ -656,6 +681,17 @@ async def amount(run, count):
             await w.keys.type('la')
             await w.until("document.querySelector('[type=search]').value === 'la' && !hands.look().some(one => one.kind === 'wrong list')", 3000)
             w.run.report.numbers.append(f'{count:,} songs: “la” found in {(time.monotonic() - start) * 1000:.0f} ms')
+            if await w.press('button', 'Covers'):
+                await w.settle(500)
+                pace = asyncio.create_task(w.js('hands.pace(900)'))
+                await w.mouse.move(at['x'], at['y'])
+                for _ in range(30):
+                    await w.mouse.wheel(0, 700)
+                    await asyncio.sleep(.02)
+                pace = await pace
+                w.run.report.numbers.append(f'{count:,} songs as covers: pictures while scrolling every {pace["middle"]:.0f} ms, one of 20 over {pace["slow"]:.0f} ms, worst {pace["worst"]:.0f} ms')
+                await w.settle(500)
+                await w.press('button', 'List')
         await w.settle(500)
         bot = Robot(w, 11, 8)
         bot.where = f'?songs={count}, seed 11'
@@ -688,6 +724,23 @@ async def sizes(run, size, scale, folder, words):
                 if run.shots:
                     await w.page.screenshot(path=str(run.shots / f'{run.engine}-{words}-{screen}{"-awkward" if awkward else ""}.png'.replace(' ', '_')))
                 w.held('screens in a size')
+                if awkward or screen == 'One deck':
+                    continue
+                for name in SHEETS:
+                    before = await w.js('hands.sheets().length')
+                    if screen == 'Library' and name != '^order:' or not await w.press('button', name, True):
+                        continue
+                    w.log = [*w.log[:2], f'open “{name.strip("^$, ")}”']
+                    await w.settle(400)
+                    if run.shots:
+                        await w.page.screenshot(path=str(run.shots / f'{run.engine}-{words}-{screen}-{re.sub("[^a-z]+", "-", name)}.png'.replace(' ', '_')))
+                    await w.keys.press('Escape')
+                    if not await w.until('before => hands.sheets().length <= before', 600, before):
+                        w.fault('stays open', f'Escape doesn’t close what “{name.strip("^$, ")}” opened: {(await w.js("hands.sheets()"))[:2]}', 'Shared')
+                        await w.press('button', name, True)
+                    w.held('sheets and menus in a size')
+                    await w.settle(300)
+                await w.press('button', 'Two decks')
         except Error as error:
             w.fault('stopped', str(error)[:160], 'Shared')
         finally:
@@ -747,19 +800,8 @@ def songs_into(root, numbers):
         (folder / f'{n:03}.wav').write_bytes(tags_song(n))
 
 
-class Model:
-    """What each playlist must be after each change: the rules of BRIDGE.md, written once more."""
-
-    def __init__(self, answer):
-        self.own = [(one['key'], one['name'], [*zip(one['items'], one['ids'])]) for one in answer['playlists'] if one['kind'] == 'own']
-        self.gone, self.undo, self.serial = [(one['key'], one['name'], one['count']) for one in answer['deleted']], [], 0
-
-    def shape(self):
-        return [(name, [id for _, id in places]) for _, name, places in self.own]
-
-    @staticmethod
-    def shape_of(answer):
-        return [(one['name'], one['ids']) for one in answer['playlists'] if one['kind'] == 'own']
+def shape_of(answer):
+    return [(one['name'], one['ids']) for one in answer['playlists'] if one['kind'] == 'own']
 
 
 async def sorting(run, seed):
@@ -770,7 +812,7 @@ async def sorting(run, seed):
     try:
         songs_into(root, range(12))
         await w.open(root=root)
-        if not await w.press('button', '^add music|^choose|^add a folder', True):
+        if not await w.press('button', ADD, True):
             w.fault('lost press', 'there is no button to add music', 'Music in')
             await w.js("app.call('choose')")
         if not await w.until('app.songs.size === 12', 60000):
@@ -780,19 +822,23 @@ async def sorting(run, seed):
         for round in range(3):
             # More songs come, so the program is busy while the hand sorts.
             songs_into(root, range(12 + 25 * round, 37 + 25 * round))
-            await w.press('button', '^add music|^choose|^add a folder', True)
-            history, sent = [Model.shape_of(w.confirmed)], 0
+            await w.press('button', ADD, True)
+            sent, loose = 0, []
             until = time.monotonic() + r.uniform(1.2, 2.6)
             while time.monotonic() < until:
                 op, args = change(r, w.confirmed)
+                # What was sent without waiting can have changed or deleted this playlist by now. Then the program is right to refuse.
+                loose = [task for task in loose if not task.done()]
+                raced = bool(loose)
                 waiting = w.js('''([op, args]) => app.change(op, args).then(answer => answer.playlists.filter(one => one.kind === 'own').map(one => [one.name, one.ids]), error => error.message)''', [op, args])
                 task, sent = asyncio.create_task(waiting), sent + 1
                 w.log.append(f'{op} {json.dumps(args)[:80]}')
                 if r.random() < .75:
                     answer = await task
-                    if isinstance(answer, str) and 'taken' not in answer and 'undo' not in answer.lower() and 'already a playlist' not in answer:
+                    if isinstance(answer, str) and not raced and 'taken' not in answer and 'undo' not in answer.lower() and 'already a playlist' not in answer:
                         w.fault('refused', f'{op}: {answer}', 'Window')
                 else:
+                    loose.append(task)
                     task.add_done_callback(lambda done: done.cancelled() or done.exception())
             changes += sent
             # What is confirmed at this moment must be there afterwards. Anything that was on its way may be there or not.
@@ -806,7 +852,7 @@ async def sorting(run, seed):
                 await w.errors(way)
             await w.context.close()
             await w.open(root=root)
-            after, want = Model.shape_of(w.confirmed), Model.shape_of(confirmed)
+            after, want = shape_of(w.confirmed), shape_of(confirmed)
             if after != want and not one_change(want, after):
                 w.fault('lost change', f'after a kill the playlists are {str(after)[:150]} and not {str(want)[:150]}', 'Music in', way)
             else:
@@ -817,7 +863,7 @@ async def sorting(run, seed):
                 w.fault('lost change', f'{missing} places in playlists have a song that the library doesn’t know', 'Music in', way)
             # The begun preparation goes on by itself. In between, the list is there.
         if not await w.until(f'app.songs.size === {12 + 25 * 3}', 60000):
-            await w.press('button', '^add music|^choose|^add a folder', True)
+            await w.press('button', ADD, True)
             await w.until(f'app.songs.size === {12 + 25 * 3}', 60000)
         total = await w.js('app.songs.size')
         if total != 87:
@@ -884,11 +930,212 @@ async def new_list(w):
     return True
 
 
+async def by_hand(w, slow=0):
+    """Everything that a hand can do with playlists, one after the other, and what the program has afterwards."""
+    patient = 2000 + 8 * slow
+
+    async def expect(words, test, part='Window'):
+        """`test` looks at the playlists of the program as {name: ids}, and at their names in order."""
+        start = time.monotonic()
+        while time.monotonic() - start < patient / 1000:
+            own = await w.own()
+            if test({one['name']: one['ids'] for one in own}, [one['name'] for one in own]):
+                await w.settle(500)
+                w.held('changes of playlists by hand')
+                return True
+            await asyncio.sleep(.03)
+        w.fault('lost change', f'{words}. The program has {str([(one["name"], len(one["ids"])) for one in own])[:200]}', part)
+        await w.settle(500)
+        return False
+
+    async def place(name):
+        return await w.find(LIST, called(name), True)
+
+    async def ids(rows):
+        return [(await w.js('text => hands.idsOf(text)', row['text']))[0] for row in rows]
+
+    async def type_name(words, end='Enter'):
+        if not await w.until('hands.naming()', 1500):
+            w.fault('lost press', 'the hand can’t type a name', 'Window')
+            return False
+        await w.keys.press('Control+a')
+        await w.keys.type(words)
+        if end:
+            await w.keys.press(end)
+        return True
+
+    if not await new_list(w):
+        return
+    w.log.append('three songs into it')
+    await w.open_list('All music')
+    await w.until('hands.rows().length > 5', patient)
+    rows = (await w.rows())[:4]
+    songs = await ids(rows)
+    for row in rows[:3]:
+        await w.carry(row, await place('Made by hand'), 3)
+    a, b, c, d = songs
+    await expect('three songs were carried to a new playlist', lambda own, _: own.get('Made by hand') == [a, b, c])
+
+    # In the list, with the hand and with the keys.
+    await w.open_list('Made by hand')
+    await w.until('hands.rows().length === 3', patient)
+    rows = await w.rows()
+    if len(rows) == 3:
+        w.log.append('the third song before the first')
+        await w.carry(rows[2], {'x': rows[0]['x'], 'y': rows[0]['top'] + rows[0]['h'] * .15})
+        if await expect('the third song was carried before the first', lambda own, _: own.get('Made by hand') == [c, a, b], 'Songs'):
+            rows = await w.rows()
+            w.log.append('click the first song, ⌥↓')
+            await w.mouse.click(rows[0]['x'], rows[0]['y'])
+            await w.keys.press('Alt+ArrowDown')
+            await expect('⌥↓ on the first song', lambda own, _: own.get('Made by hand') == [a, c, b], 'Songs')
+            w.log.append('Backspace, then ⌘Z')
+            await w.keys.press('Backspace')
+            await expect('Backspace on the second song', lambda own, _: own.get('Made by hand') == [a, b], 'Songs')
+            await w.keys.press('Control+z')
+            await expect('Undo after a song was taken out', lambda own, _: own.get('Made by hand') == [a, c, b])
+            # Three times at once. Each press counts, whatever the program is doing.
+            w.log.append('Backspace three times at once, then ⌘Z three times')
+            await w.mouse.click(rows[0]['x'], rows[0]['y'])
+            for _ in range(3):
+                await w.keys.press('Backspace')
+            await expect('Backspace three times', lambda own, _: own.get('Made by hand') == [], 'Songs')
+            for _ in range(3):
+                await w.keys.press('Control+z')
+            await expect('Undo three times', lambda own, _: own.get('Made by hand') == [a, c, b])
+
+    # Names.
+    async def rename(old, how):
+        at = await place(old)
+        if not at:
+            return w.fault('lost change', f'“{old}” isn’t in the sidebar', 'Window')
+        if how == 'double-click':
+            await w.mouse.dblclick(at['x'], at['y'])
+        else:
+            await w.press('button', '^more for ' + re.escape(old) + '$', True)
+            await w.press('menuitem', '^rename', True)
+    for how, new, end in [('double-click', 'Ünïcode <b>ليل</b> 🎧', 'Enter'), ('menu', 'Clicked away', None), ('double-click', 'Never', 'Escape')]:
+        old = 'Made by hand' if how == 'double-click' and end == 'Enter' else 'Ünïcode <b>ليل</b> 🎧' if how == 'menu' else 'Clicked away'
+        w.log.append(f'rename {old} with a {how}, end with {end or "a click on a song"}')
+        await rename(old, how)
+        if await type_name(new, end):
+            if not end and (rows := await w.rows()):
+                await w.mouse.click(rows[0]['x'], rows[0]['y'])
+            if end == 'Escape':
+                await asyncio.sleep(.2 + slow / 1000)
+            await expect(f'{old} was renamed with a {how}, {end or "then a click elsewhere"}', lambda own, _: (new in own) == (end != 'Escape') and (old in own) == (end == 'Escape'))
+
+    # Deleted, brought back in two ways, and the order of the playlists.
+    name = 'Clicked away'
+    before = [one['name'] for one in await w.own()]
+    for back in ['⌘Z', 'the list of deleted playlists']:
+        w.log.append(f'delete {name}, back with {back}')
+        await w.press('button', '^more for ' + re.escape(name) + '$', True)
+        await w.press('menuitem', '^delete', True)
+        if not await expect('a playlist was deleted', lambda own, _: name not in own):
+            break
+        if back == '⌘Z':
+            await w.keys.press('Control+z')
+            await expect('Undo after a playlist was deleted', lambda own, order: len(own.get(name) or []) == 3 and order == before)
+        else:
+            if not await w.press('button', '^bring back ' + name, True):
+                await w.press('button', '^deleted playlists', True)
+                await asyncio.sleep(.1)
+                await w.press('button', '^bring back ' + name, True)
+            await expect('a deleted playlist was brought back', lambda own, _: len(own.get(name) or []) == 3)
+    before = [one['name'] for one in await w.own()]
+    first, last = await place(before[0]), await place(before[-1])
+    if len(before) > 1 and first and last:
+        w.log.append('carry the last playlist before the first')
+        await w.carry(last, {'x': first['x'], 'y': first['top'] + 3})
+        await expect('the last playlist was carried before the first', lambda _, order: order == [before[-1], *before[:-1]])
+
+    # Without waiting for anything: a name, and songs into the new row at once.
+    w.log.append('New playlist, a name, Enter, and a song on it at once')
+    await w.open_list('All music')
+    await w.until('hands.rows().length > 5', patient)
+    rows = await w.rows()
+    await w.press('button', '^new playlist', True)
+    if await type_name('In a hurry'):
+        at = await w.until("name => hands.find('button|link', name, true)", 500, called('In a hurry'))
+        if at:
+            await w.carry(rows[3], at, 3)
+            await expect('a song was dropped on a playlist right after its name', lambda own, _: own.get('In a hurry') == [d])
+    # Escape makes none.
+    w.log.append('New playlist, Escape')
+    since = await w.mark()
+    await w.press('button', '^new playlist', True)
+    if await type_name('Nothing', 'Escape'):
+        await asyncio.sleep(.3)
+        if await w.sent(since, 'playlistMake'):
+            w.fault('nobody asked', 'Escape while the name of a new playlist is typed makes the playlist', 'Window')
+
+    # The order of the list is only another look at it. The songs of the playlist stay as they are.
+    await w.open_list(name)
+    if await w.press('button', '^order:', True):
+        w.log.append('another order, and then a song carried in it')
+        kept = next(one['ids'] for one in await w.own() if one['name'] == name)
+        await w.press('menuitemcheckbox|menuitem|menuitemradio', '^title', True)
+        await asyncio.sleep(.3 + 2 * slow / 1000)
+        await w.settle(500)
+        rows = await w.rows()
+        if len(rows) == 3:
+            words = await w.js('hands.message()')
+            await w.carry(rows[2], {'x': rows[0]['x'], 'y': rows[0]['top'] + 3})
+            await asyncio.sleep(.2 + slow / 1000)
+            if next(one['ids'] for one in await w.own() if one['name'] == name) != kept:
+                w.fault('lost change', 'a song that was carried in a list sorted by title changed the playlist', 'Songs')
+            elif await w.js('hands.message()') == words:
+                w.fault('says nothing', 'in a list sorted by title a song can’t be carried, and the window doesn’t say why', 'Songs')
+        await w.settle(500)
+
+
+async def lists(run, slow):
+    w = await Window(run, 'playlists by hand' + (f', answers after {slow} ms' if slow else '')).open(size=(1440, 900), slow=slow, songs=60)
+    try:
+        await by_hand(w, slow)
+    except Error as error:
+        w.fault('stopped', str(error)[:160], 'Shared')
+    finally:
+        await w.close()
+
+
+async def real_lists(run):
+    """The same with the real program. Then it is killed, and everything is there."""
+    root = tempfile.mkdtemp(prefix='break-hands-')
+    w = Window(run, 'real program, playlists by hand')
+    try:
+        songs_into(root, range(12))
+        await w.open(size=(1440, 900), root=root)
+        await w.press('button', ADD, True)
+        await w.until('app.songs.size === 12', 60000)
+        await w.js("app.change('playlistMake', {name: 'There before', ids: [...app.songs.keys()].slice(0, 9)})")
+        await by_hand(w)
+        want = shape_of(w.confirmed)
+        w.child.kill()
+        await w.child.wait()
+        with suppress(asyncio.TimeoutError):
+            await asyncio.wait_for(w.receiver, 5)
+        want = shape_of(w.confirmed)
+        await w.context.close()
+        await w.open(size=(1440, 900), root=root)
+        if shape_of(w.confirmed) != want:
+            w.fault('lost change', f'after a kill the playlists are {str(shape_of(w.confirmed))[:150]} and not {str(want)[:150]}', 'Music in')
+        else:
+            w.held('restarts after a kill with every confirmed change')
+        await w.settle(1500)
+    except (Error, asyncio.TimeoutError) as error:
+        w.fault('stopped', f'{type(error).__name__} {str(error)[:200]}', 'Shared')
+    finally:
+        await w.close()
+        shutil.rmtree(root, ignore_errors=True)
+
+
 # ---------- 6. quitting at the worst moment ----------
 
 async def quit_now(w, words, most=6000, part='Shared'):
     """Quits as the Mac does: it waits for the page as long as the page wants. Returns the answer of the page, or None."""
-    start = time.monotonic()
+    start, before = time.monotonic(), await w.js('hands.message()')
     answer = await w.js('most => Promise.race([decksBeforeQuit(), new Promise(done => setTimeout(done, most, "hangs"))])', most)
     took = time.monotonic() - start
     if answer == 'hangs':
@@ -896,7 +1143,7 @@ async def quit_now(w, words, most=6000, part='Shared'):
         return None
     if answer is False:
         words_now = await w.js('hands.message()')
-        if not words_now:
+        if not words_now or words_now == before:
             w.fault('says nothing', f'{words}: Decks stays open without a word', part, words)
         if await w.js('document.body.inert'):
             w.fault('hangs', f'{words}: Decks stays open, and the window can’t be used', part, words)
@@ -919,8 +1166,7 @@ async def quitting(run, case):
     w = await Window(run, f'quit: {case}').open(songs=200)
     try:
         await w.put(0, 1)
-        own = (await w.js('hands.truth()'))['playlists'][1]
-        place = await w.find('button', '^' + own['name'], True)
+        own = (await w.own())[1]
         add = lambda n: w.js("([key, id]) => { app.change('playlistAdd', {id: key, ids: [id]}).catch(() => {}) }", [own['key'], str(150 + n)])
         if case == 'a held Cue':
             at = await w.find('button', '^cue, deck a$', True)
@@ -1009,14 +1255,14 @@ async def real_quit(run):
     try:
         songs_into(root, range(6))
         await w.open(root=root)
-        await w.press('button', '^add music|^choose|^add a folder', True)
+        await w.press('button', ADD, True)
         await w.until('app.songs.size === 6', 60000)
         row = await w.put(0, 1)
         if not await w.loaded(0, row, 5000):
             return w.fault('wrong song', 'the real program didn’t load a song that was carried to a deck', 'Sound')
         await w.settle(600)
         songs_into(root, range(6, 46))
-        await w.press('button', '^add music|^choose|^add a folder', True)
+        await w.press('button', ADD, True)
         await asyncio.sleep(.6)
         at = await w.find('button', '^cue, deck a$', True)
         await w.mouse.move(at['x'], at['y'])
@@ -1045,7 +1291,7 @@ async def real_robot(run, seed, steps):
     try:
         songs_into(root, range(30))
         await w.open(root=root)
-        await w.press('button', '^add music|^choose|^add a folder', True)
+        await w.press('button', ADD, True)
         await w.until('app.songs.size === 30', 60000)
         await w.js("app.change('playlistMake', {name: 'Mine', ids: [...app.songs.keys()].slice(0, 9)})")
         await bot.play()
@@ -1089,7 +1335,7 @@ async def keyboard(run):
         for name in sorted(dark):
             w.fault('no ring', f'nobody sees that “{name}” has the keyboard', 'Shared', 'press Tab until it is there')
         for one in await w.js('hands.controls()'):
-            if one['role'] in ['button', 'slider', 'searchbox', 'listbox', 'combobox'] and not one['off'] and one['name'] not in reached and not re.search('deck', one['name'], re.I):
+            if one['role'] in ['button', 'slider', 'searchbox', 'listbox', 'combobox'] and not one['off'] and one['name'] not in reached and not one['row'] and not re.search('deck|^more for', one['name'], re.I):
                 # Rows of a group can share one stop: then the arrows go on from there.
                 if not any(part in one['name'] for part in reached):
                     w.fault('not by keyboard', f'Tab never reaches {one["role"]} “{one["name"][:40]}”', one['part'], 'press Tab')
@@ -1097,20 +1343,20 @@ async def keyboard(run):
         await w.until('app.ready', 5000)
         if not await go('^songs$'):
             return w.fault('not by keyboard', 'Tab never reaches the songs', 'Songs')
-        picked = 'hands.rows().find(row => row.picked)?.text'
-        first = await w.js(picked)
-        for _ in range(2):
-            await w.keys.press('ArrowDown')
-        await asyncio.sleep(.1)
-        second = await w.js(picked)
-        if first == second:
-            w.fault('not by keyboard', 'the arrows don’t choose another song', 'Songs', 'Tab to the songs, press ↓ twice')
-        else:
-            w.held('songs chosen with the arrows')
+        for key, most in [('ArrowDown', 12), ('ArrowUp', 5)]:
+            for n in range(1, most + 1):
+                await w.keys.press(key)
+            # The picked song is on the screen, and it is the right one.
+            want = await w.js('n => [...app.songs.keys()][n]', 12 if key == 'ArrowDown' else 7)
+            picked = await w.until("id => { const row = hands.rows().find(row => row.picked); return row && hands.idsOf(row.text).includes(id) }", 600, want)
+            if not picked:
+                w.fault('not by keyboard', f'{key} {most} times doesn’t show the right chosen song', 'Songs', f'Tab to the songs, press {key} {most} times')
+            else:
+                w.held('songs chosen with the arrows')
         for deck in [0, 1]:
             letter = 'AB'[deck]
             loads = lambda: w.until('deck => !!hands.truth().decks[deck]', 500, deck)
-            for way in ['Enter', 'Shift+Enter', 'Shift+ArrowRight' if deck else 'Shift+ArrowLeft', letter.lower(), str(deck + 1), 'button']:
+            for way in ['Shift+ArrowRight' if deck else 'Shift+ArrowLeft', 'Enter', 'Shift+Enter', letter.lower(), str(deck + 1), 'button']:
                 if way == 'button':
                     if await go(rf'(load|put).*(deck )?{letter}$|^{letter}$|load on deck {letter}', 40):
                         await w.keys.press('Enter')
@@ -1154,6 +1400,23 @@ async def keyboard(run):
                     break
             else:
                 w.held('knobs moved with keys')
+        # Somebody looks for the next song by its name while a deck plays for the room. No letter may touch that deck.
+        await w.until('hands.truth().decks[0]?.state === "playing"', 200) or await w.press('button', '^(play|pause), deck a$', True)
+        await asyncio.sleep(.2)
+        for words in ['late', 'nights', 'black', 'quiet', 'home', 'glow', 'dance']:
+            await w.open_list('All music')
+            await go('^songs$')
+            since = await w.mark()
+            await w.keys.type(words, delay=20)
+            await asyncio.sleep(.1)
+            touched = [f"{one['args']['press']} on deck {'AB'[one['args']['deck']]}" for one in await w.sent(since, 'mixPress')]
+            if touched:
+                typed = await w.js("document.querySelector('[type=search]')?.value")
+                w.fault('nobody asked', f'typing “{words}” in the list of songs sends {", ".join(touched)} while that deck plays, and the search has “{typed}”', 'Decks', f'a deck plays, a song is chosen in the list, type {words}')
+            else:
+                w.held('words typed in the list that no deck heard')
+            await w.press('searchbox', '^search', True)
+            await w.keys.press('Escape')
         # A button that isn't Play must do its own work with Space.
         if await go('^library$'):
             since = await w.mark()
@@ -1259,6 +1522,8 @@ def attacks(run, o):
     for count in [0, 1, 5000, 50000]:
         add('amount', f'{count} songs', lambda count=count: amount(run, count))
     add('names', 'names', lambda: names(run))
+    for wait in [0, 400]:
+        add('lists', f'playlists by hand {wait}', lambda wait=wait: lists(run, wait))
     for size, scale, folder, words in [((960, 560), 1, 'plain', '960x560'), ((1180, 760), 1, 'plain', '1180x760'), ((2560, 1440), 1, 'plain', '2560x1440'),
                                        ((1180, 760), 1, 'large', '1180x760 larger text'), ((960, 560), 1, 'large', '960x560 larger text'),
                                        ((720, 450), 2, 'plain', '1440x900 at 200 percent'), ((1280, 720), 2, 'plain', '2560x1440 at 200 percent')]:
@@ -1276,6 +1541,7 @@ def attacks(run, o):
             add('real', f'sorting {seed}', lambda seed=seed: sorting(run, seed))
             add('real', f'real robot {seed}', lambda seed=seed: real_robot(run, seed, o.steps))
         add('real', 'real quit', lambda: real_quit(run))
+        add('real', 'real lists', lambda: real_lists(run))
     elif o.only and 'real' in o.only:
         run.report.missing.setdefault('the real program (it isn’t built here)', 'not tried')
     return found
@@ -1338,6 +1604,24 @@ async def whole(o, engine, browser, made):
     return report
 
 
+def together(refs):
+    """All branches in one commit that no branch has, and what stands in the way of that."""
+    git = lambda *args: subprocess.run(['git', *args], cwd=HERE, capture_output=True, text=True)
+    at, words = refs[0], []
+    for ref in refs[1:]:
+        merged = git('merge-tree', '--write-tree', '--name-only', '--no-messages', at, ref)
+        tree, *files = merged.stdout.split('\n\n')[0].split()
+        if merged.returncode:
+            words.append(f'{ref} doesn’t fit with the ones before it in {", ".join(files) or merged.stderr.strip()[:200]}')
+            merged = git('merge-tree', '--write-tree', '--name-only', '--no-messages', '-X', 'theirs', at, ref)
+            if merged.returncode:
+                words[-1] += '. It is left out'
+                continue
+            tree = merged.stdout.split()[0]
+        at = git('-c', 'user.name=break_hands', '-c', 'user.email=break_hands@localhost', 'commit-tree', tree, '-p', at, '-p', ref, '-m', 'All parts together').stdout.strip()
+    return at, words
+
+
 def show(engine, report, faults):
     print(f'\n== {engine}: {report.count} attacks in {report.took:.0f} s, {len(faults)} faults')
     for what in sorted(faults.values(), key=lambda what: (what['part'], what['kind'])):
@@ -1353,9 +1637,9 @@ def show(engine, report, faults):
 def options():
     ask = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ask.add_argument('--mac', type=Path, default=HERE.parent, help='the folder `mac` to break')
-    ask.add_argument('--ref', default='', help='take the window of these branches from git: names with commas, or `all` for every pushed t3/mac-*')
+    ask.add_argument('--ref', default='', help='take the window of these branches from git: names with commas, `together` for all pushed t3/mac-* merged in one, or `all` for each of them and together')
     ask.add_argument('--browser', default='chromium,webkit')
-    ask.add_argument('--only', type=lambda text: text.split(','), help='robot, slow, refused, amount, names, sizes, keys, quit, real, and self: does it see a window that is broken on purpose?')
+    ask.add_argument('--only', type=lambda text: text.split(','), help='robot, slow, refused, amount, names, lists, sizes, keys, quit, real, and self: does it see a window that is broken on purpose?')
     ask.add_argument('--seeds', default='1-2', type=lambda text: [n for piece in text.split(',') for n in range(int(piece.split('-')[0]), int(piece.split('-')[-1]) + 1)])
     ask.add_argument('--steps', type=int, default=40)
     ask.add_argument('--part', default='1/1', help='2/3 is the second third of the work, for three machines')
@@ -1366,14 +1650,19 @@ def options():
     ask.add_argument('--once', action='store_true', help='don’t try each fault again')
     ask.add_argument('--say', action='store_true', help='print what the robot did')
     o = ask.parse_args()
-    if o.ref == 'all':
+    if o.ref in ['all', 'together']:
+        every = o.ref == 'all'
         names = subprocess.run(['git', 'for-each-ref', '--format=%(refname:short)', 'refs/remotes/origin/t3/mac-*'], cwd=HERE, capture_output=True, text=True, check=True).stdout.split()
         has = lambda ref: not subprocess.run(['git', 'cat-file', '-e', ref + ':mac/window/core.js'], cwd=HERE, capture_output=True).returncode
         o.ref = [ref for ref in names if '/mac-break' not in ref and has(ref)]
         o.ref.sort(key=lambda ref: ref != 'origin/t3/mac-app')
+        o.together = o.ref
+        # A branch without anything new in the window looks like the common state.
+        new = lambda ref: subprocess.run(['git', 'diff', '--quiet', f'{o.ref[0]}...{ref}', '--', 'mac/window', 'mac/tests/pretend.js'], cwd=HERE, capture_output=True).returncode
+        o.ref = [o.ref[0], *(filter(new, o.ref[1:]) if every else []), 'together']
         piece, pieces = map(int, o.part.split('/'))
         # Every machine needs the common state, to say what a branch changes.
-        o.ref = o.ref[:1] + o.ref[1:][piece - 1::pieces]
+        o.ref = o.ref[:1] + o.ref[1:][piece - 1::pieces] if every else o.ref
     else:
         o.ref = [ref for ref in o.ref.split(',') if ref]
     if o.shots:
@@ -1400,11 +1689,14 @@ async def main():
                 place.mkdir()
                 mac = o.mac
                 if ref:
+                    named, words = ref, []
+                    if ref == 'together':
+                        ref, words = together(o.together)
                     files = subprocess.run(['git', 'archive', ref, 'mac/window', 'mac/ui', 'mac/tests/pretend.js'], cwd=HERE.parents[1], capture_output=True, check=True).stdout
                     subprocess.run(['tar', '-x', '-C', place], input=files, check=True)
                     mac = place / 'mac'
                     commit = subprocess.run(['git', 'log', '-1', '--format=%h %s', ref], cwd=HERE, capture_output=True, text=True).stdout.strip()
-                    print(f'\n######## {ref}, {commit}')
+                    print(f'\n######## {named}, {commit}', *words, sep='\n   ')
                 (place / 'pages').mkdir()
                 made = folders(mac, place / 'pages')
                 reports = await asyncio.gather(*[whole(o, engine, browser, made) for engine, browser in browsers.items()])

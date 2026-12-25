@@ -15,7 +15,8 @@ window.hands = (() => {
   /* ---------- what the program was asked, and what it said ---------- */
 
   const truth = { songs: new Map(), playlists: [], deleted: [], state: null, found: null }
-  const asked = new Map(), ports = new Set(Object.values(webkit.messageHandlers))
+  // The Mac window has a port of its own, with single words. Nothing there reaches the program.
+  const asked = new Map(), ports = new Set(['library', 'choose', 'exportTo'].map(name => webkit.messageHandlers[name]).filter(Boolean))
   for (const port of ports) {
     const post = port.postMessage.bind(port)
     port.postMessage = raw => {
@@ -79,8 +80,8 @@ window.hands = (() => {
   const call = e => `${role(e) || e.tagName.toLowerCase()} "${short(name(e))}"`
 
   // Which part of the team an element belongs to: see mac/window/README.md.
-  const PARTS = [['.chan, .fader, #sound', 'Mixer'], ['.whole, .big, .zoom', 'Waveforms'], ['#in', 'Music in'], ['#out', 'Music out'],
-    ['#side, #screens, #top', 'Window'], ['#music', 'Songs'], ['#decks', 'Decks'], ['#say, #carried', 'Shared']]
+  const PARTS = [['.chan, .fader, #sound', 'Mixer'], ['.whole, .big, .zoom', 'Waveforms'], ['#in', 'Music in'], ['#out, #send', 'Music out'],
+    ['#side, #screens, #top, #decks .other', 'Window'], ['.pace', 'Decks'], ['#music', 'Songs'], ['#decks', 'Decks'], ['#say, #carried', 'Shared']]
   const part = e => PARTS.find(([where]) => e?.closest?.(where))?.[1] ?? 'Shared'
 
   // The piece of an element that can be seen, and whether scrolling can bring the rest.
@@ -121,11 +122,11 @@ window.hands = (() => {
       const box = seen(e), r = role(e)
       if (box.share < .3 || box.w < 3 || box.h < 3 || covers(e, box)) continue
       found.push({ role: r, name: name(e), off: !!e.disabled || e.getAttribute('aria-disabled') === 'true', x: box.left + box.w / 2, y: box.top + box.h / 2,
-        left: box.left, top: box.top, w: box.w, h: box.h, part: part(e) })
+        left: box.left, top: box.top, w: box.w, h: box.h, part: part(e), row: !!e.closest('[role=option]') })
     }
     return found.sort((a, b) => a.role < b.role ? -1 : a.role > b.role ? 1 : a.name < b.name ? -1 : a.name > b.name ? 1 : 0)
   }
-  const matches = (e, want, called) => role(e) === want
+  const matches = (e, want, called) => want.split('|').includes(role(e))
     && (called instanceof RegExp ? called.test(name(e)) : name(e) === called)
   hands.find = (want, called, regex) => {
     const test = regex ? new RegExp(called, 'i') : called
@@ -137,19 +138,30 @@ window.hands = (() => {
   }
   // A place to let go of a song: the name of the song on this deck. `app.piece` in core.js gives its pieces the class a or b.
   hands.deckPlace = deck => {
-    const pieces = Array.from(document.querySelectorAll(`#decks .name.${'ab'[deck]}, #decks .${'ab'[deck]}`)).filter(shown).map(seen).filter(box => box.w > 8 && box.h > 8)
+    const pieces = Array.from(document.querySelectorAll(`#decks .name.${'ab'[deck]}, #decks .${'ab'[deck]}`)).filter(shown).map(seen).filter(box => box.w > 8 && box.h > 8
+      && document.elementFromPoint(box.left + box.w / 2, box.top + box.h / 2)?.closest('#decks'))
     return pieces.length ? { x: pieces[0].left + pieces[0].w / 2, y: pieces[0].top + pieces[0].h / 2 } : null
   }
 
   /* ---------- the list ---------- */
 
   const listbox = () => document.querySelector('[role=listbox][aria-label="Songs"], [role=grid][aria-label="Songs"], [role=table][aria-label="Songs"]')
+  // A spot on a song where a press means the song itself: on its first words, and never on a button or a waveform.
+  function spot(e, box) {
+    const words = Array.from(e.querySelectorAll('*')).find(one => !one.children.length && one.textContent.trim() && !one.closest('button') && shown(one))
+    const at = words && seen(words), tries = at?.w > 4 && at.h > 4 ? [[at.left + Math.min(24, at.w / 2), at.top + at.h / 2]] : []
+    for (const y of [.5, .85, .15]) for (const x of [.3, .5, .15, .7, .05, .95]) tries.push([box.left + box.w * x, box.top + box.h * y])
+    return tries.find(([x, y]) => { const top = document.elementFromPoint(x, y); return top && e.contains(top) && !top.closest('button, canvas') })
+  }
   hands.rows = () => {
     const list = listbox()
     if (!list) return []
     return Array.from(list.querySelectorAll('[role=option], [role=row]')).filter(shown).map(e => ({ e, box: seen(e) }))
       .filter(({ box }) => box.share > .55).sort((a, b) => Math.abs(a.box.top - b.box.top) > 3 ? a.box.top - b.box.top : a.box.left - b.box.left)
-      .map(({ e, box }) => ({ text: e.textContent, name: name(e), picked: e.getAttribute('aria-selected') === 'true', x: box.left + Math.min(90, box.w * .3), y: box.top + box.h / 2 }))
+      .map(({ e, box }) => {
+        const at = spot(e, box)
+        return { text: e.textContent, name: name(e), picked: e.getAttribute('aria-selected') === 'true', free: !!at, x: at?.[0], y: at?.[1], top: box.top, h: box.h }
+      })
   }
   const open = () => typeof app === 'undefined' ? 'all' : app.open
   const words = () => {
@@ -195,12 +207,23 @@ window.hands = (() => {
       const all = new Map(ids.map(id => [truth.songs.get(id), id]))
       const stranger = rows.find(row => ![...all.keys()].some(song => song && row.text.includes(song.title) && row.text.includes(song.artist ?? '')))
       if (stranger) say(`“${short(flat(stranger.text), 40)}” isn’t in ${open() === 'all' ? 'the music' : 'this playlist'}${words() ? ` for “${short(words(), 20)}”` : ''}`)
-      else if (!sortedBy(rows)) say('the songs are in another order than in the program')
+      else if (!sortedBy(rows) && pieceOf(rows, [...ids].reverse()) < 0) say('the songs are in another order than in the program')
     }
     const count = flat(document.querySelector('#music')?.textContent).match(/([\d.,\u202f’]+) songs?\b/)
     if (count && rows.length && +count[1].replace(/\D/g, '') !== ids.length) say(`it says “${count[0]}”, and the program has ${ids.length}`)
     return faults
   }
+
+  // A field for the name of a playlist is open.
+  hands.naming = () => Array.from(document.querySelectorAll('input')).some(e => /^name of/i.test(name(e)) && shown(e))
+  function sidebar() {
+    const box = Array.from(document.querySelectorAll('[role=group]')).find(e => name(e) === 'Playlists' && shown(e))
+    if (!box || hands.naming()) return []
+    const rows = Array.from(box.querySelectorAll('[role=link]')).filter(shown).map(name), own = truth.playlists.filter(one => one.kind === 'own').map(one => flat(one.name))
+    return rows.length === own.length && rows.every((row, n) => row.startsWith(own[n])) ? []
+      : [{ kind: 'wrong list', what: `the sidebar has ${rows.length} playlists (“${short(rows.join(', '), 80)}”), the program has ${own.length} (“${short(own.join(', '), 80)}”)`, part: 'Window' }]
+  }
+  hands.sheets = () => Array.from(document.querySelectorAll(FLOATS)).filter(shown).map(e => `${role(e)} “${name(e)}”`)
 
   /* ---------- the decks and the knobs ---------- */
 
@@ -208,7 +231,7 @@ window.hands = (() => {
   hands.deckOf = deckOf
   const KNOBS = [[/^volume, deck/i, 'fader', 0], [/^(high|treble)/i, 'high', -1], [/^mid/i, 'mid', -1], [/^(low|bass)/i, 'low', -1], [/^filter/i, 'filter', -1],
     [/^(gain|trim)/i, 'gain', -1], [/^main/i, 'main', 0], [/^(headphones? volume|volume.*headphones?|headphones?$|phones)/i, 'phones', 0],
-    [/^(headphones? (mix|blend)|blend|cue mix)/i, 'blend', 0], [/^echo( amount)?$/i, 'echoAmount', 0], [/^reverb( amount)?$/i, 'reverbAmount', 0], [/^reverb length/i, 'reverbLength', 0]]
+    [/^(headphones? (mix|blend)|blend|cue mix|in the headphones)/i, 'blend', 0], [/^echo( amount)?$/i, 'echoAmount', 0], [/^reverb( amount)?$/i, 'reverbAmount', 0], [/^(reverb length|length of the reverb)/i, 'reverbLength', 0]]
   hands.knob = called => { const found = KNOBS.find(([test]) => test.test(called)); return found && { control: found[1], least: found[2] } }
   const value = e => e.getAttribute('aria-valuenow') !== null ? +e.getAttribute('aria-valuenow') : e.type === 'range' ? +e.value : null
   const range = e => [+(e.getAttribute('aria-valuemin') ?? e.min ?? 0), +(e.getAttribute('aria-valuemax') ?? e.max ?? 100)]
@@ -223,11 +246,14 @@ window.hands = (() => {
     for (const e of sliders()) {
       const called = name(e), deck = deckOf(called), knob = hands.knob(called)
       const say = what => faults.push({ kind: 'wrong knob', what: `${called} ${what}`, part: part(e) })
-      if (value(e) === null || Number.isNaN(value(e))) { say('has no value for a screen reader'); continue }
+      if (value(e) === null || Number.isNaN(value(e))) { if (deck === null || state.decks[deck]) say('has no value for a screen reader'); continue }
       if (/^tempo/i.test(called) && deck !== null && state.decks[deck]) {
         const [least, most] = range(e), percent = Math.max(Math.abs(least), Math.abs(most)) > 1.5
         const is = value(e) / (percent ? 100 : 1)
         if (Math.abs(is - state.decks[deck].tempo) > .0015) say(`shows ${is.toFixed(4)}, the program has ${state.decks[deck].tempo.toFixed(4)}`)
+      } else if (/^place in the song/i.test(called) && deck !== null && state.decks[deck]) {
+        const { position, seconds } = state.decks[deck]
+        if (Math.abs(value(e) - position) > 2 && Math.abs(value(e) - position) < seconds - 2) say(`says ${value(e)} s, the program is at ${position.toFixed(0)} s`)
       } else if (knob) {
         const all = state.controls[knob.control], has = Array.isArray(all) ? all[deck] : all
         if (has === undefined) continue
@@ -245,7 +271,8 @@ window.hands = (() => {
       const say = what => faults.push({ kind: 'wrong deck', what: `deck ${'AB'[deck]}: ${what}`, part: 'Decks' })
       const pieces = Array.from(document.querySelectorAll('#decks .name.' + 'ab'[deck])).filter(shown)
       const text = pieces.map(e => e.textContent).join(' ')
-      if (on && pieces.length && !text.includes(on.title)) say(`shows “${short(flat(text), 40)}”, the program has “${short(on.title, 40)}”`)
+      // The name of a song that is on its way stands there already.
+      if (on && pieces.length && !text.includes(on.title) && !app.loading?.[deck]) say(`shows “${short(flat(text), 40)}”, the program has “${short(on.title, 40)}”`)
       if (!on && before[deck] && text.includes(before[deck])) say('still shows a song that is gone')
       before[deck] = on?.title || null
       for (const e of document.querySelectorAll('button, [role=button]')) {
@@ -331,7 +358,7 @@ window.hands = (() => {
 
   /* ---------- all of it ---------- */
 
-  hands.look = () => [...list(), ...onDecks(), ...knobs(), ...places(), ...writing(), ...names()]
+  hands.look = () => [...list(), ...sidebar(), ...onDecks(), ...knobs(), ...places(), ...writing(), ...names()]
   // What is still wrong after this time. Right at once is the normal answer.
   hands.settle = async (most = 300) => {
     const start = now()
