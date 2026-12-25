@@ -1,41 +1,24 @@
-/* The sticks and the copy, at the bottom of the sidebar */
-#out { border-top: 1px solid transparent }
-#out svg { width: 18px; height: 18px; margin: 0 3px; flex: none; fill: none; stroke: var(--soft); stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round }
-#out .stick { display: flex; align-items: center }
-#out .stick .to { flex: 1; min-width: 0; height: 44px }
-#out .stick .to span { display: grid; min-width: 0 } #out .stick b { font-weight: 600 } #out .stick small { font-size: 12px; font-weight: 400; color: var(--soft) }
-#out .stick .eject { width: 32px; height: 32px; padding: 0; justify-content: center }
-#out .stick .eject svg { margin: 0 }
-#copying { margin: 6px 0 4px; padding: 10px; background: #fff; border-radius: 12px; box-shadow: 0 1px 3px #0000001c }
-#copying .what { font-weight: 600; overflow-wrap: anywhere } #copying .how { margin-top: 2px; color: var(--soft); font-size: 12px; overflow-wrap: anywhere; max-height: 40vh; overflow: auto }
-#copying .how:empty { display: none }
-#copying .bar { height: 4px; margin-top: 8px; border-radius: 2px; background: var(--over); overflow: hidden }
-#copying .bar i { display: block; height: 100%; background: var(--on); transform: scaleX(0); transform-origin: left }
-#copying .do { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 9px }
-#copying .do button { width: auto; height: 28px; padding: 0 11px; border-radius: 9px; background: var(--up); font-weight: 400 } #copying .do button:hover { background: var(--over) }
+/* Copy to a stick, at the bottom of the sidebar. It has the same height with a stick, without one, and during a copy. */
+#out { position: relative }
+#out #copy { height: 44px } #out #copy .two { flex: 1; min-width: 0; display: grid } #out #copy small { font-size: 12px; line-height: 15px; font-weight: 400; color: var(--faint) }
+/* The free space goes to a second line, which nobody sees, when it doesn't fit behind the name. */
+#out #copy small { display: flex; flex-wrap: wrap; max-height: 15px; overflow: hidden } #out #copy small span { max-width: 100%; white-space: pre }
+#out .icon { width: 18px; height: 18px; margin: 0 3px; stroke: currentColor; color: var(--soft) }
+#out #copy.in { padding-right: 34px } #out .eject { position: absolute; right: 4px; top: 8px; width: 28px; height: 28px; padding: 0; justify-content: center; border-radius: 9px } #out .eject .icon { margin: 0 }
+#copying { height: 44px; padding: 0 2px 2px 13px; align-content: center } #copying .line { margin-right: 10px }
+#out #copying button { width: auto; height: 24px; padding: 0 8px; border-radius: 9px; color: var(--soft) } #out #copying button:hover { background: #0000000a; color: var(--ink) }
+#out #copying .words { grid-area: 1 / 1 / 3 / 2; display: grid; gap: 0; width: 100%; height: auto; padding: 0; text-align: left; color: inherit; font-weight: 600 } #out #copying .words:hover { background: none }
 
-/* What to copy, and where to. It stands on the bottom, so the upper deck stays free as long as it can. */
-#send { position: fixed; z-index: 8; left: 226px; bottom: 10px; width: 400px; max-height: calc(100vh - 66px); display: flex; flex-direction: column; background: var(--float); border: 1px solid var(--line); border-radius: 14px; box-shadow: 0 16px 40px #0003; outline: none }
-#send header { display: flex; align-items: center; justify-content: space-between; padding: 14px 12px 6px 18px } #send h2 { font-size: 15px; letter-spacing: -.01em }
-#send .x { width: 28px; padding: 0; background: none; display: grid; place-items: center } #send .x:hover { background: var(--up) }
-#send .x svg { width: 18px; height: 18px; fill: none; stroke: var(--soft); stroke-width: 1.7; stroke-linecap: round }
-#send .body { overflow: auto; overscroll-behavior: contain; padding: 0 12px 10px; min-height: 0 }
-#send h3 { margin: 14px 6px 4px; font-size: 12px; font-weight: 500; color: var(--faint) }
-#send label { display: flex; align-items: center; gap: 10px; min-height: 32px; padding: 0 6px; border-radius: 9px } #send label:hover { background: var(--up) }
-#send input { width: 16px; height: 16px; margin: 0; padding: 0; flex: none; accent-color: var(--on) }
-#send .where label { padding: 7px 6px } #send .where span { display: grid; min-width: 0 } #send .where b { font-weight: 600 } #send .where small { font-size: 12px; color: var(--soft); overflow-wrap: anywhere }
-#send label:has(:disabled) { align-items: flex-start; background: none } #send label:has(:disabled) b { color: var(--soft) }
-#send .none { padding: 7px 6px; color: var(--soft) }
-#send .folder { margin: 4px 6px 0 }
+/* The dialog */
+#send .halves { display: grid; grid-template-columns: 1fr 1fr; gap: 28px } #send .halves > div { min-width: 0 } #send .halves h2 { margin-bottom: 6px }
+#send .job .line { grid-column: 1 / 3 } #send .job { column-gap: 0 }
 /* It ends in the middle of a row, which says that more of them follow. */
-#send .lists { max-height: 240px; max-height: calc(round(down, min(224px, 26vh), 32px) + 16px); overflow: auto; overscroll-behavior: contain }
-#send em { margin-left: auto; font-style: normal; color: var(--faint) }
-#send .plan { padding: 12px 6px 0 } #send .plan > * { padding: 3px 0 }
-#send .plan:not(:empty) { margin-top: 10px; border-top: 1px solid var(--line) }
-#send .problem { font-weight: 600 } #send .soft, #send details { color: var(--soft) } #send .goes { color: var(--ink); font-weight: 600 }
-#send summary { cursor: pointer; border-radius: 6px } #send summary:focus-visible { outline: 2px solid var(--head) }
-#send ul { margin: 4px 0 0; padding: 0 0 0 16px; list-style: none; max-height: 150px; overflow: auto; color: var(--soft); font-weight: 400 } #send li { padding: 1px 0; overflow-wrap: anywhere }
-#send .parts { align-items: flex-start; padding: 6px 0 }
-#send footer { display: flex; align-items: center; justify-content: space-between; gap: 14px; padding: 10px 12px 12px 18px; border-top: 1px solid var(--line) }
-#send .fit { color: var(--soft); font-size: 12px } #send .go { flex: none; height: 32px; padding: 0 14px; border-radius: 10px; background: var(--on); color: #fff; font-weight: 600 }
-@media (max-width: 1280px) { #send { left: 198px } }
+#send .ticks { max-height: 208px; overflow: auto; overscroll-behavior: contain; padding: 0 8px; margin: 0 -8px }
+#send .folder { margin-top: 8px } #send .none { margin-bottom: 4px }
+#send .plan, #send .end { display: grid; gap: 14px } #send .plan:empty { display: none } #send .halves ~ .plan { min-width: 0 }
+#send .sums { display: grid; gap: 8px; padding: 14px; border-radius: 12px; background: var(--side) }
+#send .sums > div { display: grid; grid-template-columns: 56px minmax(0, 1fr) auto; gap: 0 12px } #send .sums b { text-align: right; font-weight: 650 } #send .sums small { grid-area: 2 / 2 / 3 / 4; font-size: 12px; color: var(--faint) }
+#send .sums button { height: 20px; padding: 0 7px; font-size: 12px } #send .sums button:hover { background: var(--over) }
+#send .sums ul { grid-area: 2 / 2 / 3 / 4; margin: 2px 0 0; padding: 0; list-style: none; max-height: 150px; overflow: auto; overscroll-behavior: contain; font-size: 12px; color: var(--soft) } #send li { padding: 1px 0; overflow-wrap: anywhere }
+#send .alarm { overflow-wrap: anywhere } #send .alarm button { justify-self: start }
+#send > footer > p { min-width: 0; overflow-wrap: anywhere }

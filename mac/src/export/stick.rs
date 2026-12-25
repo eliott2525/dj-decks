@@ -210,8 +210,8 @@ impl Exports {
         if !self.is_there(place) {
             return if in_parts {
                 format!(
-                    "“{title}” was pulled out, and it has only a part of the songs. Put it in again and copy again: it goes \
-                     on where it stopped."
+                    "“{title}” was pulled out, and it has only a part of the songs. Put it in again, and the copy goes on \
+                     from there."
                 )
             } else {
                 gone(title, place)
@@ -230,7 +230,7 @@ fn gone(title: &str, place: &OnStick) -> String {
         true => "A player still finds on it what was there before.",
         false => "There is nothing on it for a player yet.",
     };
-    format!("“{title}” was pulled out. {has} Put it in again and copy again: it goes on where it stopped.")
+    format!("“{title}” was pulled out. {has} Put it in again, and the copy goes on from there.")
 }
 
 fn damaged(title: &str, many: usize) -> String {

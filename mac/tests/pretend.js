@@ -361,7 +361,7 @@
       await wait(150)
       for (const stage of ['Copying', 'Comparing']) {
         for (let part = 0; part < 20; part++) {
-          if (gone()) fail(`“${name}” was pulled out. ${stick.had ? 'A player still finds on it what was there before.' : 'There is nothing on it for a player yet.'} Put it in again and copy again: it goes on where it stopped.`)
+          if (gone()) fail(`“${name}” was pulled out. ${stick.had ? 'A player still finds on it what was there before.' : 'There is nothing on it for a player yet.'} Put it in again, and the copy goes on from there.`)
           if (run.stop && stage === 'Copying') return { stopped: true, name }
           if (run.stop) break
           progress(stage, Math.floor(more * part / 20), more)
