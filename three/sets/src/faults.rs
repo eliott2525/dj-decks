@@ -28,6 +28,8 @@ pub enum Fault {
     StopsAfterCard,
     /// One number of one piece is another one when it comes out of the cable.
     CableChanges,
+    /// Player B sends its pieces, and all of them are silent.
+    Mute,
     /// Player B never finds the mixer.
     NeverConnects,
     /// The mixer never says that a player is gone.
@@ -36,7 +38,7 @@ pub enum Fault {
 
 impl Fault {
     /// Every one, with its name and the check that has to find it.
-    pub const ALL: [(&str, Fault, &str); 23] = [
+    pub const ALL: [(&str, Fault, &str); 30] = [
         ("a leak of -120 dB through a closed slider", Fault::Inside(Way::PastTheSlider(1e-6)), check::LEAK),
         ("the same, 3.9 s late", Fault::Inside(Way::Late(1e-6, 187_200)), check::LEAK),
         ("the headphones in the room at -100 dB", Fault::Inside(Way::EarsIntoRoom(1e-5)), check::EARS),
@@ -58,6 +60,13 @@ impl Fault {
         ("a mixer that stops for ever", Fault::Stops, check::BLOCKS),
         ("a mixer that never comes back when its card was gone", Fault::StopsAfterCard, check::BLOCKS),
         ("one number that the cable changes", Fault::CableChanges, check::MADE),
+        ("a sound that begins with another delay", Fault::Inside(Way::BeginsWrong), check::RETURNS),
+        ("a dead right side in the room", Fault::Inside(Way::Dead(1)), check::SOUND),
+        ("a dead left side in the headphones", Fault::Inside(Way::Dead(2)), check::SOUND),
+        ("left and right changed over", Fault::Inside(Way::Sides), check::SOUND),
+        ("everything 1% too quiet", Fault::Inside(Way::Louder(0.99)), check::SOUND),
+        ("a hole of one block every ten seconds", Fault::Inside(Way::Clicks), check::SOUND),
+        ("a player that sends only silence", Fault::Mute, check::PLAYS),
         ("a player that never connects", Fault::NeverConnects, check::ARRIVES),
         ("a player that comes back after 0.9 s", Fault::Inside(Way::ComesLate), check::RECOVERY),
     ];

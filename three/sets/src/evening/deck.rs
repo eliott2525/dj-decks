@@ -4,6 +4,7 @@
 pub use crate::deck::Sound;
 
 use super::time::{MS, Threads, Ticks, US, nanos, some};
+use crate::plan::world::Deck;
 use crate::plan::{Drift, Life, Plan, Who};
 use crate::{PIECE, RATE};
 use mixer_core::{Channel, Frame, SILENCE};
@@ -21,7 +22,7 @@ pub struct Piece {
 }
 
 impl Piece {
-    fn new(number: u64, sound: Box<[Frame]>) -> Piece {
+    pub fn new(number: u64, sound: Box<[Frame]>) -> Piece {
         Piece { number, mark: Piece::sum(number, &sound), sound }
     }
 
@@ -45,6 +46,34 @@ pub enum Comes {
     Piece(Piece),
     /// The program ends, and everything that it had.
     Ends,
+}
+
+/// When each deck plays something, as the plan has it: a song that runs, and no hand on it. In a set without songs, a player
+/// makes sound for as long as it lives.
+pub fn plays(plan: &Plan) -> Vec<(Channel, f64, f64)> {
+    let mut all = Vec::new();
+    if plan.songs.is_empty() {
+        for (c, lives) in Channel::ALL.into_iter().zip(&plan.lives) {
+            all.extend(lives.iter().map(|life| (c, life.at, life.until)));
+        }
+        return all;
+    }
+    let mut since = [None; 2];
+    let mut look = |now: f64, plays: [bool; 2]| {
+        for ((c, since), plays) in Channel::ALL.into_iter().zip(&mut since).zip(plays) {
+            if plays {
+                since.get_or_insert(now);
+            } else if let Some(from) = since.take() {
+                all.push((c, from, now));
+            }
+        }
+    };
+    plan.follow(|world, _| {
+        let plays = |deck: &Deck| deck.sounds() && !deck.scratched() && !deck.is_still() && deck.left() > 0.1;
+        look(world.now, world.decks.each_ref().map(|deck| deck.as_ref().is_some_and(plays)));
+    });
+    look(plan.seconds, [false; 2]);
+    all
 }
 
 /// About two seconds of sound may wait.
