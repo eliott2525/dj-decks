@@ -124,7 +124,7 @@
     controls: { gain: [0, 0], low: [0, 0], mid: [0, 0], high: [0, 0], fader: [1, 0], cue: [0, 0], blend: 0, phones: .8, main: 1,
       filter: [0, 0], echo: [0, 0], reverb: [0, 0], echoAmount: 0, echoBeats: .5, reverbAmount: 0, reverbLength: .5 },
     meters: { channels: [0, 0], room: 0, phones: 0, roomHeld: 1, phonesHeld: 1 }, late: 0, slowest: 0, blocks: 0,
-    hear: null,
+    hear: null, recent: 0, times: { slowest: null, last: null, tookTooLong: 0, readyTooLate: 0, leftOut: 0, silent: 0 },
   }
   let opened = 0
   const never = channels => ({ room: null, phones: channels > 2 ? 'Outputs 1 and 2 always play the room here.' : null,

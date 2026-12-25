@@ -212,6 +212,19 @@ sounds.
   Mac, so a late answer doesn't count. output.alone says whether the word still
   counts, and output.never.phones and so on why this output can't do it, or
   null.
+- mixState.late counts the blocks of sound that came too late since the start,
+  each gap once. blocks counts all of them, slowest is the longest time that one
+  took as a part of its own length, and recent is the same for the last second
+  or two. From 1 on, a block is late.
+- mixState.times helps to find the cause. slowest is null or
+  {share,ms,frames,ago,decks,list,mixer}: how long the slowest block took, how
+  many seconds ago, and how many milliseconds of it each deck, the song in the
+  headphones and the mixer took. last is null or
+  {why,count,ms,frames,ago,playing}, about the last late one, with the number of
+  decks that played. The kinds are counted too. tookTooLong: the program needed
+  more time than the block lasts. readyTooLate: it was fast enough, but the Mac
+  called it too late. leftOut: the card went on without a block. silent: nobody
+  could make it, because the output was being changed.
 - When output is null and trouble isn't, an output was lost or didn't open.
   Both decks are paused, and only `"mixOutput"` opens one again.
   [What counts as lost](README.md#when-an-output-changes).
