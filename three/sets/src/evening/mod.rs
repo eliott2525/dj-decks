@@ -172,6 +172,7 @@ pub fn play<S: Sound>(
     // Two songs are on the decks, and two more may be on their way.
     let longest = plan.songs.iter().map(|song| song.seconds).fold(0.0, f64::max);
     judge.memory_may_move(10_000_000 + 4 * (longest * f64::from(RATE)) as u64 * 8);
+    judge.plays_until(nanos(plan.seconds));
     let mut evening = Evening {
         plan,
         seed,
