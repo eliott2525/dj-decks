@@ -96,13 +96,15 @@ def test_a_folder_without_songs_says_so(page):
     until(page, 'looks.length === 1')
     page.evaluate("""finish({ places: ['/m'], troubles: [
       { kind: 'file', place: '/m/a.ogg', why: "This is a kind of music file that we don't read: OGG." },
-      { kind: 'file', place: '/m/b.mp3', why: 'This file is damaged.' }] })""")
+      { kind: 'file', place: '/m/c.mp3', why: "This isn't music, or it is a kind of music file that we don't read." },
+      { kind: 'file', place: '/m/iCloud samples/Blink/b.mp3', why: 'This file is damaged.' }] })""")
     expect(page.locator('#first')).to_contain_text('Decks can’t use the files that it found.')
-    expect(said(page)).to_have_text('2 files can’t be used. “Folders” says why.')
+    expect(said(page)).to_have_text('3 files can’t be used. “Folders” says why.')
     page.locator('#first').get_by_role('button', name='Show why').click()
     dialog = page.get_by_role('dialog', name='Folders')
-    dialog.get_by_text('1 file · Damaged').click()
-    expect(dialog).to_contain_text('/m/b.mp3')
+    expect(dialog).to_contain_text('1 file · Damaged, or without music in it')
+    dialog.get_by_text('1 file · Damaged', exact=True).click()
+    expect(dialog).to_contain_text('/m/iCloud samples/Blink/b.mp3')
     expect(dialog).to_contain_text('It plays MP3, AAC, ALAC, FLAC, WAV and AIFF.')
 
 
@@ -168,8 +170,8 @@ def test_a_copy_to_a_stick_is_not_new_music(page):
     expect(page.locator('#progress')).to_be_hidden()
 
 
-@opens(before='pretend => { pretend.music.chosen = null }')
 def test_a_dismissed_panel_changes_nothing(page):
+    page.evaluate('() => { pretend.music.chosen = null }')
     lists = len(asked(page, 'list'))
     add(page).click()
     until(page, "pretend.asks.some(([op]) => op === 'choose')")
@@ -281,6 +283,7 @@ def test_a_song_without_a_file_is_taken_out_and_comes_back(page):
     page.evaluate("app.change('undo', {})")
     until(page, 'app.songs.has("6")')
     expect(dialog).to_contain_text('1 song without a file')
+    to_check(page, 2)
 
 
 def test_a_disk_that_is_away_is_not_a_wall_of_missing_songs(page):
@@ -342,7 +345,7 @@ def test_a_song_with_wrong_beats_opens_on_a_free_deck(page):
 
 def test_the_question_about_the_first_beat(page):
     doubt(page, '20', 'The first beat of the bar may be wrong.')
-    assert page.evaluate('app.doubts()') == ['3', '20']
+    until(page, 'app.doubts().join() === "3,20"')
     assert page.evaluate('app.doubt("20")') == 'Check first beat' and page.evaluate('app.doubt("21")') is None
     pop = question(page, '20')
     expect(pop).to_contain_text('Is the first beat of the bar right?')

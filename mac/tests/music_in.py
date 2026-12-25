@@ -58,7 +58,8 @@ def changed_meanwhile(root):
         (folder / f'{n:02}.wav').rename(folder / 'Moved' / f'{n:02}.wav')
     for n in cut:
         file = folder / f'{n:02}.wav'
-        file.write_bytes(file.read_bytes()[:9000])
+        # Long enough that each of them keeps a sound of its own.
+        file.write_bytes(file.read_bytes()[:60000])
     for n in renamed:
         (folder / f'{n:02}.wav').rename(folder / f'New name {n:02}.wav')
     answer = p.answer(number)
@@ -125,7 +126,9 @@ def killed_anywhere(root):
     music = places(p)
     assert [one['place'] for one in music['folders']] == [str(source.resolve())]
     assert sorted(Path(one['place']).name for one in music['files']) == ['12.wav', '13.wav'], music
-    # Nothing is new, so a start is silent.
+    # Nothing is new, so a start is silent. A file that was younger than 3 seconds at the last look is read once more.
+    time.sleep(3.5)
+    p.ask('continue', look=True)
     events = len(p.events)
     answer = p.ask('continue', look=True)
     assert answer['look']['new'] == 0 and not answer['look']['changed'], answer
@@ -233,7 +236,8 @@ async def owner(browser, root):
         await expect(page.locator('#first')).to_be_hidden()
         await page.locator('#folders').click()
         panel = page.locator('#have')
-        for words in ['1 file · In iCloud, and not on this Mac', '1 file · A kind of file that Decks can’t play', 'Set.m3u8 · 1 song']:
+        for words in ['1 file · In iCloud, and not on this Mac', '1 file · A kind of file that Decks can’t play',
+                      '1 file · Damaged, or without music in it', 'Set.m3u8 · 1 song']:
             await expect(panel).to_contain_text(words)
         await picture('troubles')
 
@@ -310,7 +314,12 @@ async def owner(browser, root):
         await expect(page.locator('#music')).to_contain_text('77', timeout=60000)
 
         # Without the AI model, nobody knows where the bar begins. The owner answers all questions about one song.
-        id = await page.evaluate("app.doubts().find(id => app.songs.get(id).grid && !app.songs.get(id).waiting)")
+        for _ in range(600):
+            id = await page.evaluate("app.doubts().find(id => app.songs.get(id).grid && !app.songs.get(id).waiting) ?? null")
+            if id:
+                break
+            await page.wait_for_timeout(100)
+        assert id, await page.evaluate("[...app.songs.values()].map(song => [song.title, song.waiting, song.grid, song.issues])")
         await page.evaluate("""id => {
           const at = document.createElement('button')
           at.id = 'at'
@@ -344,6 +353,8 @@ async def owner(browser, root):
 
     await session(browser, root, first)
     song(root / 'Records 2026', 77, 6)
+    # Six seconds are too short for beat lines.
+    song(root / 'Records 2026', 10, 20)
     await session(browser, root, again)
     print(f'The new window in {kind} with the real program: added, dropped, renamed, deleted, found, taken out, forgotten')
 

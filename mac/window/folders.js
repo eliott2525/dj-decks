@@ -102,7 +102,7 @@ app.part('folders', () => {
     }
     drawLine()
     drawCount()
-    if (gone.length && gone.join() !== before && !panel.isOpen()) ask()
+    if (gone.length && gone.join() !== before) ask()
     panel.draw()
     question.draw()
     if (doubts.join() !== asked) app.tell('doubts')
@@ -117,16 +117,24 @@ app.part('folders', () => {
     open.setAttribute('aria-label', all ? `Folders, ${count(all)} to check` : 'Folders')
   }
 
-  let asking = null
-  // Where the music is. Only one question at a time, because the program looks at every file for it.
+  let asking = null, afresh = false
+  // Where the music is. Only one question at a time, because the program looks at every file for it. What changed
+  // meanwhile may be missing in the answer, so then it asks once more.
   function ask() {
-    return asking ??= app.call('music').then(answer => {
+    if (asking) {
+      afresh = true
+      return asking
+    }
+    return asking = app.call('music').then(answer => {
       music = answer
       drawCount()
       drawFirst()
     }, error => { if (panel.isOpen()) app.say(error.message) }).then(() => {
       asking = null
       panel.draw()
+      if (!afresh) return
+      afresh = false
+      return ask()
     })
   }
 
@@ -181,7 +189,7 @@ app.part('folders', () => {
       if (found.new) said.push(`${songs(found.new)} added.`)
       else if (!bad.length) said.push(nothing)
       if (bad.length === 1) {
-        const why = reason(bad[0].why)
+        const why = reason(bad[0])
         said.push(`“${last(bad[0].place)}” can’t be used: ${why[0].toLowerCase() + why.slice(1)}.`)
       }
       else if (bad.length) said.push(`${files(bad.length)} can’t be used. “Folders” says why.`)
@@ -272,8 +280,11 @@ app.part('folders', () => {
     [/no sound|is empty/, 'Without any sound'],
     [/damaged|sample/, 'Damaged', 'Download or copy them again.'],
   ]
-  const kind = why => WHY.find(([sign]) => sign.test(why)) ?? [null, 'Can’t be used']
-  const reason = why => kind(why)[1]
+  // Its name says that Decks plays it, and what is in it doesn't.
+  const EMPTY = [null, 'Damaged, or without music in it', 'Download or copy them again.']
+  const kind = ({ why, place }) => /isn't music, or/.test(why) && /\.(mp3|m4a|aac|flac|wav|aiff?)$/i.test(place) ? EMPTY
+    : WHY.find(([sign]) => sign.test(why)) ?? [null, 'Can’t be used']
+  const reason = trouble => kind(trouble)[1]
 
   /* ---------- the questions about a song ---------- */
 
@@ -572,7 +583,7 @@ app.part('folders', () => {
     /* files that can't be used */
 
     function bad() {
-      const parts = [], unusable = groups(troubles.filter(one => one.kind === 'file'), one => reason(one.why))
+      const parts = [], unusable = groups(troubles.filter(one => one.kind === 'file'), reason)
       const playlists = groups(troubles.filter(one => one.kind === 'line'), one => one.place)
       const fold = (key, words, more, lines) => {
         const element = app.element('<details><summary></summary><ul></ul></details>')
@@ -594,7 +605,7 @@ app.part('folders', () => {
       }
       if (unusable.length) {
         parts.push(part('Files that Decks can’t use', '', unusable.map(([name, all]) =>
-          fold(name, `${files(all.length)} · ${name}`, kind(all[0].why)[2], all.map(({ place, why }) => [short(place), why])))))
+          fold(name, `${files(all.length)} · ${name}`, kind(all[0])[2], all.map(({ place, why }) => [short(place), why])))))
       }
       if (playlists.length) {
         parts.push(part('Playlist files with songs that aren’t there', '', playlists.map(([place, all]) =>
