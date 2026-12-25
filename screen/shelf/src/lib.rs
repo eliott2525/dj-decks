@@ -66,7 +66,8 @@ pub enum Step {
     /// Beats that came after `Open`: they were found (rule D8), or the file is now known to be the one that was analysed
     /// (rule D7). `first` is the same as in [`Opened`].
     Beats { bpm: f64, beats: Arc<Beats>, first: Option<u32> },
-    /// All of it is in memory. `whole` is false when it was cut or damaged, or the stick went.
+    /// All that can be read is in memory. `whole` is false when it stopped before the end of the song: the file was cut, or
+    /// the stick went. A song that is only damaged somewhere is whole, and silent there.
     End { whole: bool },
     /// With `true`, it can't come on the deck yet, because the songs before it still fill the memory (rule D12). With `false`,
     /// that is over. Only before `Open` or `Refused`.

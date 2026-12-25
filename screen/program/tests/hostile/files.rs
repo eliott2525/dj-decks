@@ -133,6 +133,41 @@ fn files_that_lie() {
     }
 }
 
+/// D9, D12: an MP3 that doesn't say its length, with 3 quiet seconds before a loud minute. By its first sound, it lasts ten
+/// times as long. The screen gets the real length when all of it was read, also when a frame in the middle is damaged.
+#[test]
+fn a_guessed_length_becomes_the_real_one() {
+    // An empty frame is silent, so nobody has to pack anything. Each has 1152 samples.
+    let frame = |bits: u8, bytes: usize| {
+        let mut frame = vec![0xff, 0xfb, bits << 4, 0x64];
+        frame.resize(bytes, 0);
+        frame
+    };
+    let many = |seconds: usize| seconds * 44_100 / 1152;
+    for damaged in [false, true] {
+        let mut frames = [vec![frame(1, 104); many(3)], vec![frame(14, 1044); many(60)]].concat();
+        if damaged {
+            let middle = frames.len() / 2;
+            frames[middle][4..36].fill(0xff);
+        }
+        let dir = folder(&format!("guessed-{damaged}"));
+        put(&dir, "a.mp3", &frames.concat());
+        let mut robot = Robot::start(&["--folder", &text(&dir)]);
+        robot.wait(300);
+        robot.lists();
+        assert!(outcome(&mut robot).1, "{}", robot.story());
+        let mut words = String::new();
+        for _ in 0..50 {
+            robot.wait(100);
+            words += &robot.state().at("/fault").to_string();
+        }
+        let seen = robot.state();
+        let (read, long) = (seen.number("/deck/read"), seen.number("/deck/length"));
+        assert!((62.0..64.0).contains(&read) && (long - read).abs() < 0.001, "damaged {damaged}: {read} of {long}");
+        assert!(!words.contains("Only a part"), "all of it was read: {words}");
+    }
+}
+
 /// D9, D12: a head that promises 13 hours before 5 seconds of sound. The file is small, so there is room for it. A program
 /// that records a stream writes such heads, and the size of the whole file is 33 bytes then.
 #[test]

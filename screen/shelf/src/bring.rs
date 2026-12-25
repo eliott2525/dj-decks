@@ -9,7 +9,6 @@ use crate::tags::Tags;
 use crate::{Opened, Step};
 use deck_catalogue::{Cover, Song};
 use deck_core::Track;
-use deck_decode::Outcome;
 use deck_load::{Identity, Load, Step as Loads};
 use decks_types::Grid;
 use decks_wave::Wave;
@@ -233,7 +232,8 @@ impl Coming {
                         unsure = identity == Identity::Unknown;
                         to.read(identity);
                     }
-                    Loads::End(outcome) => ended = Some((outcome == Outcome::default(), Instant::now())),
+                    // Damaged frames are silent, and all the others are at their place.
+                    Loads::End(outcome) => ended = Some((!outcome.cut, Instant::now())),
                     Loads::NoRoom(_) | Loads::Open(_) | Loads::Refused(_) => {}
                 }
             }
