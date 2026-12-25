@@ -17,7 +17,7 @@ extern void decks_request(const char *json, const char *selectedFolder);
 // The new page draws the whole window, also under the title bar. The old one can't.
 @property BOOL whole;
 @property(strong) NSEvent *press;
-@property(copy) NSString *view;
+@property(strong) NSString *view;
 @end
 
 static Decks *app;

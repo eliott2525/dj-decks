@@ -10,11 +10,11 @@ body { display: grid; grid-template: 46px auto minmax(0, 1fr) / 218px minmax(0, 
 #in, #out { padding: 0 8px }
 #side :is(button, .item) { display: flex; align-items: center; gap: 10px; width: 100%; background: none; color: inherit; height: 36px; padding: 0 10px; text-align: left; border-radius: 10px; font-weight: 600; flex: none; cursor: pointer }
 #side :is(button, .item):hover { background: #0000000a } #side :is([aria-pressed=true], [aria-current=true]) { background: #0000000f }
-#side em { font-style: normal; font-weight: 400; color: var(--faint); margin-left: auto } #side :is(button, .item):focus-visible { outline-offset: -2px }
+#side em { flex: none; white-space: nowrap; font-style: normal; font-weight: 400; color: var(--faint); margin-left: auto } #side :is(button, .item):focus-visible { outline-offset: -2px }
 #side svg { width: 18px; height: 18px; margin: 0 3px; flex: none; fill: none; stroke: var(--soft); stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round }
 .pl { position: relative } .pl .cut { flex: 0 1 auto }
 .quilt { display: grid; grid-template: repeat(2, 11px) / repeat(2, 11px); gap: 2px; width: 24px; height: 24px; flex: none; border-radius: 3px; overflow: hidden }
-.quilt:empty { background: #e4e4e7; border-radius: 6px } .quilt img { width: 11px; height: 11px; border-radius: 2px; object-fit: cover } .quilt img:only-child { width: 24px; height: 24px; border-radius: 6px }
+.quilt:empty { background: #00000012; border-radius: 6px } .quilt img { width: 11px; height: 11px; border-radius: 2px; object-fit: cover } .quilt img:only-child { width: 24px; height: 24px; border-radius: 6px }
 /* The button with the choices takes the place of the number while a hand is there. */
 #side .more { position: absolute; right: 4px; top: 4px; width: 28px; height: 28px; padding: 0 2px; opacity: 0; border-radius: 8px } #side .more svg { margin: 0; width: 24px; stroke-width: 2.4 } #side .more:hover { background: #00000012 }
 #side :is(.pl:hover .more, .more:focus-visible) { opacity: 1 } .pl:has(.more):hover em, .pl:has(.more:focus-visible) em { visibility: hidden }
