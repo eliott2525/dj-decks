@@ -79,7 +79,10 @@ def changed_meanwhile(root):
     assert {f'New name {n:02}' for n in renamed} <= there and {f'{n:02}' for n in moved} <= there, there
     missing = places(p)['missing']
     assert {one['id'] for one in missing} == {track['id'] for track in lost}
-    assert all(Path(one['places'][0]).parent == folder.resolve() and not one['away'] for one in missing), missing
+    # Where a song was cut, another one has its place now, so nobody knows where the old one was.
+    known = [one['places'][0] for one in missing if one['places']]
+    assert sorted(known) == sorted(str(folder.resolve() / f'{n:02}.wav') for n in deleted), missing
+    assert not any(one['away'] for one in missing), missing
     p.quit()
     print(f'Of 24 songs, 3 were deleted, 3 moved, 3 cut and 3 renamed while Decks prepared them. It told of {len(told)}, '
           'and the next look found each of them')
