@@ -3,14 +3,17 @@
 use super::chaos::{self, How};
 use super::{Hum, Night, play};
 use crate::RATE;
+use crate::deck::{Deck, Shelf};
 use crate::faults::Fault;
-use crate::plan::{What, Who};
+use crate::plan::{Life, Plan, Trouble, What, Who};
 use mixer_core::Channel;
+use std::sync::Arc;
 use std::time::Instant;
 
 pub const HELP: &str = "\
-sets evening [seed=1] [minutes=5] [often=60] [only=freeze:mixer] [fault=N] [sets=1] [--table]
+sets evening [seed=1] [minutes=5] [trouble=worst] [often=60] [only=freeze:mixer] [fault=N] [sets=1] [--table]
   Plays sets in which the hands and the failures do anything at any moment, with a calculated noise in place of music.
+  With trouble=none, random:6, worst, crash:a and so on, it is the set of a DJ, with songs and with the real players.
   often=N is failures an hour, and 0 none. only=KIND breaks one thing again and again. fault=N plants one mistake, and
   fault=list names them. --table prints each failure.";
 
@@ -38,12 +41,20 @@ fn what(text: &str) -> Option<What> {
 /// One set of chaos.
 pub fn one(seed: u64, seconds: f64, how: How, fault: Option<Fault>) -> Night {
     let plan = chaos::plan(seed, seconds, how);
-    let sound = |name: u64| move |life: &crate::plan::Life| Hum::new(seed ^ name ^ life.at.to_bits(), 0.8);
+    let sound = |name: u64| move |life: &Life| Hum::new(seed ^ name ^ life.at.to_bits(), 0.8);
     play(&plan, seed, fault, [sound(1), sound(2 << 32)])
 }
 
+/// The set of a DJ, with the engine of the players.
+pub fn dj(plan: &Plan, fault: Option<Fault>) -> Night {
+    let shelf = Shelf::new(&plan.songs);
+    let deck = |shelf: Arc<Shelf>| move |life: &Life| Deck::new(life, Arc::clone(&shelf)).expect("a plan that a deck can play");
+    play(plan, plan.seed, fault, [deck(Arc::clone(&shelf)), deck(shelf)])
+}
+
 pub fn run(args: &[String]) -> Result<bool, String> {
-    let (mut seed, mut minutes, mut how, mut fault, mut sets, mut table) = (1, 5.0, How::Often(60.0), None, 1, false);
+    let (mut seed, mut minutes, mut how, mut fault) = (1, 5.0, How::Often(60.0), None);
+    let (mut sets, mut table, mut trouble) = (1, false, None);
     for arg in args {
         let bad = || format!("'{arg}' can't be understood\n\n{HELP}");
         match arg.split_once('=') {
@@ -54,6 +65,7 @@ pub fn run(args: &[String]) -> Result<bool, String> {
                 let often = text.parse::<f64>().map_err(|_| bad())?;
                 how = if often > 0.0 { How::Often(often) } else { How::Calm };
             }
+            Some(("trouble", text)) => trouble = Some(text.parse::<Trouble>()?),
             Some(("only", text)) => how = How::Only(what(text).ok_or_else(bad)?),
             Some(("fault", "list")) => {
                 for (i, (name, ..)) in Fault::ALL.iter().enumerate() {
@@ -72,7 +84,10 @@ pub fn run(args: &[String]) -> Result<bool, String> {
     let mut right = true;
     for seed in seed..seed + sets {
         let begun = Instant::now();
-        let night = one(seed, minutes * 60.0, how, fault);
+        let night = match trouble {
+            Some(trouble) => dj(&Plan::make(seed, minutes, trouble), fault),
+            None => one(seed, minutes * 60.0, how, fault),
+        };
         let took = begun.elapsed().as_secs_f64();
         let is_right = night.verdict.is_right();
         right &= is_right;

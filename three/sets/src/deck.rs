@@ -228,7 +228,7 @@ pub struct Deck {
 }
 
 impl Deck {
-    /// The player as it is right after its start, with the first song on the deck. [`script::text`] says whether the real
+    /// The player as it is right after its start, with the first song on the deck. [`script::write`] says whether the real
     /// program would play this life at all.
     pub fn new(life: &Life, shelf: Arc<Shelf>) -> Deck {
         let engine = Engine::with_key_lock_state(RATE, Some(stretch_own::make), true);

@@ -63,7 +63,7 @@ pub fn length(life: &Life) -> Nanos {
     nanos(life.until - life.at)
 }
 
-/// The life as the player program understands it after it has read [`text`].
+/// The life as the player program understands it after it has read what [`write`] gave.
 pub fn lines(life: &Life) -> Vec<Line> {
     // The track follows a hand for a moment after it lets go.
     let hands_off = length(life).saturating_sub(HANDS_OFF);
@@ -105,7 +105,7 @@ pub fn lines(life: &Life) -> Vec<Line> {
 }
 
 /// The script. The error says which step the player program would refuse, and why.
-pub fn text(life: &Life, songs: &[Song]) -> Result<String, String> {
+pub fn write(life: &Life, songs: &[Song]) -> Result<String, String> {
     let mut text = String::new();
     let mut loaded: Vec<usize> = Vec::new();
     // Until when the top and the edge of the wheel are in use.
@@ -199,7 +199,7 @@ mod tests {
     #[test]
     fn numbers_are_read_again_as_they_were() {
         let life = life(&[(12.3, Do::Tempo(0.1 + 0.2)), (20.0, Do::Jump(-1.0 / 3.0)), (30.7, Do::Load(1))]);
-        let text = text(&life, &songs(2)).unwrap();
+        let text = write(&life, &songs(2)).unwrap();
         let lines: Vec<Vec<&str>> = text.lines().map(|line| line.splitn(3, ' ').collect()).collect();
         for (line, step) in lines.iter().zip(&life.steps) {
             assert_eq!(line[0].parse::<f64>().unwrap().to_bits(), (step.at - life.at).to_bits());
@@ -221,14 +221,14 @@ mod tests {
             (vec![(12.0, Do::Scratch(2.0, 100.0, 2.0)), (13.0, Do::Scratch(1.0, 100.0, 2.0))], "only one"),
             ((0..21).map(|n| (12.0 + n as f64, Do::Load(n))).collect(), "at most 20"),
         ] {
-            let said = text(&life(&steps), &songs).unwrap_err();
+            let said = write(&life(&steps), &songs).unwrap_err();
             assert!(said.contains(why), "{said}");
         }
         // The top and the edge are two places, and twenty songs are allowed.
         let both = [(12.0, Do::Scratch(2.0, 100.0, 2.0)), (13.0, Do::Edge(1.0, 100.0, 2.0))];
-        assert!(text(&life(&both), &songs).is_ok());
+        assert!(write(&life(&both), &songs).is_ok());
         let twenty: Vec<_> = (0..40).map(|n| (12.0 + n as f64, Do::Load(n % 20))).collect();
-        assert!(text(&life(&twenty), &songs).is_ok());
+        assert!(write(&life(&twenty), &songs).is_ok());
     }
 
     #[test]

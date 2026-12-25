@@ -16,8 +16,10 @@ pub mod evening;
 pub mod faults;
 pub mod judge;
 pub mod plan;
+pub mod same;
 pub mod script;
 pub mod songs;
+pub mod stick;
 
 /// Frames per second of everything here.
 pub const RATE: u32 = 48_000;
