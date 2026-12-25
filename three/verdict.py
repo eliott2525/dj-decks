@@ -386,6 +386,8 @@ class Evening:
                 return "planned"
         # A player that starts or ends, and a mixer that starts.
         moments = self.mixers + [moment for life in self.lives.get(what, ()) for moment in life]
+        # Its sound ends when its script does. The program may need a little longer.
+        moments += [life["until"] for life in self.plan["lives"].get(what, ())]
         if any(-0.05 <= at - moment and since - moment <= BACK for moment in moments):
             return "planned"
         return None

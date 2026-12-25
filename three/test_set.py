@@ -122,6 +122,19 @@ class Verdicts(unittest.TestCase):
             event["look"]["left_out"] = 7
         self.assertEqual(wrong(plan, events), {})
 
+    def test_a_player_that_needs_time_to_end(self):
+        plan = small.plan(SONGS, 60)
+        for since, right in [(59.99, True), (58.5, False)]:
+            events = [event for event in evening(plan) if event["at"] < 60]
+            for event in self.seen(events, since, 60):
+                event["look"]["players"][1] |= {"state": "stopped", "stops": 1}
+            look = next(event for event in reversed(events) if event["what"] == "seen")["look"]
+            look = {**look, "players": [look["players"][0], {**look["players"][1], "state": "stopped", "stops": 1}]}
+            events += [{"at": 60.02, "what": "seen", "life": 1, "look": look}]
+            events += [{"at": 60.09, "what": "ends", "who": who, "life": 1, "how": "end", "code": 0} for who in ("A", "B", "mixer")]
+            events.append({"at": 60.1, "what": "end", "whole": True})
+            self.assertEqual(wrong(plan, events) == {}, right, since)
+
     def test_a_short_standstill_excuses_no_long_silence(self):
         stands = lambda at, late=0.0051: {"at": at, "what": "stands", "cpu": 0, "late": late}
         plan = small.plan(SONGS, 60)
