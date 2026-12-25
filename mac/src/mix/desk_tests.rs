@@ -1014,6 +1014,9 @@ mod attack;
 #[path = "pull_the_cable.rs"]
 mod pull_the_cable;
 
+#[path = "break_all.rs"]
+mod break_all;
+
 /// The outputs of the Mac, with a pretend CoreAudio below them.
 #[cfg(target_os = "linux")]
 #[path = "sound_tests.rs"]
