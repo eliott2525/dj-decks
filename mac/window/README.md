@@ -51,6 +51,7 @@ A part makes its own elements, in its own place, and never touches those of anot
 - `app.browse(key)`, `app.show(view)`, `app.refresh()`, `app.say(words)`, `app.call(op, args)`.
 - `app.carry(event, {ids, items, from, label})` at a `pointerdown` takes songs into the hand. `app.receive(element, {over, leave, drop})` makes a place for them.
 - `app.about(id)` opens what the library knows of one song, with its key to correct, and its file to find when it is missing.
+- `app.doubts()` gives the songs that Decks isn't sure about, in the order of the library. `app.doubt(id)` is the question in short words for a `.note`, or null. `app.question(id, element)` opens it at that element, and closes it with a second call. `app.on('doubts')` says that there are others.
 - `app.first` is the element that takes the place of the list while there are no songs. It shows and hides itself.
 - `app.control(show, send)` for a knob or fader: the hand always wins against an older answer.
 
