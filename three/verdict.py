@@ -165,7 +165,9 @@ class Evening:
             if changed(lambda look: look["players"][player]["connections"]):
                 one.proof = True
             elif f"player {one.who}" not in self.missing(first) and any(a <= one.begins < b for a, b in self.lives[one.who]):
-                one.proof = False
+                # A cable that is out until the end of the set never connects again.
+                gone = any(at["look"]["players"][player]["state"] != "playing" for at in after)
+                one.proof = gone and self._until(one) > self.end - BACK
         if one.kind in ("card", "card_stalls") and first:
             if changed(lambda look: look["losses"]) or any("the sound card" in self.missing(at) for at in after):
                 one.proof = True

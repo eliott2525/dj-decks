@@ -132,6 +132,15 @@ class Verdicts(unittest.TestCase):
             found = wrong(self.PLAN, events)
             self.assertIn(text, found["After each repair, everything is there again"].measured)
 
+    def test_a_cable_that_is_out_until_the_end(self):
+        plan = small.plan(SONGS, 30, small.failure(20, "cable", "A", 10))
+        for state, right in [("stopped", True), ("playing", False)]:
+            events = evening(plan)
+            for event in self.seen(events, 20, 31):
+                event["look"]["players"][0].update(state=state, stops=1, connections=1)
+            found = verdict.judge(plan, events)[1][1]
+            self.assertEqual(found.right, right, found)
+
     def test_a_mixer_that_wakes_up_while_nobody_hears_the_hands(self):
         hands, freeze = small.failure(10, "hands", None, 8), small.failure(12, "freeze", "mixer")
         for failures, until, right in [([hands, freeze], 18.2, True), ([hands, freeze], 20, False), ([hands], 18.2, False)]:
