@@ -48,7 +48,13 @@ setInterval(() => {
   const list = document.getElementById('list').getBoundingClientRect(), seen = Array.from(document.querySelectorAll('.row'), row => [row, row.getBoundingClientRect()])
     .filter(([, box]) => box.top >= list.top && box.bottom <= list.bottom).sort(([, a], [, b]) => a.top - b.top)
   if (seen.length) at.song = middle(seen[0][0])
-  out.postMessage(JSON.stringify({ view: app.view, open: app.open, size: [innerWidth, innerHeight], presses, at, rate,
+  const effects = document.querySelector('[aria-controls=effects]')
+  if (effects) at.Effects = middle(effects)
+  // A place in the top edge with nothing to press near it.
+  const free = x => !document.elementFromPoint(x, 12)?.closest('button, input, select, label, canvas, a, [role], [tabindex], #say, #side')
+  for (let x = innerWidth - 40; x > 40 && !at.empty; x -= 20) if ([-40, -20, 0, 20, 40].every(n => free(x + n))) at.empty = [x, 12]
+  out.postMessage(JSON.stringify({ view: app.view, open: app.open, size: [innerWidth, innerHeight], presses, at, rate, effects: document.body.classList.contains('more'),
+    notice: !document.getElementById('say').hidden,
     playing: [0, 1].filter(n => app.moving(n)).length,
     lists: app.playlists.map(one => [one.name, one.ids.length]), carrying: document.body.classList.contains('carrying'),
     typing: document.activeElement.matches('input'), shell: pretend.shell }))
@@ -197,7 +203,7 @@ rate() { sleep 2.2; echo "Pictures a second, $1: $(ask "s['rate']")"; }
 rate "two decks"
 shot two
 if moved "the sidebar" 130 20; then result "the top of the sidebar moves the window" yes; else result "the top of the sidebar moves the window" NO; fi
-if moved "the top bar" 420 12; then result "the empty top bar moves the window" yes; else result "the empty top bar moves the window" NO; fi
+if moved "the top bar" $(at empty); then result "the empty top bar moves the window" yes; else result "the empty top bar moves the window" NO; fi
 hand click $(at Library)
 check "a click on Library in the title bar opens it" "s['view'] == 'music'"
 if moved "the button" $(at Library) still; then result "a button in the title bar doesn’t move the window" yes; else result "a button in the title bar doesn’t move the window" NO; fi
@@ -217,15 +223,27 @@ wait
 check "a song in the hand of a Mac goes into a playlist" "dict(s['lists'])['Warm-up'] == 41"
 hand key 6 command
 check "Command-Z takes it out again, once" "dict(s['lists'])['Warm-up'] == 40 and dict(s['lists'])['Friday at the Cellar'] == 24"
+# A notice lies over the top bar for four seconds.
+true_soon "not s['notice']" || true_soon "not s['notice']"
 before=$(bounds)
-hand double 420 12
+hand double $(at empty)
 sleep 1.5
 echo "A double click: from $before to $(bounds)"
 if [[ $before != "$(bounds)" ]]; then result "a double click on the top edge zooms" yes; else result "a double click on the top edge zooms" NO; fi
 shot zoomed
+hand click $(at Effects)
+check "Effects opens a line of its own" "s['effects']"
 if quit; then result "it quits" yes; else result "it quits" NO; fi
 start
 check "after a restart the same screen is there" "s['view'] == 'one'"
+check "after a restart the line of the effects is still open" "s['effects']"
+shot effects
+hand click $(at Effects)
+check "a click closes it" "not s['effects']"
+check "and the same screen is still there" "s['view'] == 'one'"
+quit
+start
+check "after a restart it is still closed" "not s['effects'] and s['view'] == 'one'"
 echo "Window after the restart: $(bounds)"
 quit
 exit $missed
