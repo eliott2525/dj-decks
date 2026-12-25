@@ -67,6 +67,10 @@ BEFORE = 2.0
 STUCK = 5.0
 # So long after it was chosen, a song is surely read, and the one before is forgotten.
 SETTLED = 15.0
+# With less room than this on the disk of the computer the set ends early, before the tapes of the mixer have filled it.
+ROOM = 1 << 30
+# How often it says that it still plays.
+SAYS = 600
 # How much room there is for logs, on a disk that is easily filled.
 LOGS = 4 << 20
 
@@ -165,6 +169,7 @@ class Set:
         # When something was last repaired or started. Until some time after that, nobody can expect anything.
         self.repaired = 0.0
         self.busy = []
+        self.full = None
         self.why = None
 
     def _sizes(self):
@@ -345,9 +350,8 @@ class Set:
                 self.ended(who, "alone" if early or who == "mixer" else "end")
                 if early or who == "mixer":
                     return f"{self.name(who)} ended with {code}, and nobody had planned it"
-        for who, problem in [("The hands", self.hands.problem), *self.watchers]:
-            if problem:
-                return problem
+        if problem := self.hands.problem or self.full:
+            return problem
         # What fails now. A player that is away for an hour excuses nobody else.
         failing = {one["who"] or one["what"] for one in self.active.values() if one["what"] not in ("stick", "disk")}
         if self.log.now() - self.repaired < STUCK or failing - {"A", "B"}:
@@ -393,7 +397,6 @@ class Set:
                  piece=PIECE, late=LATE, drift=self.drift)
         self.hands = Hands(os.path.join(self.at, "hands"), plan["turns"], self.log)
         self.moved, self.heard = (None, 0.0), {"A": 0.0, "B": 0.0}
-        self.watchers = []
         self.over = threading.Event()
         threads = [threading.Thread(target=one, daemon=True) for one in (self._samples, self._computer)]
         for one in [self.hands, *threads]:
@@ -445,7 +448,14 @@ class Set:
 
     def _samples(self):
         with open(os.path.join(self.folder, "samples.jsonl"), "w", buffering=1) as file:
+            says = SAYS
             while not self.over.wait(1):
+                free = shutil.disk_usage(self.folder).free
+                if free < ROOM:
+                    self.full = f"Only {free / 1e9:.1f} GB are free on the disk"
+                if self.log.now() >= says:
+                    print(f"{verdict.clock(says)} are played. {free / 1e9:.1f} GB are free on the disk.", flush=True)
+                    says += SAYS
                 for who in list(self.running):
                     seen, at = watch.look(self.programs[who].process.pid), self.log.now()
                     if not seen:
@@ -544,6 +554,7 @@ def main():
     parser.add_argument("--no-replay", action="store_true", help="doesn't play again what the mixer has kept")
     parser.add_argument("--keep", help="keeps everything in a new folder. That is 5.4 GB for each hour")
     parser.add_argument("--json", help="writes the results as JSON")
+    parser.add_argument("--events", help="copies plan.json, events.jsonl and samples.jsonl into this new folder, also when something went wrong")
     options = parser.parse_args()
     if options.build:
         build()
@@ -590,6 +601,11 @@ def main():
             with open(options.json, "w") as file:
                 json.dump({"checks": [check._asdict() for check in checks], "table": verdict.table(failures).splitlines()}, file, indent=1)
     finally:
+        if options.events:
+            os.makedirs(options.events)
+            for name in ("plan.json", "events.jsonl", "samples.jsonl"):
+                if os.path.exists(path := os.path.join(guard.folder, name)):
+                    shutil.copy(path, options.events)
         guard.end()
     answers = [check.right for check in checks]
     print("\nNothing was played, and no real device was used.")

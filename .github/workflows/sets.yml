@@ -182,7 +182,7 @@ jobs:
       - name: Play it
         run: |
           code=0
-          python3 three/set.py --no-build --mount --json real.json seed=${{ matrix.set.seed }} minutes=${{ matrix.set.minutes }} trouble=${{ matrix.set.trouble }} 2>&1 | tee real.txt || code=$?
+          python3 three/set.py --no-build --mount --json real.json --events events seed=${{ matrix.set.seed }} minutes=${{ matrix.set.minutes }} trouble=${{ matrix.set.trouble }} 2>&1 | tee real.txt || code=$?
           { echo '```'; cut -c1-1500 real.txt; echo '```'; } >>"$GITHUB_STEP_SUMMARY"
           [ $code = 3 ] && echo "::warning::This computer was too busy to judge all of it" && exit 0
           exit $code
@@ -193,4 +193,5 @@ jobs:
           path: |
             real.txt
             real.json
+            events
           retention-days: 14
