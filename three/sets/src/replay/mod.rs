@@ -293,7 +293,7 @@ impl std::fmt::Display for Found {
             if sent.late_hands > 0 {
                 writeln!(
                     f,
-                    "    {} times the hand on the wheel was read too late: no processor was free",
+                    "    {} times the hand on the wheel was read more than 1 ms late, and counted with the next block",
                     sent.late_hands
                 )?;
             }
