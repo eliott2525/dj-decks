@@ -28,6 +28,7 @@ impl Sent {
             Why::Hole => "hole",
             Why::Stood => "stood",
             Why::Busy => "busy",
+            Why::Loads => "loads",
         };
         let late = |what: String, late: &Late| json!([late.at, what, late.frames, why(late.why)]);
         json!({
@@ -106,6 +107,7 @@ impl std::fmt::Display for Sent {
                 Why::Hole => "blocks were left out just then",
                 Why::Stood => "a processor stood still just then",
                 Why::Busy => "all processors were taken",
+                Why::Loads => "the other song played on until this one came from the stick",
             };
             writeln!(f, "    {:?} at {:.3} s counted {:.1} ms too late: {why}", step.what, step.at, ms(late.frames))?;
         }

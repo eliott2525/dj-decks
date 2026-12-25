@@ -13,6 +13,9 @@
 //! that count in it. When the thread that reads the hand sleeps for longer than that, what the hand did since then counts
 //! with the next block. Nothing shows that, so it is found by trying too.
 //!
+//! And a song that is loaded comes when it was read from the stick. If another one plays then, it plays on until that moment.
+//! That is found by trying too, up to 0.2 s, and told.
+//!
 //! What moves a press after a hole? **When blocks were left out, the player holds every press back until four blocks in a row
 //! agree about the new time, so a press right before or after a hole counts up to 15 ms after the end of the hole, and from
 //! the fifth block on every press counts at its moment again.** The calculated deck does the same, so this explains itself.
@@ -64,6 +67,8 @@ const AROUND: f64 = 0.005;
 const TURNS: f64 = 0.02;
 /// After a hole, a press can count so late: the player waits for four blocks, and then the next one gets it.
 const HELD: f64 = 6.0 * BLOCK;
+/// So many frames after its moment a song may come from the stick. That is 0.2 s.
+const LOADS: i64 = RATE as i64 / 5;
 /// So many frames, 2 ms, a thread can wake up late without anything that others see.
 const AWAKE: u64 = RATE as u64 / 500;
 /// The first sound of the calculated deck is looked for this many frames after the one of the player.
@@ -78,6 +83,8 @@ pub enum Why {
     Stood,
     /// Other programs had taken all processors, as the plan wanted it.
     Busy,
+    /// Another song was loaded while one played, and that one only stops when the new one is there.
+    Loads,
 }
 
 /// Something that a hand did and that counted too late.
@@ -780,8 +787,10 @@ impl Comparing {
             // until four blocks agree about the new time. Or its hand was brought so late that the block was already made: then
             // it counts at the beginning of the next one.
             let counted = counts(&step).saturating_add_signed(later);
-            let Some(why) = self.why(pressed.min(counted_at), pressed.max(counted_at), around) else { continue };
-            if why != Why::Hole && (later < 0 || (counted + 2) % PIECE as u64 > 4) {
+            let loads = matches!(step.what, Do::Load(_)) && (1..=LOADS).contains(&later);
+            let why = self.why(pressed.min(counted_at), pressed.max(counted_at), around);
+            let Some(why) = why.or(loads.then_some(Why::Loads)) else { continue };
+            if why != Why::Hole && !loads && (later < 0 || (counted + 2) % PIECE as u64 > 4) {
                 continue;
             }
             for more in [0, 1, -1, 2, -2] {
