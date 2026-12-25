@@ -396,7 +396,8 @@ class Set:
         if self.log.now() - max(self.moved[1], self.repaired) > STUCK:
             return "The mixer makes no sound any more"
         for who in "AB":
-            if self.log.now() - max(self.heard[who], self.repaired) > STUCK:
+            # A mixer that has stopped answering says nothing about the players.
+            if self.log.now() - max(self.heard[who], self.repaired) > STUCK and self.log.now() - at < 1:
                 return f"Nothing comes from player {who} any more"
         return None
 

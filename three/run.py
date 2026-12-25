@@ -111,7 +111,11 @@ def short_freezes(mixer, wanted=4, most=20):
 def demonstration(setup, results):
     """Breaks and repairs everything once. Gives the moments, for the checks."""
     step, mixer, a, b = results.step, setup.mixer, setup.players["A"], setup.players["B"]
-    t, seen = {}, {}
+    t, seen = {}, {"told": [[]]}
+
+    def told():
+        # What this mixer says about itself, and when.
+        seen["told"][-1].append((now(), mixer.look()))
 
     def state(name):
         return mixer.look()["players"]["AB".index(name)]
@@ -126,6 +130,7 @@ def demonstration(setup, results):
     step("The mixer starts. Both sliders are up, and the headphones listen to B.")
     mixer.turn(a=1, b=1, cue_b=1, main=1, phones=1)
     mixer.start()
+    told()
     step("Both players start, each one with its own stick.")
     a.start()
     b.start()
@@ -197,6 +202,7 @@ def demonstration(setup, results):
     time.sleep(1)
 
     places("before the freeze")
+    told()
     t["mixer freezes"] = now()
     mixer.freeze()
     step("The mixer freezes for 3 s. Meanwhile, somebody pulls both sliders down and lets go of Cue.")
@@ -208,6 +214,7 @@ def demonstration(setup, results):
     mixer.thaw()
     plays("A")
     plays("B")
+    told()
     time.sleep(0.7)
     t["thawed"] = now()
     mixer.turn(a=1, b=1, cue_b=1)
@@ -217,7 +224,7 @@ def demonstration(setup, results):
     t["short"], t["too long"] = short_freezes(mixer)
 
     places("before the mixer crashes")
-    seen["mixers"] = [mixer.look()]
+    told()
     t["mixer crashes"] = now()
     mixer.crash()
     step("The mixer crashes. Somebody pulls both sliders down and lets go of Cue.")
@@ -226,6 +233,8 @@ def demonstration(setup, results):
     places("after the mixer crashed")
     mixer.start()
     t["mixer is back"] = now()
+    seen["told"].append([])
+    told()
     plays("A")
     plays("B")
     seen["after"] = now() - t["mixer is back"]
@@ -236,11 +245,46 @@ def demonstration(setup, results):
     mixer.turn(b=1, cue_b=1)
     time.sleep(2.5)
     t["end"] = now()
-    seen["mixers"].append(mixer.look())
+    told()
     seen["reports"] = {name: player.end() for name, player in setup.players.items()}
     mixer.end()
     step("The end. Now every number is checked.\n")
     return t, seen
+
+
+def judged(judge, moments, overslept):
+    """What `judge` says about these moments together: whether they are right, and what was measured. `overslept` gives how many
+    blocks the computer alone had cost the card just before a moment. When only such moments are wrong, nobody can say whether
+    the programs are right, and that is None."""
+    right, measured = judge(moments)
+    lost = [] if right else list(map(overslept, moments))
+    if not any(lost):
+        return right, measured
+    calm = [moment for moment, count in zip(moments, lost) if not count]
+    if calm and not judge(calm)[0]:
+        return judge(calm)
+    return None, f"{measured}. {TOO_LATE.format(max(lost))}"
+
+
+# When the computer wakes up the card's thread too late, a block is missing. The mixer then plays a player up to 1 part in 1,000
+# faster, until its reserve is as full as before (rules 102 and 103). For so many seconds its sound doesn't lie exactly on the
+# numbers of the track.
+CATCHES_UP = 4
+TOO_LATE = "The computer woke up the mixer too late for {} blocks"
+
+
+def check_short(results, short, room, nothing):
+    """What the short freezes show. When the computer was too busy for one, nobody can say it, and that is no fault."""
+    before, after = "The room plays B before each time", "Not one number gets out after it wakes up"
+    busy = "this computer is too busy for a freeze of 0.15 s"
+    if short:
+        room(before, [frozen - 0.15 for frozen, _, _ in short])
+    else:
+        results.check(before, None, busy)
+    if len(short) == 4:
+        nothing(after, [(thawed, end) for _, thawed, end in short])
+    else:
+        results.check(after, None, busy)
 
 
 def checks(setup, results, t, seen):
@@ -251,6 +295,7 @@ def checks(setup, results, t, seen):
         a, b = (look.pieces(os.path.join(keep, name), start) for name in "ab")
         runs.append((a, b, look.blocks(keep, start)))
     (a, b, out), (a2, b2, out2) = runs
+    frozen = [(t["mixer freezes"], t["mixer thaws"]), *((start, end) for start, end, _ in t["short"] + t["too long"])]
     place = lambda frame: f"{frame / RATE:.2f} s"
 
     def check(what, find):
@@ -286,24 +331,38 @@ def checks(setup, results, t, seen):
 
         check(what, find)
 
+    def overslept(blocks, since, until):
+        told = seen["told"][1 if blocks is out2 else 0]
+        return look.overslept(blocks, told, max(since, told[0][0]), until)
+
     def sound(what, came, track, output, moments, blocks=out):
         """Whether an output plays this track at all of these moments, from the place where the player is, and always as late."""
 
-        def find():
-            found = [side for moment in moments for side in look.heard(blocks, came, track, output, moment)]
+        def judge(moments):
+            try:
+                found = [side for moment in moments for side in look.heard(blocks, came, track, output, moment)]
+            except ValueError as problem:
+                return False, f"it can't be measured, because {problem}"
             delays = [delay for _, delay in found if delay is not None]
             if min(part for part, _ in found) <= 0.3:
                 return False, f"only {min(part for part, _ in found):.2f} of it is {track.name}"
             first, last = min(delays) / RATE * 1000, max(delays) / RATE * 1000
             return last - first <= 3, f"{first:.1f} to {last:.1f} ms after the player"
 
-        check(what, find)
+        def just_before(moment):
+            # After a freeze every reserve is filled again, so nothing of the time before counts.
+            since = max([moment - CATCHES_UP, *(end + 0.01 for _, end in frozen if end < moment)])
+            return overslept(blocks, since, moment + 0.4)
+
+        check(what, lambda: judged(judge, moments, just_before))
 
     def gapless(what, output, since, until):
         def find():
             part = look.during(out, since, until)
             least, holes = look.quietest(part, output), sum(count for _, count in look.left_out(part))
             measured = f"the quietest block has {least * 100:.0f}% of the usual level, and {holes} are missing"
+            if least > 0.5 and 0 < holes == overslept(out, since, until):
+                return None, f"{measured}. {TOO_LATE.format(holes)}"
             return least > 0.5 and holes == 0, measured
 
         check(what, find)
@@ -371,12 +430,8 @@ def checks(setup, results, t, seen):
     sound("and A from where A is", a, alpha, look.ROOM, moments)
 
     print("\nThe mixer freezes for a moment, four times, and both sliders go down each time:")
-    moments = [frozen - 0.15 for frozen, _, _ in t["short"]]
-    sound("The room plays B before each time", b, bravo, look.ROOM, moments)
-    if len(t["short"]) == 4:
-        nothing("Not one number gets out after it wakes up", [(thawed, end) for _, thawed, end in t["short"]])
-    else:
-        results.check("Not one number gets out after it wakes up", None, "this computer is too busy for a freeze of 0.15 s")
+    room = lambda what, moments: sound(what, b, bravo, look.ROOM, moments)
+    check_short(results, t["short"], room, nothing)
     lengths = ", ".join(f"{(thawed - frozen) * 1000:.0f}" for frozen, thawed, _ in t["short"])
     print(f"     It was frozen for {lengths} ms, and {len(t['too long'])} more times for too long to show anything")
 
@@ -402,10 +457,9 @@ def checks(setup, results, t, seen):
             f"     Its blocks since its last start: {got['sent']:,} went to the mixer, {got['full']:,} found the pipe full, "
             f"{got['away']:,} found no mixer, {got['no_room']:,} came too late to be sent"
         )
-    lost = sum(mixer["not_saved"] for mixer in seen["mixers"])
+    lost = sum(told[-1][1]["not_saved"] for told in seen["told"])
     results.check("Everything was kept for these checks", lost == 0, f"{lost} pieces or blocks are missing")
     holes = [hole for _, _, blocks in runs for hole in look.left_out(blocks)]
-    frozen = [(t["mixer freezes"], t["mixer thaws"]), *((start, end) for start, end, _ in t["short"] + t["too long"])]
     asleep = sum(count for at, count in holes if any(start - 0.1 < at < end + 0.1 for start, end in frozen))
     others = sum(count for _, count in holes) - asleep
     print(f"     The pretend card left out {asleep:,} blocks while the mixer was frozen, and {others} at other times")

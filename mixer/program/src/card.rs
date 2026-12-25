@@ -3,7 +3,7 @@
 
 use crate::clock::{Clock, nanos};
 use crate::hands::Known;
-use mixer_live::Shared;
+use mixer_live::{Nanos, Shared};
 use mixer_program::OUTS;
 use mixer_program::desk::Desk;
 use mixer_program::tape::{GONE, NOTICED, Tape, flags};
@@ -24,6 +24,9 @@ pub struct Told {
     pub late: AtomicU64,
     /// Blocks for which there was no time at all.
     pub left_out: AtomicU64,
+    /// Those of both kinds that would have been ready if the computer had woken up the thread in time. It is raised before the
+    /// other two, and read after them.
+    pub overslept: AtomicU64,
     /// Blocks of silence, because nobody knew where the controls are.
     pub closed: AtomicU64,
     /// Whether the mixer may be heard now.
@@ -62,6 +65,12 @@ pub struct Card {
     pub tapes: Option<Tapes>,
 }
 
+/// Whether the computer alone is the reason that a block wasn't ready. The thread was `asleep` before its moment came, was
+/// `woken` so much later, and then needed less time than that to make it.
+fn overslept(asleep: bool, woken: Nanos, making: Nanos) -> bool {
+    asleep && woken > making
+}
+
 impl Card {
     /// Asks for one block after the other, for as long as the program runs.
     pub fn play(mut self) {
@@ -73,6 +82,7 @@ impl Card {
         // What the card was at the last block, and whether the driver has said something since.
         let (mut was, mut gone) = (THERE, 0);
         loop {
+            let asleep = self.clock.now() < moment(number);
             self.clock.sleep_until(moment(number));
             let now = self.clock.now();
             // The block before has played to its end. A real card goes on with the first one that can still be in time.
@@ -92,7 +102,10 @@ impl Card {
                 continue;
             }
             was = card;
-            self.told.left_out.fetch_add(left_out, Ordering::Relaxed);
+            if asleep {
+                self.told.overslept.fetch_add(left_out, Ordering::Relaxed);
+            }
+            self.told.left_out.fetch_add(left_out, Ordering::Release);
             let made = self.desk.block(&mut out, now, self.known.at(), || self.clock.now());
             self.told.open.store(made.open, Ordering::Relaxed);
             if let Some(woke) = self.desk.asks() {
@@ -101,8 +114,12 @@ impl Card {
             if !made.open {
                 self.told.closed.fetch_add(1, Ordering::Relaxed);
             }
-            if self.clock.now() > moment(number + 1) {
-                self.told.late.fetch_add(1, Ordering::Relaxed);
+            let ready = self.clock.now();
+            if ready > moment(number + 1) {
+                if overslept(asleep, now.saturating_sub(moment(number)), ready.saturating_sub(now)) {
+                    self.told.overslept.fetch_add(1, Ordering::Relaxed);
+                }
+                self.told.late.fetch_add(1, Ordering::Release);
             }
             if let Some(tapes) = &mut self.tapes {
                 if made.open {
@@ -127,5 +144,20 @@ impl Card {
             }
             number += 1;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_computer_is_the_reason_only_when_it_took_more_time_than_the_block() {
+        // A block lasts 2.67 ms. The thread was woken up 2.6 ms late, and made it in 0.1 ms.
+        assert!(overslept(true, 2_600_000, 100_000));
+        // It was woken up nearly in time and needed 2.4 ms, whatever the reason.
+        assert!(!overslept(true, 310_000, 2_400_000));
+        // The block before took so long that it had no time to sleep.
+        assert!(!overslept(false, 2_600_000, 100_000));
     }
 }

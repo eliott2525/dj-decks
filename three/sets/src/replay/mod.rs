@@ -26,6 +26,7 @@ sets replay FOLDER [--follow] [--keep] [--json] [seed=7 minutes=120 trouble=rand
   Plays again what `deck-mixer --save FOLDER` or `three/set.py` kept, and compares every number that the card got.
   --follow reads behind the programs while they still run, and gives the room on the disk back. The sound is gone then.
   --keep leaves the sound there, also with --follow.
+  Without the file 'out' of a mixer, as in what `three/set.py --tapes` keeps, it is only judged and ends with 3.
   With the words of its plan, a set is also compared with what the calculated decks play.
   The other numbers say how the mixer was started. A set knows them itself.";
 
@@ -56,14 +57,15 @@ pub struct Found {
 }
 
 impl Found {
-    /// `None` when nothing is wrong, but some life of a player couldn't be compared.
+    /// `None` when nothing is wrong, but some life of a player or what the card got couldn't be compared.
     pub fn right(&self) -> Option<bool> {
         let right = !self.lives.is_empty()
             && self.lives.iter().all(|(_, setup, report)| report.is_right(*setup))
             && self.verdict.as_ref().is_none_or(Verdict::is_right)
             && self.sent.iter().all(|sent| sent.right() != Some(false))
             && self.wrong.is_empty();
-        if right && !self.sent.iter().all(Sent::is_right) { None } else { Some(right) }
+        let compared = self.sent.iter().all(Sent::is_right) && self.lives.iter().all(|(_, _, life)| !life.without_out);
+        if right && !compared { None } else { Some(right) }
     }
 }
 
@@ -118,7 +120,7 @@ impl Ear for Listens<'_> {
 pub fn alone(folder: &Path, setup: Setup, follow: Follow) -> Result<Report, String> {
     let mut quiet = Instant::now();
     let mut life = loop {
-        match Life::open(folder, setup, follow == Follow::AndGive)? {
+        match Life::open(folder, setup, follow)? {
             Some(life) => break life,
             None if follow != Follow::No && quiet.elapsed() < QUIET => std::thread::sleep(NAP),
             None => return Err(format!("'{}' has no files of a mixer", folder.display())),
@@ -161,7 +163,7 @@ fn set(folder: &Path, mut events: Events, words: &[String], follow: Follow) -> R
         };
         let Some(mixer) = mixer else { break };
         let path = folder.join(&mixer.folder);
-        let life = Life::open(&path, setup, follow == Follow::AndGive)?;
+        let life = Life::open(&path, setup, follow)?;
         let mut life = life.ok_or_else(|| format!("'{}' has no files of a mixer", path.display()))?;
         events.tell(&mut judge, players.as_ref(), zero);
         judge.mixer_starts(zero);
@@ -250,12 +252,19 @@ impl std::fmt::Display for Found {
             let time = |frames: u64| frames as f64 / f64::from(setup.rate);
             let sound = time(report.frames);
             seconds += sound;
-            let word = if report.is_right(*setup) { "yes" } else { "NO " };
+            let word = match report.is_right(*setup) {
+                true if report.without_out => "?  ",
+                true => "yes",
+                false => "NO ",
+            };
             writeln!(
                 f,
                 "{word} {name}: {} blocks, {sound:.1} s, {} of them open, {} and {} pieces",
                 report.blocks, report.open, report.pieces[0], report.pieces[1]
             )?;
+            if report.without_out {
+                writeln!(f, "    not compared with what the card got, because the file 'out' isn't there")?;
+            }
             if let Some(d) = &report.first {
                 let at = d.now as f64 / 1e9;
                 let (block, frame, output) = (d.block, d.frame, d.output);
@@ -305,7 +314,7 @@ impl Found {
         let life = |(name, setup, r): &(String, Setup, Report)| {
             json!({
                 "folder": name, "right": r.is_right(*setup), "blocks": r.blocks, "open": r.open, "frames": r.frames,
-                "pieces": r.pieces, "different": r.different, "odd": r.odd, "cut": r.cut,
+                "pieces": r.pieces, "compared": !r.without_out, "different": r.different, "odd": r.odd, "cut": r.cut,
                 "rest": r.rest as f64 / 1e9,
                 "first": r.first.as_ref().map(|d| json!({
                     "block": d.block, "at": d.now as f64 / 1e9, "frame": d.frame, "output": d.output,

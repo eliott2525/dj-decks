@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """The checks must be able to fail. These tests give them recordings with one known fault each. No program is started."""
 
+import contextlib
+import io
 import os
 import struct
 import sys
@@ -169,6 +171,28 @@ class Outputs(unittest.TestCase):
         self.assertEqual(look.left_out(out), [])
         self.assertEqual(look.left_out(out[:3] + out[5:]), [(out[2].at, 2)])
 
+    def test_a_missing_block_is_only_excused_when_the_mixer_was_woken_up_too_late(self):
+        out = went(200)
+        del out[100]
+        at = out[99].at
+        told = lambda left_out=0, late=0, overslept=0: {"left_out": left_out, "late": late, "overslept": overslept}
+        for said, right in [
+            ([(0, told()), (0.5, told(1, 0, 1))], 1),
+            # What was there before says nothing about this time.
+            ([(0, told(3, 1, 2)), (0.5, told(4, 1, 3))], 1),
+            # The mixer needed too long itself: for this block, or for another one in the same time.
+            ([(0, told()), (0.5, told(1))], 0),
+            ([(0, told()), (0.5, told(1, 1, 1))], 0),
+            ([(0, told()), (0.2, told()), (0.4, told(1)), (0.5, told(1))], 0),
+            # Nobody asked before it, or after it.
+            ([(at, told()), (0.5, told(1, 0, 1))], 0),
+            ([(0, told()), (0.3, told(1, 0, 1))], 0),
+        ]:
+            self.assertEqual(look.overslept(out, said, at - 0.1, 0.4), right, said)
+        said = [(0, told()), (0.5, told(1, 0, 1))]
+        self.assertEqual(look.overslept(out, said, at + 0.01, 0.4), 0)
+        self.assertEqual(look.overslept(out, said, 0, at - 0.01), 0)
+
     def test_one_quiet_block_is_a_gap(self):
         out = look.during(went(200, phones=[(B, 0.5)]), 0.1, 1)
         self.assertGreater(look.quietest(out, look.PHONES), 0.8)
@@ -210,6 +234,39 @@ class Freezes(unittest.TestCase):
         self.assertEqual(self.freezes([0.151] * 4), (4, 0))
         self.assertEqual(self.freezes([0.25, 0.151, 0.198, 0.151, 0.151, 0.151]), (4, 2))
         self.assertEqual(self.freezes([0.25] * 20), (0, 20))
+
+    def test_a_computer_that_is_too_busy_for_a_short_freeze_is_no_fault(self):
+        for count, open_ones in [(0, 2), (1, 1), (3, 1), (4, 0)]:
+            asked, results = [], run.Results()
+            with contextlib.redirect_stdout(io.StringIO()):
+                run.check_short(results, [(n, n + 0.15, n + 0.6) for n in range(count)], *[lambda what, when: asked.append(when)] * 2)
+            self.assertEqual([line["right"] for line in results.lines], [None] * open_ones, count)
+            # What can be judged is judged, and never without a moment to look at.
+            self.assertEqual(list(map(len, asked)), [count] * (2 - open_ones))
+
+
+class Judged(unittest.TestCase):
+    """Each moment has a delay in ms, or None when the track isn't heard there."""
+
+    def judged(self, heard, late=()):
+        def judge(moments):
+            found = [heard[moment] for moment in moments]
+            return None not in found and max(found) - min(found) <= 3, str(found)
+
+        return run.judged(judge, list(range(len(heard))), lambda moment: 2 if moment in late else 0)
+
+    def test_only_a_moment_that_the_computer_disturbed_is_excused(self):
+        self.assertEqual(self.judged([22, 22, 22]), (True, "[22, 22, 22]"))
+        self.assertEqual(self.judged([22, 23, 22], late=[1])[0], True)
+        self.assertEqual(self.judged([22, None, 22])[0], False)
+        self.assertEqual(self.judged([22, None, 22], late=[1])[0], None)
+        self.assertEqual(self.judged([22, 27, 22], late=[1])[0], None)
+        self.assertEqual(self.judged([None], late=[0])[0], None)
+
+    def test_a_fault_at_another_moment_stays_a_fault(self):
+        self.assertEqual(self.judged([22, None, None], late=[1]), (False, "[22, None]"))
+        self.assertEqual(self.judged([22, None, 27], late=[1]), (False, "[22, 27]"))
+        self.assertEqual(self.judged([22, None, 22], late=[0, 2]), (False, "[None]"))
 
 
 class Files(unittest.TestCase):

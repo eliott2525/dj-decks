@@ -30,7 +30,8 @@ WHOLE = "The set came to its end, and no program ended or stood still by itself"
 
 
 def evening(plan, mixer_says=True):
-    """The events of a set that went as it should, for failures that are apart from each other."""
+    """The events of a set that went as it should. Two failures may only be at the same time when one of them is `hands` or
+    concerns the mixer."""
     end = plan["seconds"]
     events = [{"at": 0, "what": "set"}, {"at": -2.0, "what": "starts", "who": "mixer", "life": 1}]
     for who, lives in plan["lives"].items():
@@ -38,7 +39,7 @@ def evening(plan, mixer_says=True):
             events.append({"at": life["at"] - 0.1, "what": "starts", "who": who, "life": number})
             how = "end" if life["until"] == end else "crash"
             events.append({"at": life["until"], "what": "ends", "who": who, "life": number, "how": how, "code": 0 if how == "end" else -9})
-    connections, losses = {"A": 1, "B": 1}, 0
+    connections, losses, mixer = {"A": 1, "B": 1}, 0, 1
     at = 0.2
     failures = plan["failures"]
     for number, one in enumerate(failures):
@@ -51,6 +52,14 @@ def evening(plan, mixer_says=True):
         states, says, card = {"A": "playing", "B": "playing"}, [], "running"
         for number, one in enumerate(failures):
             begin, over = one["at"], one["at"] + one["lasts"]
+            if one["who"] == "mixer":
+                if one["what"] == "crash" and at >= over and number not in done:
+                    # The new one has counted nothing yet.
+                    events += [{"at": begin + 0.01, "what": "ends", "who": "mixer", "life": mixer, "how": "crash", "code": -9},
+                               {"at": over, "what": "starts", "who": "mixer", "life": mixer + 1}]
+                    mixer, connections, losses = mixer + 1, {"A": 1, "B": 1}, 0
+                    done.add(number)
+                continue
             if one["what"] in ("crash", "freeze", "cable") and begin + 0.1 <= at < over + 0.05:
                 states[one["who"]] = "stopped"
                 other = "B" if one["who"] == "A" else "A"
@@ -65,9 +74,12 @@ def evening(plan, mixer_says=True):
         players = [{"state": states[who], "stops": connections[who] - 1, "connections": connections[who], "jumps": 0} for who in "AB"]
         look = {"open": True, "card": card, "losses": losses, "late": 0, "left_out": 0, "closed": 0, "not_saved": 0,
                 "players": players, "says": says if mixer_says else []}
-        events.append({"at": round(at, 3), "what": "seen", "life": 1, "look": look})
+        # Nobody asks the mixer while the hands are away, and it answers nobody while it is away itself.
+        if not any((one["what"] == "hands" or one["who"] == "mixer") and one["at"] <= at < one["at"] + one["lasts"] + 0.02 for one in failures):
+            events.append({"at": round(at, 3), "what": "seen", "life": mixer, "look": look})
         at += 0.05
-    events.append({"at": end + 0.1, "what": "ends", "who": "mixer", "life": 1, "how": "end", "code": 0})
+    events += [{"at": one["at"] + one["lasts"] + 0.01, "what": "told", "number": 2} for one in failures if one["what"] == "hands"]
+    events.append({"at": end + 0.1, "what": "ends", "who": "mixer", "life": mixer, "how": "end", "code": 0})
     events.append({"at": end + 0.1, "what": "end", "whole": True})
     return sorted(events, key=lambda event: event["at"])
 
@@ -109,6 +121,19 @@ class Verdicts(unittest.TestCase):
         for event in self.seen(events, 20, 61):
             event["look"]["left_out"] = 7
         self.assertEqual(wrong(plan, events), {})
+
+    def test_a_player_that_needs_time_to_end(self):
+        plan = small.plan(SONGS, 60)
+        for since, right in [(59.99, True), (58.5, False)]:
+            events = [event for event in evening(plan) if event["at"] < 60]
+            for event in self.seen(events, since, 60):
+                event["look"]["players"][1] |= {"state": "stopped", "stops": 1}
+            look = next(event for event in reversed(events) if event["what"] == "seen")["look"]
+            look = {**look, "players": [look["players"][0], {**look["players"][1], "state": "stopped", "stops": 1}]}
+            events += [{"at": 60.02, "what": "seen", "life": 1, "look": look}]
+            events += [{"at": 60.09, "what": "ends", "who": who, "life": 1, "how": "end", "code": 0} for who in ("A", "B", "mixer")]
+            events.append({"at": 60.1, "what": "end", "whole": True})
+            self.assertEqual(wrong(plan, events) == {}, right, since)
 
     def test_a_short_standstill_excuses_no_long_silence(self):
         stands = lambda at, late=0.0051: {"at": at, "what": "stands", "cpu": 0, "late": late}
@@ -213,6 +238,155 @@ class Verdicts(unittest.TestCase):
                 event["look"]["open"] = False
             self.assertEqual(wrong(plan, sorted(events, key=lambda event: event["at"])) == {}, right, failures)
 
+    def test_what_fails_and_comes_back_while_nobody_could_ask(self):
+        apart = small.failure(30, "cable", "B")
+        for kind, who in [("crash", "A"), ("freeze", "A"), ("cable", "A"), ("card", None), ("card_stalls", None)]:
+            # It begins and ends while the hands are away, before them, or after them.
+            for at, lasts in [(12, 1), (9.7, 1), (9.7, 9), (17.8, 2), (5, 20)]:
+                plan = small.plan(SONGS, 40, small.failure(10, "hands", None, 8), small.failure(at, kind, who, lasts), apart)
+                self.assertEqual(wrong(plan, evening(plan)), {}, (kind, at, lasts))
+            # When it goes on, the mixer has to say it once somebody can ask again.
+            plan = small.plan(SONGS, 40, small.failure(10, "hands", None, 8), small.failure(12, kind, who, 10))
+            self.assertWrong("The mixer says what is missing", evening(plan, mixer_says=False), plan=plan)
+
+    def test_a_card_that_comes_back_while_nobody_hears_the_hands(self):
+        # The mixer closes its outputs until the hands are back, when its card was away for 0.1 s. A shorter time closes nothing.
+        for kind, lasts, closed, right in [("card", 1, 18.2, True), ("card_stalls", 0.12, 18.2, True), ("card_stalls", 0.05, 0, True),
+                                           ("card_stalls", 0.05, 18.2, False), ("card", 1, 20, False)]:
+            plan = small.plan(SONGS, 40, small.failure(10, "hands", None, 8), small.failure(12, kind, None, lasts), small.failure(30, "card", None))
+            events = evening(plan)
+            for event in self.seen(events, 18, closed):
+                event["look"]["open"] = False
+            self.assertEqual(wrong(plan, events) == {}, right, (kind, lasts, closed))
+
+    def test_hands_that_are_away_hide_no_player(self):
+        A, B = 0, 1
+        # Player, from when to when it is silent, and which check says it.
+        for player, since, until, what in [
+            (A, 13, 22, "After each repair, everything is there again"),  # it doesn't come back when somebody asks again
+            (A, 6, 10, "After each repair, everything is there again"),  # nor before the hands went away, 4 s later
+            (B, 18, 22, self.GAP),  # the other one is away, and nothing of it had failed
+        ]:
+            cable = small.failure(12 if since == 13 else 5, "cable", "A")
+            plan = small.plan(SONGS, 40, small.failure(10, "hands", None, 8), cable, small.failure(30, "cable", "B"))
+            events = evening(plan)
+            for event in self.seen(events, since, until):
+                event["look"]["players"][player]["state"] = "stopped"
+            self.assertIn(what, wrong(plan, events), (player, since))
+        # The mixer has counted a gap of B, which nothing of the plan explains.
+        plan = small.plan(SONGS, 40, small.failure(10, "hands", None, 8), small.failure(12, "cable", "A"), small.failure(30, "cable", "A"))
+        events = evening(plan)
+        for event in self.seen(events, 18, 41):
+            event["look"]["players"][B]["stops"] += 1
+        self.assertWrong(self.GAP, events, plan=plan)
+
+    def test_a_mixer_that_is_away_when_the_hands_come_back(self):
+        # It has nothing to say about a cable then, and nobody can know any more whether a short one was out.
+        for at, lasts, unseen in [(9, 9, False), (9, 1, True)]:
+            for kind, since, away in [("crash", 9.6, 1), ("freeze", 13.5, 3), ("crash", 13, 3.5)]:
+                hands, cable = small.failure(8, "hands", None, 6), small.failure(at, "cable", "A", lasts)
+                plan = small.plan(SONGS, 40, hands, cable, small.failure(since, kind, "mixer", away), small.failure(30, "cable", "B"))
+                events = evening(plan)
+                for event in self.seen(events, since, at + lasts):
+                    event["look"]["says"] = ["Player A hasn't come yet."] if kind == "crash" else event["look"]["says"]
+                found = wrong(plan, events)
+                self.assertNotIn("The mixer says what is missing", found, (at, kind))
+                if unseen and since + away > 15:
+                    self.assertNotIn("Every planned failure really happened", found, (at, kind))
+        # Alone, it still has to say it as soon as somebody asks again.
+        plan = small.plan(SONGS, 40, small.failure(8, "hands", None, 6), small.failure(9, "cable", "A", 9))
+        self.assertWrong("The mixer says what is missing", evening(plan, mixer_says=False), plan=plan)
+
+    def test_what_a_player_did_while_nobody_could_ask_is_counted(self):
+        # One failure explains one gap and one new connection of its own player, and no more.
+        for kind, who, count, more, right in [
+            ("cable", "A", "stops", 0, True), ("cable", "A", "stops", 1, False), ("cable", "A", "connections", 5, False),
+            ("cable", "A", "jumps", 1, False), ("freeze", "A", "connections", 1, False),
+            ("card_stalls", None, "stops", 1, True), ("card_stalls", None, "connections", 1, False),
+            ("freeze", "mixer", "jumps", 1, True), ("freeze", "mixer", "jumps", 2, False),
+        ]:
+            plan = small.plan(SONGS, 40, small.failure(10, "hands", None, 8), small.failure(12, kind, who, 1), small.failure(30, "cable", "B"))
+            events = evening(plan)
+            for event in self.seen(events, 18, 41):
+                event["look"]["players"][0][count] += more
+            self.assertEqual(self.GAP not in wrong(plan, events), right, (kind, who, count, more))
+
+    def restless(self, plan, stands, unseen, count="left_out", more=1):
+        """The card misses a block at each of these moments. The computer was seen standing still at the first ones only."""
+        events = evening(plan) + [{"at": at, "what": "stands", "cpu": 0, "late": 0.006} for at in stands]
+        for event in events:
+            if event["what"] == "seen":
+                event["look"][count] += sum(at <= event["at"] for at in stands) + more * sum(at <= event["at"] for at in unseen)
+        return sorted(events, key=lambda event: event["at"])
+
+    def judged(self, plan, events, what, at, lasts):
+        """What the verdict says when the judge has found this in the same evening."""
+        judge = {"what": what, "right": False, "measured": "", "at": at, "lasts": lasts}
+        found = {"lives": [{"folder": "mixer-1", "right": True, "blocks": 1, "different": 0, "odd": 0}], "judge": {"later": 60.0, "checks": [judge]}, "players": []}
+        return verdict.replayed(found, verdict.Evening(plan, events))[-1].right
+
+    def test_a_block_that_is_lost_once_on_a_restless_computer(self):
+        plan = small.plan(SONGS, 60 * verdict.MINUTES)
+        # Once in each of so many minutes.
+        stands, block = [60 * minute + 10.01 for minute in range(verdict.MINUTES)], 128 / 48_000
+        for count in ("left_out", "late"):
+            found = self.assertWrong(self.GAP, self.restless(plan, stands, [42.01], count), None, plan)
+            # What nobody can explain is told first.
+            self.assertTrue(found.startswith("0:42.0 "), found)
+            self.assertIn("stood still all the time", found.split(";")[0])
+        found = self.assertWrong(self.GAP, self.restless(plan, stands[1:], [42.01]), False, plan)
+        self.assertTrue(found.startswith("0:42.0 ") and "still" not in found.split(";")[0], found)
+        for some, unseen, more in [
+            # A quiet computer, many of them within one minute, a second one, and three blocks at once.
+            ([], [42.01], 1), ([10.01 + number / 5 for number in range(100)], [42.01], 1), (stands, [42.01, 52.01], 1), (stands, [42.01], 3),
+        ]:
+            self.assertWrong(self.GAP, self.restless(plan, some, unseen, more=more), False, plan)
+        # A computer that stood still in at least half of a short set. That set ends with 4 anyway.
+        short = small.plan(SONGS, 20)
+        for each, unseen, right in [(0.5, [12.26], None), (0.5, [12.26, 14.26], False), (2.5, [11.26], False)]:
+            often = [0.01 + number * each for number in range(int(20 / each))]
+            self.assertIs(wrong(short, self.restless(short, often, unseen))[self.GAP].right, right, (each, unseen))
+        # The judge has heard the same block, and no other one.
+        events = self.restless(plan, stands, [42.01])
+        for at, lasts, right in [([42.0], block, None), ([42.0], 2 * block, False), ([41.99, 42.0], block, False), ([43.0], block, False), ([70.01, 42.0], block, None)]:
+            self.assertIs(self.judged(plan, events, verdict.BLOCKS, at, [lasts] * len(at)), right, (at, lasts))
+        self.assertIs(self.judged(plan, self.restless(plan, stands[1:], [42.01]), verdict.BLOCKS, [42.0], [block]), False)
+
+    def test_a_standstill_while_nobody_asked_explains_only_its_own_block(self):
+        plan = small.plan(SONGS, 60, small.failure(10, "hands", None, 30))
+        events = self.restless(plan, [11.01], [35.01])
+        for at, right in [(11.0, None), (35.0, False)]:
+            self.assertIs(self.judged(plan, events, verdict.BLOCKS, [at], [128 / 48_000]), right, at)
+        # What is lost after they are back has another reason.
+        self.assertWrong(self.GAP, self.restless(plan, [11.01], [40.51]), False, plan)
+
+    def test_the_mixer_knows_that_it_was_woken_up_too_late(self):
+        plan = small.plan(SONGS, 60)
+        # What the mixer has counted since these moments. Nobody saw the computer stand still.
+        def counted(*news):
+            events = evening(plan)
+            for event in events:
+                if event["what"] == "seen":
+                    event["look"]["overslept"] = 0
+                    for since, counts in news:
+                        for name, more in counts.items():
+                            event["look"][name] += more if event["at"] >= since else 0
+            return events
+
+        one = {"left_out": 1, "overslept": 1}
+        for news, right in [
+            ([(20, one)], None), ([(20, {"late": 1, "overslept": 1})], None), ([(20, {"left_out": 2, "late": 1, "overslept": 3})], None),
+            # The reason can be read one answer earlier, and never later.
+            ([(20, {"overslept": 1}), (20.05, {"left_out": 1})], None),
+            ([(20, {"left_out": 1}), (20.05, {"overslept": 1})], False),
+            # It explains no other block.
+            ([(20, one), (30, {"late": 1})], False), ([(20, {"left_out": 2, "overslept": 1})], False),
+        ]:
+            self.assertWrong(self.GAP, counted(*news), right, plan)
+        # The judge has found the same block, or more than the mixer has counted.
+        for at, lasts, right in [([20.0], 0.0027, None), ([20.0], 0.0054, False), ([19.99, 20.0], 0.0027, False), ([30.0], 0.0027, False)]:
+            self.assertIs(self.judged(plan, counted((20, one)), verdict.BLOCKS, at, [lasts] * len(at)), right, (at, lasts))
+
     def test_a_computer_that_was_busy(self):
         plan = small.plan(SONGS, 20, small.failure(10, "busy", None, 2))
         for used, right in [(20.0, True), (0.1, False)]:
@@ -237,10 +411,11 @@ class Verdicts(unittest.TestCase):
               "memory": {"allocations": 0}, "sound": {"broken": 0}, "card_errors": {"xruns": 0, "other": 0}}
     ENDED = "Each program ended as it should, and no player says that something was wrong"
 
-    def ended(self, plan, *odd, stands=(), mount=None, **said):
+    def ended(self, plan, *odd, stands=(), waits=(), mount=None, **said):
         """An evening in which these ended with another code, (who, life, code), and with a change in what B says at its last end.
         The report of a player that ended with 2 is lost."""
         events = [*evening(plan), *({"at": at, "what": "stands", "cpu": 0, "late": late} for at, late in stands)]
+        events += [{"at": at, "what": "waits", "who": who, "late": late} for at, who, late in waits]
         next(one for one in events if one["what"] == "set")["mount"] = mount
         ends = {(one["who"], one["life"]): one for one in events if one["what"] == "ends"}
         for who, life, code in odd:
@@ -274,14 +449,69 @@ class Verdicts(unittest.TestCase):
         for change in ({"missing_frames": 3}, {"memory": {"allocations": 1}}, {"sound": {"broken": 1}}, {"card_errors": {"xruns": 0, "other": 1}}):
             self.assertIs(self.ended(plan, ("B", 1, 1), **change)[self.ENDED].right, False, change)
         late = lambda **change: {**self.REPORT["late"], **change}
-        # Presses that count too late have a reason only when somebody was slow in this life.
-        slow, code = late(presses=2, stood_still_ms=12.5), ("B", 1, 1)
+        # Its sound can only have stood still when somebody was slow in this life.
+        slow, code = late(stood_still_ms=12.5), ("B", 1, 1)
         self.assertIs(self.ended(plan, code, late=slow)[self.ENDED].right, False)
         self.assertIsNone(self.ended(plan, code, late=slow, stands=[(30.0, 0.006)])[self.ENDED].right)
         self.assertEqual(self.ended(small.plan(SONGS, 60, small.failure(20, "freeze", "B")), code, late=slow), {})
         self.assertIs(self.ended(small.plan(SONGS, 60, small.failure(20, "freeze", "A")), code, late=slow)[self.ENDED].right, False)
+        # A press alone has 1 ms to spare. A thread of this player has to have waited for that, in the same life.
+        plan = small.plan(SONGS, 60, small.failure(20, "crash", "B"))
+        press = lambda *waits, **stands: self.ended(plan, ("B", 2, 1), late=late(presses=1), waits=waits, **stands)[self.ENDED].right
+        self.assertIsNone(press((21.1, "B", 0.0012)))
+        self.assertIsNone(press(stands=[(21.1, 0.003)]))
+        for waits in [], [(21.1, "B", 0.0009)], [(21.1, "A", 0.0012)], [(19.0, "B", 0.0012)]:
+            self.assertIs(press(*waits), False, waits)
+        self.assertIs(self.ended(plan, ("B", 2, 1), late=slow, waits=[(21.1, "B", 0.0012)])[self.ENDED].right, False)
+        # One of the two has a reason. The other one still needs its own.
+        both = self.ended(plan, ("B", 2, 1), late=late(presses=1, stood_still_ms=12.5), waits=[(21.1, "B", 0.0012)])[self.ENDED]
+        self.assertIs(both.right, False)
+        self.assertIn("12.5 ms", both.measured)
+        plan = small.plan(SONGS, 60)
         # It counts more late blocks than it lists.
         self.assertIn("7 more late blocks", self.ended(plan, code, late=late(blocks=7))[self.ENDED].measured)
+
+    def test_a_wait_excuses_only_the_presses_that_fall_into_it(self):
+        plan = small.plan(SONGS, 60)
+        plan["lives"]["B"][0]["script"] = "0.05 play\n10 bend 1\n10.001 bend 0\n20 bend 1\n30 scratch 1 80 2\n60 end\n"
+        frozen = {**plan, "failures": [small.failure(19.5, "freeze", "B")]}
+
+        def right(waits=(), stands=(), plan=plan, loads=(), **counts):
+            waits = [(at, "B", late) for at, late in waits]
+            found = self.ended(plan, ("B", 1, 1), late={**self.REPORT["late"], **counts}, waits=waits, stands=stands, loads=loads)
+            return found[self.ENDED].right if self.ENDED in found else True
+
+        short, long = 0.0012, 0.003
+        # Two watchers and the player tell the same standstill.
+        same = {"waits": [(30.51, long)], "stands": [(30.5, long), (30.5004, long)]}
+        # The player gives a song to the deck, and then its beats.
+        loads = [{"at": None, "on_deck_at": 0.0, "beats_at": 0.001}, {"at": 40.0, "on_deck_at": None, "beats_at": 40.05}]
+        for expected, cases in {
+            None: [
+                {"waits": [(20.1, short)], "presses": 1}, {"stands": [(20.1, long)], "presses": 1},
+                {"waits": [(10.1, short)], "presses": 2},
+                # The script began 0.3 s after its program, for both of them.
+                {"waits": [(10.35, short), (20.33, short)], "presses": 3},
+                {"waits": [(30.5, long)], "hands": 4}, {"waits": [(20.1, short), (30.5, long)], "presses": 1, "hands": 4},
+                {**same, "hands": 4}, {"waits": [(30.3, long), (30.6, long)], "hands": 7},
+                {"waits": [(0.2, short)], "loads": loads, "presses": 3}, {"waits": [(40.1, short)], "loads": loads, "presses": 1},
+            ],
+            False: [
+                {**same, "hands": 5}, {"waits": [(0.2, short)], "presses": 2}, {"waits": [(40.1, short)], "loads": loads, "presses": 2},
+                # Many at once, after one short wait.
+                {"waits": [(20.1, short)], "presses": 2}, {"waits": [(20.1, short)], "presses": 5000}, {"waits": [(30.5, long)], "hands": 5},
+                {"waits": [(30.5, short)], "hands": 100_000}, {"stands": [(30.5, long)], "hands": 100_000},
+                # Nobody pressed anything just then, or it was the other hand.
+                {"waits": [(25.0, long)], "presses": 1}, {"waits": [(35.0, long)], "hands": 1}, {"waits": [(20.1, long)], "hands": 1},
+                {"waits": [(30.5, long)], "presses": 1}, {"waits": [(20.1, short)], "presses": 1, "hands": 1},
+                # The script can't have begun at two moments.
+                {"waits": [(10.45, short), (20.1, short)], "presses": 3},
+                {"plan": frozen, "presses": 2}, {"plan": frozen, "hands": 1},
+            ],
+            True: [{"plan": frozen, "presses": 1}],
+        }.items():
+            for case in cases:
+                self.assertIs(right(**case), expected, case)
 
     def test_blocks_that_were_late(self):
         what, plan = "The players had every block ready in time", small.plan(SONGS, 60, small.failure(10, "freeze", "B"), small.failure(20, "cable", "B"))
@@ -291,6 +521,11 @@ class Verdicts(unittest.TestCase):
         self.assertIs(found[what].right, False)
         self.assertIsNone(self.ended(plan, ("B", 1, 1), late=late(45.0), stands=[(44.9, 0.01)])[what].right)
         self.assertEqual(self.ended(plan, ("B", 1, 1), late=late(10.5)), {})
+        # It was frozen just after a block had begun, which was ready 1 s later. Without that it has no reason.
+        middle = lambda took: {**late(9.9 - 0.004), "events": [{"at": 10.1 - 0.02, "blocks": 1, "took_us": took}]}
+        for took, reasons in [(1_005_000.0, []), (5_000.0, [False])]:
+            found = self.ended(plan, ("B", 1, 1), late=middle(took))
+            self.assertEqual([one.right for name, one in found.items() if name == what], reasons, took)
         # A cable that is out makes nobody late.
         self.assertIs(self.ended(plan, ("B", 1, 1), late=late(20.5))[what].right, False)
 
@@ -313,6 +548,10 @@ class Verdicts(unittest.TestCase):
         self.assertIs(self.replayed().right, True)
         self.assertIs(self.replayed(lives=[{"folder": "mixer-1", "right": False, "blocks": 9, "different": 1, "odd": 0}]).right, False)
         self.assertIs(self.replayed(lives=[]).right, False)
+        # Nobody has kept what the card got, so nothing was compared.
+        found = self.replayed(lives=[{"folder": "mixer-1", "right": True, "compared": False, "blocks": 9, "different": 0, "odd": 0}])
+        self.assertIsNone(found.right)
+        self.assertIn("from mixer-1", found.measured)
         # It can find something that is in none of its checks.
         self.assertIn("has no end", self.replayed(right=False, wrong=["the file 'events.jsonl' has no end"]).measured)
         self.assertIs(self.replayed(right=False, wrong=[]).right, False)
@@ -340,6 +579,8 @@ class Verdicts(unittest.TestCase):
         self.assertIsNone(self.replayed(both, one(gap)).right)
         self.assertIsNone(self.replayed((), {**one(gap), "right": True, "measured": "NOT LOOKED AT, because it was never calm"}).right)
         self.assertIsNone(self.replayed(both, one(gap, at=[25.1, 35.0], lasts=[0.0, 0.0])).right)
+        # Its clock is 3 s ahead here, and everybody else tells the time of the set.
+        self.assertTrue(self.replayed(both, one(gap)).measured.startswith("2 times, at 0:25.000 A; at 0:35.000 B"))
         for stands, judge in [
             ([], one(gap)), (both[:1], one(gap)), ([(55.0, 0.5)], one(gap)), ([(25.0, 0.003), (35.0, 0.003)], one(gap)),
             # A wrong number needs no time.
@@ -352,6 +593,11 @@ class Verdicts(unittest.TestCase):
         ]:
             self.assertIs(self.replayed(stands, judge).right, False, (stands, judge))
         self.assertIsNone(self.replayed(both, one(silent, measured="1 times, at 0:00:28.000 the room for 40.0 ms")).right)
+        # A block is as far away as the standstill was long, just then and not a little before.
+        clocks = lambda at, lasts: one(verdict.CLOCKS, at=[at], lasts=[lasts])
+        for at, lasts, right in [(25.0, 0.0006, None), (25.01, 0.0059, None), (25.0, 0.0061, False), (25.1, 0.0006, False), (24.9, 0.0006, False)]:
+            self.assertIs(self.replayed(both, clocks(at, lasts)).right, right, (at, lasts))
+        self.assertIs(self.replayed((), clocks(25.0, 0.0)).right, False)
         # The cable of B is back at 21 s.
         back = lambda lasts: one("everything is back soon after a failure", at=[21.0], lasts=[lasts])
         self.assertIsNone(self.replayed([(22.0, 0.9)], back(1.5)).right)
@@ -605,6 +851,7 @@ class Sets(unittest.TestCase):
             self.assertEqual(list(map(json.loads, file)), one.log.events)
         with open(os.path.join(folder, "samples.jsonl")) as file:
             samples = list(map(json.loads, file))
+        self.looks = [event["look"] for event in one.log.events if event["what"] == "seen"]
         failures, checks = verdict.judge(plan, one.log.events, samples, reports(one))
         self.said = verdict.table(failures) + "\n" + "\n".join(map(str, checks))
         # What a busy computer has done isn't a fault of anybody.
@@ -619,6 +866,8 @@ class Sets(unittest.TestCase):
         )  # fmt: skip
         self.assertEqual(found, {}, self.said)
         self.assertEqual(self.said.count("later the mixer says"), 6, self.said)
+        # Twice the mixer was frozen for more than 200 blocks, and at least once while its thread slept. Then it knows the reason.
+        self.assertTrue(any(look["overslept"] > 200 for look in self.looks), self.looks[-1])
 
     def test_a_program_that_ends_without_a_plan(self):
         for who in ("A", "mixer"):

@@ -161,3 +161,20 @@ def left_out(blocks):
     """The moments at which the pretend card left out blocks, and how many."""
     pairs = zip(blocks, blocks[1:])
     return [(before.at, after.number - before.number - 1) for before, after in pairs if after.number != before.number + 1]
+
+
+def own(told):
+    """How many blocks weren't ready although the computer had woken up the thread of the card in time. `told` is what the mixer
+    says about itself. Older recordings don't have the last number, so it may be every one of them."""
+    return told["left_out"] + told["late"] - told.get("overslept", 0)
+
+
+def overslept(blocks, told, since, until):
+    """How many blocks the card left out in this time only because the computer woke up its thread too late. `told` holds moments,
+    and what the mixer said then. When the mixer itself can be the reason for a single block between the two moments around
+    this time, the answer is 0."""
+    before = [own(said) for at, said in told if at <= since]
+    after = [own(said) for at, said in told if at >= until]
+    if not before or not after or after[0] > before[-1]:
+        return 0
+    return sum(count for at, count in left_out(blocks) if since <= at < until)

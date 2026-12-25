@@ -7,6 +7,7 @@
 //! What can't be done again: the card looks at a player at the very moment, some millionths of a second long, in which a new
 //! stream of that player begins. The mixer then may have seen half of it. The replay counts these looks.
 
+use super::Follow;
 use super::file::Entries;
 use mixer_core::{Channel, Control, Frame};
 use mixer_live::{Blocks, LiveMixer, Nanos, Shared, Source, Watch, input};
@@ -132,6 +133,8 @@ pub struct Report {
     /// Places where the files don't fit together.
     pub odd: u64,
     pub first_odd: Option<Odd>,
+    /// The file `out` isn't there, so nothing could be compared with what the card got.
+    pub without_out: bool,
     /// Blocks at the end that nobody can play again, because a program that crashes doesn't write everything.
     pub cut: u64,
     pub pieces: [u64; 2],
@@ -324,7 +327,8 @@ pub enum Step {
 pub struct Life {
     setup: Setup,
     players: [Player; 2],
-    out: Entries,
+    /// The recordings that `three/set.py --tapes` keeps don't have it, because it is the largest file.
+    out: Option<Entries>,
     desk: Entries,
     turns: Entries,
     /// Made at the first block, because it has to know when the program started.
@@ -340,13 +344,19 @@ pub struct Life {
 
 impl Life {
     /// `None` when the files aren't there yet. With `give`, what was read is given back to the disk.
-    pub fn open(folder: &Path, setup: Setup, give: bool) -> Result<Option<Life>, String> {
+    pub fn open(folder: &Path, setup: Setup, follow: Follow) -> Result<Option<Life>, String> {
+        let give = follow == Follow::AndGive;
         let file = |name: &str, width| Entries::open(&folder.join(name), width, give);
         let (a, b) = (file("a", 8)?, file("b", 8)?);
         let (out, desk, turns) = (file("out", 4 * OUTS)?, file("desk", 8)?, file("turns", 0)?);
-        let (Some(a), Some(b), Some(out), Some(desk), Some(turns)) = (a, b, out, desk, turns) else {
+        let (Some(a), Some(b), Some(desk), Some(turns)) = (a, b, desk, turns) else {
             return Ok(None);
         };
+        // While the program still starts, the file may only not be there yet.
+        if out.is_none() && follow != Follow::No {
+            return Ok(None);
+        }
+        let report = Report { without_out: out.is_none(), ..Report::default() };
         let mut sources = Vec::new();
         let players = [(Channel::A, a), (Channel::B, b)].map(|(name, file)| {
             let (feed, inlet) = input(setup.rate, setup.blocks);
@@ -382,7 +392,7 @@ impl Life {
             just: Just::new(),
             last: None,
             gone: false,
-            report: Report::default(),
+            report,
         }))
     }
 
@@ -432,8 +442,12 @@ impl Life {
                 return self.stops(short);
             }
         }
-        let Some([out_number, _, frames, open]) = self.out.peek()? else {
-            return self.stops(short);
+        let (out_number, frames, open) = match &mut self.out {
+            Some(out) => match out.peek()? {
+                Some([number, _, frames, open]) => (number, frames, open),
+                None => return self.stops(short),
+            },
+            None => (number, self.setup.blocks.card as u64, u64::from(was.open)),
         };
 
         // From here on nothing is missing, so the block is made.
@@ -477,7 +491,7 @@ impl Life {
         report.frames += frames;
         report.until = now;
         report.pieces = self.players.each_ref().map(|player| player.pieces);
-        let kept = self.out.body(frames).as_chunks::<4>().0;
+        let kept = self.out.as_ref().map_or(&[][..], |out| out.body(frames)).as_chunks::<4>().0;
         if let Some(place) = kept.iter().zip(&self.sound).position(|(kept, made)| *kept != made.to_le_bytes()) {
             report.different += 1;
             if report.first.is_none() {
@@ -485,14 +499,16 @@ impl Life {
                 let (frame, output) = (place / OUTS, place % OUTS + 1);
                 let just = self.just(now);
                 self.report.first = Some(Difference { block: number, now, frame, output, kept, made, just });
-                for file in [&mut self.out, &mut self.desk, &mut self.turns] {
+                for file in self.out.iter_mut().chain([&mut self.desk, &mut self.turns]) {
                     file.hold();
                 }
                 self.players.iter_mut().for_each(|player| player.file.hold());
             }
         }
         self.last = Some(number);
-        self.out.next(frames)?;
+        if let Some(out) = &mut self.out {
+            out.next(frames)?;
+        }
         self.desk.next(count)?;
         Ok(Step::Block)
     }
@@ -503,9 +519,11 @@ impl Life {
             self.report.cut = self.desk.ahead()? / 96;
             // A block that only 'out' has can't be played again either.
             let mut only = 0;
-            while let Some([_, _, frames, _]) = self.out.peek()? {
-                self.out.next(frames)?;
-                only += 1;
+            if let Some(out) = &mut self.out {
+                while let Some([_, _, frames, _]) = out.peek()? {
+                    out.next(frames)?;
+                    only += 1;
+                }
             }
             self.report.cut = self.report.cut.max(only);
             let mut last = self.report.until;

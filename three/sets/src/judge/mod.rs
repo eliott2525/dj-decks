@@ -234,6 +234,8 @@ struct Second {
     sum: f32,
     blocks: u16,
     worst: f32,
+    /// When it was so far.
+    at: Nanos,
 }
 
 /// What the judge knows about one mixer program while it runs.
@@ -314,7 +316,12 @@ pub struct Judge {
     /// When something else began to be heard, and what the mixer said.
     sounds: Vec<(Nanos, Sounds)>,
     says: Vec<(Nanos, Card, [State; 2])>,
+    /// When somebody looked last at what it says, and the times in which nobody did.
+    looked: Option<Nanos>,
+    unseen: Vec<(Nanos, Nanos)>,
     delays: [Vec<Second>; 2],
+    /// Each block that was too far from its line, and how far. A second only knows the worst one.
+    strays: [Vec<(Nanos, f32)>; 2],
     memory: Vec<(Nanos, u64)>,
     memory_moves: u64,
     alone: Found,
@@ -348,6 +355,8 @@ const STOOD_STILL: Nanos = 100_000_000;
 const LOST_CARD: Nanos = 200_000_000;
 /// A player sends a piece every 5 ms. After so long without one, something must have failed.
 const AWAY: Nanos = 100_000_000;
+/// Somebody looks at what the mixer says at least twenty times a second. After so long, perhaps nobody did.
+const UNSEEN: Nanos = 200_000_000;
 /// So many frames may the first delay of a sound be from its line (rule 103). It is calculated, so nothing makes it vary.
 const BEGINS: f64 = 5.0;
 /// Quieter than -80 dB is silence. No song of a set is silent for so long.
@@ -398,7 +407,10 @@ impl Judge {
             gaps: Vec::new(),
             sounds: Vec::new(),
             says: Vec::new(),
+            looked: None,
+            unseen: Vec::new(),
             delays: Default::default(),
+            strays: Default::default(),
             memory: Vec::new(),
             memory_moves: 10_000_000,
             alone: Found::default(),
@@ -699,6 +711,9 @@ impl Judge {
                 }
                 if let Some(far) = seen.far {
                     life.far[i] = far;
+                    if (far as f32).abs() > end::FAR {
+                        remember(&mut self.strays[i], (now, far as f32));
+                    }
                     let second = (now / 1_000_000_000) as usize;
                     let all = &mut self.delays[i];
                     if all.len() <= second && second < MOST {
@@ -708,7 +723,7 @@ impl Judge {
                         second.sum += far as f32;
                         second.blocks = second.blocks.saturating_add(1);
                         if (far as f32).abs() > second.worst.abs() {
-                            second.worst = far as f32;
+                            (second.worst, second.at) = (far as f32, now);
                         }
                     }
                 }
@@ -804,9 +819,15 @@ impl Judge {
     /// What the mixer says about itself, as often as somebody looks. Nobody needs to call it, but without it nothing is known
     /// about how soon it says that something is wrong.
     pub fn says(&mut self, now: Nanos, view: &View) {
-        let states = view.players.map(|player| player.state);
-        if self.says.last().is_none_or(|(_, card, before)| (*card, *before) != (view.card, states)) {
-            remember(&mut self.says, (now, view.card, states));
+        self.looks(now, view.card, view.players.map(|player| player.state));
+    }
+
+    fn looks(&mut self, now: Nanos, card: Card, states: [State; 2]) {
+        if let Some(last) = self.looked.replace(now).filter(|last| now.saturating_sub(*last) > UNSEEN) {
+            remember(&mut self.unseen, (last, now));
+        }
+        if self.says.last().is_none_or(|(_, before, others)| (*before, *others) != (card, states)) {
+            remember(&mut self.says, (now, card, states));
         }
     }
 

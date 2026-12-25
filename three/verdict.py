@@ -6,10 +6,12 @@ everything there again, and was anything missing that nobody had planned? Whethe
 of `sets replay`."""
 
 import bisect
+import itertools
 import math
 import re
 from collections import namedtuple
 
+import look
 import watch
 
 Check = namedtuple("Check", "what right measured")
@@ -35,6 +37,36 @@ ENOUGH = 60
 SAMPLED = 0.8
 # So much of one processor can a program need, over half a minute. Measured: 0.09 for the mixer, and 0.04 for a player.
 SHARE = 0.5
+
+# When the mixer had no block to make for so long, it closes its outputs and asks where the controls are: `STOOD_STILL` in
+# mixer/program/src/desk.rs. The card can have been away for a little less than the hands know, so this is a bit shorter.
+ASKS_AGAIN = 0.095
+
+# So much one failure adds at most to what the mixer counts of a player: its gaps, lost pieces and new connections. Measured in
+# the real sets, 132 failures that were alone. What fails at one player adds nothing to the other one.
+ADDS = {
+    "crash": {"stops": 1, "connections": 1},
+    "cable": {"stops": 1, "connections": 1},
+    "freeze": {"stops": 1},
+    "card": {"stops": 1},
+    "card_stalls": {"stops": 1},
+}
+A_FROZEN_MIXER_ADDS = {"stops": 2, "jumps": 1}
+
+# The small processes that watch the computer sleep in between, so they miss some standstills that are hardly longer than a block:
+# 6 of 254 that had cost one. When the thread of the mixer slept just then, it knows itself that it was woken up too late. When it
+# was making a block, nobody knows. That is 1 of 80 blocks that were missed, and never more than one in a set of ten minutes or two
+# hours. So it is a question on a computer that stands still all the time: once for every four minutes in which it was seen, and
+# after the first one, once for every 40 blocks. On any other computer it is a no. When it had no time in half of the set, the
+# minutes don't count: such a set ends with 4 anyway, however short it is.
+MINUTES, MISSED, NO_TIME = 4, 40, 0.5
+# One block of the card that the mixer has counted without a plan: when, what, and why: `busy`, `unseen` or None. It was after the
+# moment `since`, and so many `blocks` at once. `known` says that the mixer itself knows the reason.
+Lost = namedtuple("Lost", "at what reason since blocks known")
+# A press or a hand has so much to spare, in seconds: the 1 ms in rule 2 of `engine/SPEC.md`. The script of a player begins at most
+# so long after its program, and a hand on the wheel moves once in so much time.
+TO_SPARE, BEGINS, MOVES = 0.001, 0.5, 0.001
+WHEEL = ("scratch", "edge")
 
 # What is missing when no player is: the card itself, and the outputs that the mixer keeps closed.
 CARD = "card"
@@ -149,6 +181,9 @@ class Evening:
         # The same for the threads of one player, which excuses nobody else.
         self.waits = {who: sorted((one["at"], one["late"]) for one in of("waits") if one["who"] == who) for who in "AB"}
         self.end = max((event["at"] for event in events), default=0.0)
+        self._blocks = None
+        # How long a block of the card lasts.
+        self.block = next((one["block"] / one["rate"] for one in of("set") if "block" in one), 128 / 48_000)
         self.whole = any(event["whole"] for event in of("end"))
         self.times = [one["at"] for one in self.seen]
         # From when to when each player ran, for all of its lives.
@@ -163,10 +198,12 @@ class Evening:
         self.ran = {(one["who"], one["life"]): (one["at"], over.get((one["who"], one["life"]), self.end)) for one in of("starts")}
         self.failures = [Failure(number, one, events) for number, one in enumerate(plan["failures"])]
         for one in self.failures:
-            # A mixer that starts or wakes up plays nothing and takes nothing until the hands have said where they are.
+            # A mixer that starts, wakes up or gets its card back plays nothing and takes nothing until the hands have said where
+            # they are.
             one.closes = one.kind == "hands" and one.begins is not None and any(
-                other.who == "mixer" and other.begins is not None and other.begins <= self._until(one) and self._until(other) >= one.begins
+                other.begins is not None and other.begins <= self._until(one) and self._until(other) >= one.begins
                 for other in self.failures
+                if other.who == "mixer" or other.kind in ("card", "card_stalls") and self._until(other) - (other.begins or 0) > ASKS_AGAIN
             )
         for one in self.failures:
             if one.begins is not None:
@@ -194,6 +231,23 @@ class Evening:
     def _until(self, one):
         return self.end if one.over is None else one.over
 
+    def _unasked(self, since, until):
+        """For how long nobody could ask the mixer in this time, because the hands were away. What was missing then, nobody knows."""
+        away = [one for one in self.failures if one.kind == "hands" and one.begins is not None]
+        return sum(max(0.0, min(until, self._until(one)) - max(since, one.begins)) for one in away)
+
+    def _asks(self, at):
+        """The first moment from this one on at which somebody can ask."""
+        away = [one for one in self.failures if one.kind == "hands" and one.begins is not None]
+        return next((self._until(one) for one in away if one.begins <= at < self._until(one)), at)
+
+    def _asked(self, since, seconds):
+        """When somebody could ask the mixer for so long in all since this moment."""
+        until = since + seconds
+        while (more := since + seconds + self._unasked(since, until)) > until + 1e-6:
+            until = more
+        return until
+
     def _beside(self, one, since, until):
         """Other failures in this time that can hide what this one does, or do the same."""
         return [
@@ -205,7 +259,11 @@ class Evening:
 
     def _proof(self, one):
         """Whether a failure happened that only the mixer can see."""
-        first, after = self.before(one.begins), self.between(one.begins, self._until(one) + BACK)
+        first, after = self.before(one.begins), self.between(one.begins, self._asks(self._until(one)) + BACK)
+        if not after and one.kind in ("cable", "card", "card_stalls"):
+            # Nobody could ask, and then the mixer itself was away. When it comes back it has forgotten all of it.
+            one.proof = None
+            return
         changed = lambda count: any(at["life"] != first["life"] or count(at["look"]) != count(first["look"]) for at in after)
         if one.kind == "cable" and first:
             player = "AB".index(one.who)
@@ -231,7 +289,7 @@ class Evening:
         for at in self.between(one.begins, self._until(one)) if sentence else ():
             for line in at["look"]["says"]:
                 if sentence in line or ("Neither player" in line and one.who):
-                    one.says, one.said_after = line, at["at"] - one.begins
+                    one.says, one.said_after = line, at["at"] - one.begins - self._unasked(one.begins, at["at"])
                     return
 
     def _back(self, one):
@@ -246,7 +304,7 @@ class Evening:
                 break
             since = max(later)
         one.is_back = back is not None
-        one.back_after = (back or self.end) - since
+        one.back_after = (back or self.end) - since - self._unasked(since, back or self.end)
 
     def stood(self, since, until):
         """The longest time for which a processor stood still in this time, in seconds."""
@@ -278,17 +336,47 @@ class Evening:
         long = self.stood(since - AROUND, until + AROUND) > STOOD_PIECE
         return long or self.still(since - AROUND, until + JUST_AFTER, STOOD_BLOCK) >= 2 * STOOD_PIECE
 
-    def lost_a_block(self, at):
-        """Why the card can have missed a block that the mixer has counted by now."""
-        # While nobody was connected, nobody asked.
-        away = [one.begins for one in self.failures if one.kind == "hands" and one.begins is not None and one.begins <= at <= self._until(one) + BACK]
-        since = min([at - JUST_BEFORE, *away])
+    def lost_a_block(self, at, since=None):
+        """Why the card can have missed a block at this moment, or since that one."""
+        since = at - JUST_BEFORE if since is None else since
         return self.planned(at, CARD, since) or ("busy" if self.stood(since, at + JUST_AFTER) >= STOOD_BLOCK else None)
 
-    def reason(self, at, what):
-        """Why this can be missing at this moment: `planned`, `busy` when the computer had no time, or None. `what` is `A`, `B`,
-        or CARD for what the players have nothing to do with."""
-        return self.planned(at, what) or ("busy" if self.late_pieces(at, at) else None)
+    def counted_since(self, before, after):
+        """Since when the mixer can have counted what is new in the second of these answers. The hands ask all the time, and only
+        write down what is new. While they were away, nobody asked."""
+        away = [one.begins for one in self.failures if one.kind == "hands" and one.begins is not None and one.begins <= after["at"] and self._until(one) >= before["at"]]
+        return min([after["at"], *(max(before["at"], begins) for begins in away)]) - JUST_BEFORE
+
+    def blocks(self):
+        """Every time that the card got no block or a late one without a plan, as [`Lost`]."""
+        if self._blocks is None:
+            found, life, most = [], None, 0
+            for before, after in zip(self.seen, self.seen[1:]):
+                if before["life"] != after["life"]:
+                    continue
+                if life != after["life"]:
+                    life, most = after["life"], look.own(before["look"])
+                # Whether the mixer itself can be the reason. It never counts the reason later than the block.
+                known, most = look.own(after["look"]) <= most, max(most, look.own(after["look"]))
+                since = self.counted_since(before, after)
+                for count, text in [("left_out", "the card got no block"), ("late", "a block came too late")]:
+                    more = after["look"][count] - before["look"][count]
+                    if more > 0 and (reason := self.lost_a_block(after["at"], since)) != "planned":
+                        found.append(Lost(after["at"], text, "busy" if known else reason, since, more, known))
+            busy = [one for one in found if one.reason == "busy"]
+            # Many blocks at once are no standstill that was too short to be seen.
+            unseen = [one.blocks for one in found if one.reason is None]
+            most = max(1, len(busy) // MISSED) if busy else 0
+            if self.excused() < NO_TIME:
+                most = min(most, len({one.at // 60 for one in busy}) // MINUTES)
+            few = len(unseen) <= most and all(more == 1 for more in unseen)
+            self._blocks = [one._replace(reason=one.reason or ("unseen" if few else None)) for one in found]
+        return self._blocks
+
+    def reason(self, at, what, since=None):
+        """Why this can be missing at this moment, or since that one: `planned`, `busy` when the computer had no time, or None.
+        `what` is `A`, `B`, or CARD for what the players have nothing to do with."""
+        return self.planned(at, what, since) or ("busy" if self.late_pieces(at if since is None else since, at) else None)
 
     def planned(self, at, what, since=None):
         """Why this can be missing at this moment, or since that one, when somebody planned it: `planned`, or None."""
@@ -299,20 +387,66 @@ class Evening:
                 return "planned"
         # A player that starts or ends, and a mixer that starts.
         moments = self.mixers + [moment for life in self.lives.get(what, ()) for moment in life]
+        # Its sound ends when its script does. The program may need a little longer.
+        moments += [life["until"] for life in self.plan["lives"].get(what, ())]
         if any(-0.05 <= at - moment and since - moment <= BACK for moment in moments):
             return "planned"
         return None
 
 
-    def slowed(self, who, since, until):
-        """Why this player can have been late in this time: `planned`, `busy` or None. A cable that is out is no reason."""
+    def adds(self, who, count, since, until):
+        """How much the failures of the plan can have added to this count of a player in this time."""
+        most = 0
+        for one in self.failures:
+            if one.begins is not None and one.begins - 0.01 <= until and since <= self._until(one) + BACK:
+                if one.kind == "busy":
+                    return float("inf")
+                if one.who == "mixer":
+                    most += A_FROZEN_MIXER_ADDS.get(count, 0)
+                elif one.who in (who, None):
+                    most += ADDS.get(one.kind, {}).get(count, 0)
+        return most
+
+    def slowed(self, who, since, until, over=None):
+        """Why this player can have been late in this time: `planned`, `busy` or None. A cable that is out is no reason. A block
+        that began then was ready when it was `over`: a planned failure can come in the middle of it."""
         for one in self.failures:
             slows = one.kind == "busy" or (one.kind, one.who) == ("freeze", who)
-            if slows and one.begins is not None and one.begins - 0.01 <= until and self._until(one) + BACK >= since:
+            if slows and one.begins is not None and one.begins - 0.01 <= max(until, over or 0.0) and self._until(one) + BACK >= since:
                 return "planned"
         if self.late_pieces(since, until):
             return "busy"
         return "busy" if any(since - AROUND <= at <= until + AROUND and late >= STOOD_BLOCK for at, late in self.waits[who]) else None
+
+    def pressed_late(self, who, life, report):
+        """Why presses and movements of a hand came late in this life: `planned`, `busy` or None. That needs less than a late block.
+        But each time that was lost explains only what falls into it."""
+        begun, over = self.ran[who, life]
+        planned = [(one.begins, self._until(one) + BACK) for one in self.failures
+                   if (one.kind == "busy" or (one.kind, one.who) == ("freeze", who)) and one.begins is not None]
+        # A wait is somewhere in the time since the last question. A standstill is seen when it is over.
+        waits = [(at - late - JUST_BEFORE, at, late) for at, late in self.waits[who] if begun <= at <= over and late >= TO_SPARE]
+        stands = [(at - late, at) for at, late in self.stands if begun <= at <= over and late >= STOOD_BLOCK]
+        steps = [line.split() for line in self.plan["lives"][who][life - 1]["script"].splitlines()]
+        pressed = [float(at) for at, what, *_ in steps if what not in (*WHEEL, "end")]
+        # The player itself gives each song to the deck, and then its beats when they are found.
+        pressed += [load[when] for load in report.get("loads", ()) for when in ("on_deck_at", "beats_at") if load.get(when) is not None]
+        pressed = sorted(begun + at for at in pressed)
+        for reason, own in [("planned", 0), ("busy", 1)]:
+            most = 0
+            for at, what, *rest in steps:
+                if what in WHEEL:
+                    on, off = begun + float(at), begun + float(at) + float(rest[0])
+                    lost = sum(until - since for since, until in planned if since - BEGINS <= off and on <= until)
+                    # The processes that watch, and the player itself, can all tell the same standstill. It counts once.
+                    waited = sum(late for since, until, late in waits if since - BEGINS <= off and on <= until)
+                    lost += own * max(waited, self.still(on, off + BEGINS, STOOD_BLOCK))
+                    # It is counted in whole movements, and the first one may have begun before it.
+                    most += 1 + int(min(lost, off - on) / MOVES + 0.01) if lost else 0
+            times = planned + own * [*((since, until) for since, until, _ in waits), *stands]
+            if report["late"]["presses"] <= _fall_into(pressed, times) and report["late"]["hands"] <= most:
+                return reason
+        return None
 
     def was_full(self, who, life):
         """Whether the disk was full when this life of a player came to its end and wrote its report."""
@@ -321,8 +455,24 @@ class Evening:
         return any(one.kind == "disk" and one.begins is not None and one.begins <= until and self._until(one) >= since for one in self.failures)
 
 
+def _fall_into(presses, lost):
+    """How many of these presses fall into one of these times, at most. When its script really began, a player doesn't say, only that
+    it is the same for all of them. So every beginning is tried."""
+    edges, times = [], []
+    for since, until in sorted(lost):
+        if times and since <= times[-1][1]:
+            since, before = times.pop()
+            until = max(until, before)
+        times.append((since, until))
+    for since, until in times:
+        for press in presses[bisect.bisect_left(presses, since - BEGINS) : bisect.bisect_right(presses, until)]:
+            edges += [(max(since - press, 0.0), 0, 1), (min(until - press, BEGINS), 1, -1)]
+    return max(itertools.accumulate(step for _, _, step in sorted(edges)), default=0)
+
+
 # What a player can say in its report beside its late blocks, and what it means. For the first ones somebody has to be slow.
-SLOW = [("/late/presses", "presses came late"), ("/late/hands", "movements of a hand came late"), ("/late/stood_still_ms", "ms its sound stood still")]
+PRESSES = [("/late/presses", "presses came late"), ("/late/hands", "movements of a hand came late")]
+SLOW = [("/late/stood_still_ms", "ms its sound stood still")]
 NEVER = [("/missing_frames", "missing frames"), ("/memory/allocations", "times memory was reserved in its sound"), ("/sound/broken", "numbers that aren't numbers"),
          ("/card_errors/xruns", "times its card had no sound"), ("/card_errors/other", "other errors of its card")]
 
@@ -364,16 +514,21 @@ def _endings(evening, reports):
         told += 1
         since = evening.lives[who][life - 1][0]
         # It counts from the first block, about 0.1 s later.
-        late += [(since + one["at"], f"player {who} had {one['blocks']} late blocks", evening.slowed(who, *[since + one["at"]] * 2)) for one in report["late"]["events"]]
+        for one in report["late"]["events"]:
+            begun = since + one["at"]
+            late.append((begun, f"player {who} had {one['blocks']} late blocks", evening.slowed(who, begun, begun, begun + one.get("took_us", 0.0) / 1e6)))
+        presses = [f"{count:,} {what}" for place, what in PRESSES if (count := _said(report, place))]
         slows = [f"{count:,} {what}" for place, what in SLOW if (count := _said(report, place))]
         # It lists only so many of them with their moment.
         if (count := report["late"]["blocks"] - sum(one["blocks"] for one in report["late"]["events"])) > 0:
             slows.append(f"{count:,} more late blocks")
         nevers = [f"{count:,} {what}" for place, what in NEVER if (count := _said(report, place))]
         odd += [f"{life_of}: {what}" for what in nevers]
+        if presses:
+            slow.append((end["at"], f"{life_of}: {', '.join(presses)}", evening.pressed_late(who, life, report)))
         if slows:
             slow.append((end["at"], f"{life_of}: {', '.join(slows)}", reason))
-        if code == 1 and not (slows or nevers or report["late"]["blocks"]):
+        if code == 1 and not (presses or slows or nevers or report["late"]["blocks"]):
             odd.append(f"{life_of} ended with 1, and its report doesn't say why")
         if code == 0 and nevers:
             odd.append(f"{life_of} ended with 0 all the same")
@@ -419,14 +574,19 @@ def _surprises(evening):
             continue
         for who, one, two in zip("AB", before["look"]["players"], after["look"]["players"]):
             for count, text in [("stops", "had a gap"), ("jumps", "lost pieces on the way"), ("connections", "connected again")]:
-                if two[count] > one[count] and (reason := evening.reason(after["at"], who)) != "planned":
-                    found.append((after["at"], f"player {who} {text}", reason))
-        for count, text in [("losses", "the card was gone"), ("left_out", "the card got no block"), ("late", "a block came too late")]:
-            if after["look"][count] > before["look"][count]:
-                reason = evening.lost_a_block(after["at"])
+                # It was at some moment between the two looks, and they are far apart when nobody could ask.
+                more, since, until = two[count] - one[count], before["at"], after["at"]
+                if more <= 0:
+                    continue
+                reason = evening.reason(until, who, since)
+                if reason == "planned" and evening._unasked(since, until) and more > evening.adds(who, count, since, until):
+                    # Nobody saw them one by one, so they are counted: the plan explains only so many.
+                    reason, text = "busy" if evening.late_pieces(since, until) else None, f"{text}, {more} times"
                 if reason != "planned":
-                    found.append((after["at"], text, reason))
-    return sorted(found, key=lambda one: one[0])
+                    found.append((until, f"player {who} {text}", reason))
+        if after["look"]["losses"] > before["look"]["losses"] and (reason := evening.lost_a_block(after["at"], evening.counted_since(before, after))) != "planned":
+            found.append((after["at"], "the card was gone", reason))
+    return sorted(found + [(one.at, one.what, one.reason) for one in evening.blocks()], key=lambda one: one[0])
 
 
 def _worst(found):
@@ -435,8 +595,13 @@ def _worst(found):
     return False if None in reasons else None if reasons else True
 
 
+WHY = {None: "", "busy": ", when the computer stood still", "unseen": ", and the computer stood still all the time"}
+
+
 def _some(found):
-    lines = [f"{clock(at)} {text}{', when the computer stood still' if reason else ''}" for at, text, reason in found]
+    # What has no reason comes first, because only that makes it a no.
+    found = sorted(found, key=lambda one: list(WHY).index(one[2] if one[2] != "unseen" else None))
+    lines = [f"{clock(at)} {text}{WHY[reason]}" for at, text, reason in found]
     return "; ".join(lines[:5]) + (f"; and {len(lines) - 5} more" if len(lines) > 5 else "") or "nothing"
 
 
@@ -511,11 +676,13 @@ def judge(plan, events, samples=None, reports=None):
     check("Every planned failure really happened", not never, text or done + (f". {unseen} couldn't be seen from outside" if unseen else "")
           + (f". {short} were shorter than planned" if short else ""))
 
-    # Only failures that were alone and long enough: the mixer needs some time to be sure, and it says one thing at a time.
+    # Only failures that were alone and long enough: the mixer needs some time to be sure, and it says one thing at a time. Time in
+    # which nobody could ask it doesn't count, and hands that are away are nothing that it has to say.
     mute, slowest, heard = [], 0.0, 0
     for one in evening.failures:
-        lasted = evening._until(one) - (one.sure or 0) if one.proof else 0
-        if one.sentence() and lasted > SAYS and not evening._beside(one, one.begins - BACK, one.begins + SAYS):
+        lasted = evening._until(one) - one.sure - evening._unasked(one.sure, evening._until(one)) if one.proof and one.sure is not None else 0
+        beside = evening._beside(one, one.begins - BACK, evening._asked(one.begins, SAYS)) if one.sentence() and lasted > SAYS else ()
+        if one.sentence() and lasted > SAYS and all(other.kind == "hands" for other in beside):
             if one.said_after is None or one.said_after > SAYS:
                 needed = lasted if one.said_after is None else one.said_after
                 busy = needed <= SAYS + evening.still(one.begins, one.begins + needed)
@@ -525,7 +692,7 @@ def judge(plan, events, samples=None, reports=None):
     could = sum(one.sentence() is not None for one in evening.failures)
     # Yes only when it was asked, or when there was nothing to say.
     check("The mixer says what is missing", _worst(mute) if mute or heard or not could else None,
-          _some(mute) if mute else f"after {slowest:.2f} s at most, {heard} of {could} failures. The others were too short, or not alone" if could else "nothing failed that it has to say")
+          _some(mute) if mute else f"after {slowest:.2f} s at most, {heard} of {could} failures. The others were too short, not alone, or nobody could ask" if could else "nothing failed that it has to say")
 
     untrue = [(at["at"], line, None) for at in evening.seen for line in _untrue(at["look"])]
     check("What the mixer says is true", not untrue, _some(untrue) if untrue else f"looked at {len(evening.seen):,} answers")
@@ -546,7 +713,7 @@ def judge(plan, events, samples=None, reports=None):
     checks += _endings(evening, reports)
 
     excused, longest = evening.excused(), max((late for _, late in evening.stands), default=0)
-    check(HAD_TIME, True if excused < 0.5 else None,
+    check(HAD_TIME, True if excused < NO_TIME else None,
           f"it stood still for {longest * 1000:.0f} ms at most, and in {excused:.1%} of the set a player could be late because of it")
 
     lost = max((at["look"]["not_saved"] for at in evening.seen), default=0)
@@ -566,14 +733,14 @@ def code(checks):
 # What the judge also finds when a computer has no time for the programs, and how long it may last then, on top of the standstill.
 # Everything else must be right even then. The names are the ones in `three/sets/src/judge/mod.rs`. The judge knows the
 # standstills itself, and has left out what a short one explains.
-BLOCKS = "the card gets every block that it asks for"
+BLOCKS, CLOCKS = "the card gets every block that it asks for", "the clocks are corrected"
 NEEDS_TIME = {
     BLOCKS: 0.01,
     "no piece is missing or in the wrong place without a reason": HEARD_AGAIN,
     "no sound ends without a reason": HEARD_AGAIN,
     "the room isn't silent without a reason": HEARD_AGAIN,
     "a player whose slider is up is heard": HEARD_AGAIN,
-    "the clocks are corrected": 1.0,
+    CLOCKS: 0.0,
     "everything is back soon after a failure": BACK,
     "the mixer says what is missing": SAYS,
 }
@@ -594,15 +761,31 @@ def _moments(check, later):
     return found if times and found and int(times[1]) == len(found) else None
 
 
+def _explained(evening, moments):
+    """Whether the mixer has a reason for each block that the judge has missed. What it has counted once explains one block."""
+    left = {number: one.blocks for number, one in enumerate(evening.blocks()) if one.known or one.reason == "unseen"}
+    for at, lasts in moments:
+        blocks = max(1, round(lasts / evening.block))
+        fits = (number for number, more in left.items() if more >= blocks and evening.blocks()[number].since <= at <= evening.blocks()[number].at + JUST_AFTER)
+        if (number := next(fits, None)) is None:
+            return False
+        left[number] -= blocks
+    return True
+
+
 def _excused(evening, check, later):
     """Whether the computer stood still at each moment of this check. One standstill excuses its own moment, and nothing else."""
     if check["what"] not in NEEDS_TIME or not (moments := _moments(check, later)):
         return False
-    return all(
-        (evening.late_pieces(at, at + max(0.0, lasts - AROUND)) or check["what"] == BLOCKS and evening.lost_a_block(at) == "busy")
-        and lasts <= NEEDS_TIME[check["what"]] + evening.still(at - AROUND, at + max(AROUND, lasts))
-        for at, lasts in moments
-    )
+    if check["what"] == CLOCKS:
+        # A block that is made late is farther from its line by as much as the computer stood still just then. The judge allows
+        # 5 ms to each block, and here `lasts` is only what is more than that.
+        return all(STOOD_BLOCK <= (stood := evening.stood(at - JUST_BEFORE, at + JUST_AFTER)) and lasts <= stood for at, lasts in moments)
+    blocks = check["what"] == BLOCKS
+    rest = [(at, lasts) for at, lasts in moments
+            if not (evening.late_pieces(at, at + max(0.0, lasts - AROUND)) or blocks and evening.lost_a_block(at) == "busy")
+            or lasts > NEEDS_TIME[check["what"]] + evening.still(at - AROUND, at + max(AROUND, lasts))]
+    return not rest or blocks and _explained(evening, rest)
 
 
 def _sent(evening, players):
@@ -646,18 +829,30 @@ def _sent(evening, players):
     return checks
 
 
+def _on_this_clock(text, later):
+    """What the judge says, with the moments of the set as everything else here tells them. Its own clock is so much ahead."""
+    def there(when):
+        at = round(int(when[1]) * 3600 + int(when[2]) * 60 + float(when[3]) - later, 3)
+        return f"{'-' if at < 0 else ''}{int(abs(at) // 60)}:{abs(at) % 60:06.3f}"
+
+    return re.sub(r"\b(\d+):(\d\d):(\d\d\.\d+)", there, text)
+
+
 def replayed(found, evening):
     """The checks of `sets replay ... --json`. It has heard the same evening, and calculated every number again."""
     checks, lives = [], found["lives"]
     odd = [f"{life['folder']}: {life['different']} blocks are different, {life['odd']} times its files don't fit together" for life in lives if not life["right"]]
     blocks = f"{sum(life['blocks'] for life in lives):,} blocks of {len(lives)} mixers"
-    checks.append(Check("Played again, the mixer gives the same numbers", bool(lives) and not odd, "; ".join(odd) or blocks))
+    blind = [life["folder"] for life in lives if life.get("compared") is False]
+    text = f"{blocks}. Nobody has kept what the card got from {', '.join(blind)}" if blind else blocks
+    checks.append(Check("Played again, the mixer gives the same numbers", False if odd or not lives else None if blind else True, "; ".join(odd) or text))
     judge = found["judge"] or {"checks": []}
     for one in judge["checks"]:
         excused = one["right"] is False and _excused(evening, one, judge.get("later", 0))
         # In a short set with many failures it can't look at everything. That is no yes.
         blind = one["right"] and one["measured"].startswith("NOT LOOKED AT")
-        checks.append(Check(f"The judge: {one['what']}", None if excused or blind else one["right"], one["measured"] + (", when the computer stood still" if excused else "")))
+        measured = _on_this_clock(one["measured"], judge.get("later", 0)) + (", when the computer stood still" if excused else "")
+        checks.append(Check(f"The judge: {one['what']}", None if excused or blind else one["right"], measured))
     if players := found.get("players"):
         checks += _sent(evening, players)
     # It can find something that belongs to none of these.
