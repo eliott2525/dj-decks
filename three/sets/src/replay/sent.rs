@@ -20,6 +20,7 @@
 
 use crate::deck::{Deck, Shelf, Sound, moment};
 use crate::plan::{Life, Plan, Song, Step};
+use crate::same::Hash;
 use crate::{PIECE, RATE};
 use mixer_core::{Channel, Frame, SILENCE};
 use mixer_live::Nanos;
@@ -200,6 +201,12 @@ struct Comparing {
     /// Blocks were left out just before the first sound. So its press may have counted at another moment, and only the next
     /// press shows how much earlier all of them count.
     doubt: bool,
+    /// The piece that should come next.
+    seen: u64,
+    /// The pieces that didn't reach the mixer: from this frame to before that one.
+    lost: Vec<(u64, u64)>,
+    /// Of every piece that came and was the same. A guess has to make all of them again, and not only what comes next.
+    came: Hash,
     /// Pieces until that is looked at again.
     look: usize,
     sent: Sent,
@@ -244,6 +251,9 @@ fn compare(channel: Channel, lives: &[Life], songs: &[Song], from: &Receiver<Tel
                         least: f64::INFINITY,
                         late: BTreeMap::new(),
                         doubt: false,
+                        seen: 0,
+                        lost: Vec::new(),
+                        came: Hash::default(),
 
                         look: 0,
                         sent,
@@ -306,6 +316,10 @@ impl Comparing {
         if self.sent.unknown || self.sent.first.is_some() {
             return;
         }
+        if self.seen < piece.number {
+            self.lost.push((self.seen, piece.number));
+        }
+        self.seen = piece.number + PIECE as u64;
         if self.look == 0 {
             self.look = LOOK;
             self.usual(least, next);
@@ -314,8 +328,13 @@ impl Comparing {
         let missing = |now: &Self| (least - now.least) / BLOCK - (now.gone(piece.number) / PIECE as u64) as f64;
         while missing(self) < -0.5 && !self.sent.holes.is_empty() {
             // Many pieces came late one after the other, and that looked like a hole.
+            let holes = self.sent.holes.clone();
             self.fewer(1);
-            self.again(piece.number, sticks);
+            if !self.again(piece.number, sticks) {
+                // A press has shown that it was one. Then a piece comes earlier now.
+                self.sent.holes = holes;
+                self.least += missing(self) * BLOCK;
+            }
         }
         // Blocks are left out as a whole. What is less than that is only late.
         let blocks = (missing(self) + SAME).floor();
@@ -331,6 +350,7 @@ impl Comparing {
             None => match piece.sound.iter().position(|frame| *frame != SILENCE) {
                 // Nothing was heard so far.
                 None => {
+                    self.came.sound(&piece.sound);
                     self.sent.frames += piece.sound.len() as u64;
                     self.sent.same += piece.sound.len() as u64;
                     return;
@@ -349,10 +369,14 @@ impl Comparing {
         self.sent.frames += piece.sound.len() as u64;
         let bits = |frame: &Frame| frame.map(f32::to_bits);
         match ours.iter().zip(&piece.sound).position(|(ours, theirs)| bits(ours) != bits(theirs)) {
-            None => self.sent.same += piece.sound.len() as u64,
+            None => {
+                self.came.sound(&piece.sound);
+                self.sent.same += piece.sound.len() as u64;
+            }
             Some(at) => match self.find_moved(piece, at, next, sticks) {
                 Some(deck) => {
                     self.deck = Some(deck);
+                    self.came.sound(&piece.sound);
                     self.sent.same += piece.sound.len() as u64;
                 }
                 None => {
@@ -401,34 +425,42 @@ impl Comparing {
         }
     }
 
-    /// The deck as it is before this piece, now that something else is known about what it did before.
-    fn again(&mut self, number: u64, sticks: &[(bool, f64)]) {
+    /// The deck as it is before this piece, now that something else is known about what it did before. Not when it would have
+    /// made something else than what came then.
+    fn again(&mut self, number: u64, sticks: &[(bool, f64)]) -> bool {
         if self.deck.is_some() {
-            self.deck = Some(self.play(&self.life, number, number, sticks).1);
+            let Some((_, deck)) = self.play(&self.life, number, number, number, sticks) else { return false };
+            self.deck = Some(deck);
             self.next = number;
         }
+        true
     }
 
-    /// Plays this life from its beginning, and gives the sound from one piece to before another, and the deck after it.
-    fn play(&self, life: &Life, from: u64, to: u64, sticks: &[(bool, f64)]) -> (Vec<Frame>, Deck) {
+    /// Plays this life from its beginning, and gives the sound from one piece to before another, and the deck after it. `None`
+    /// when a piece before `now` isn't the same as the one that came.
+    fn play(&self, life: &Life, from: u64, now: u64, to: u64, sticks: &[(bool, f64)]) -> Option<(Vec<Frame>, Deck)> {
         self.sent.guessed.set(self.sent.guessed.get() + to as f64 / f64::from(RATE));
         let mut deck = Deck::new(life, self.shelf.clone());
-        let mut sound = Vec::new();
+        let (mut sound, mut came) = (Vec::new(), Hash::default());
         let mut piece = [SILENCE; PIECE];
         for number in (0..to).step_by(PIECE) {
             self.step(&mut deck, number, sticks, &mut piece);
+            if number < now && !self.lost.iter().any(|(from, to)| (from..to).contains(&&number)) {
+                came.sound(&piece);
+            }
             if number >= from {
                 sound.extend_from_slice(&piece);
             }
         }
-        (sound, deck)
+        (came == self.came).then_some((sound, deck))
     }
 
     /// Something is different at a frame of this piece. Looks for a hole that is in the wrong place, or for a press that
     /// counted at another moment. Gives a deck that has just made this piece.
     fn find_moved(&mut self, piece: &Piece, at: usize, next: &VecDeque<Piece>, sticks: &[(bool, f64)]) -> Option<Deck> {
         let frame = piece.number + at as u64;
-        // What came, as far as nothing is missing in it and nothing else happened to the computer. What was before this piece was the same as in the calculated deck.
+        // What came, as far as nothing is missing in it and nothing else happened to the computer. What was before this piece
+        // was the same as in the calculated deck.
         let mut came = piece.sound.to_vec();
         for piece in next.iter().take(AFTER).scan(piece.number, |last, piece| {
             *last += PIECE as u64;
@@ -442,12 +474,19 @@ impl Comparing {
         let mut near: Vec<usize> = (0..self.life.steps.len()).collect();
         near.sort_by_key(|i| counts(&self.life.steps[*i]).abs_diff(frame));
         near.retain(|i| counts(&self.life.steps[*i]).abs_diff(frame) < NEAR);
-        let (with, _) = self.play(&self.life, from, to, sticks);
+        let now = piece.number;
+        let (with, _) = self.play(&self.life, from, now, to, sticks)?;
         let before = &with[..(piece.number - from) as usize];
         let came = [before, &came].concat();
         let differ = |a: &[Frame], b: &[Frame]| {
             a.iter().zip(b).position(|(a, b)| a.map(f32::to_bits) != b.map(f32::to_bits)).map(|at| at as i64)
         };
+        // Whether the player would have made all that came, with what is known about it now.
+        let explains = |now_known: &Self, life: &Life| {
+            now_known.play(life, from, now, to, sticks).is_some_and(|(sound, _)| differ(&sound, &came).is_none())
+        };
+        // The deck that has just made this piece.
+        let after = |now_known: &Self| Some(now_known.play(&now_known.life, now, now, now + PIECE as u64, sticks)?.1);
         // A hand on the wheel says every millisecond where it is. When blocks were left out, it matters between which two of
         // these moments the thread woke up then, and for the block before. Nobody sees that to the tenth of a millisecond.
         // It may be heard much later, when the hand did something while the deck was silent.
@@ -460,8 +499,8 @@ impl Comparing {
                 }
                 let other = late.unwrap_or(moment(self.sent.earlier)).saturating_add_signed(tenths * 100_000);
                 self.late.insert(number, other.min((0.99 * BLOCK * 1e9) as Nanos));
-                if differ(&self.play(&self.life, from, to, sticks).0, &came).is_none() {
-                    return Some(self.play(&self.life, to, piece.number + PIECE as u64, sticks).1);
+                if explains(self, &self.life) {
+                    return after(self);
                 }
             }
             match late {
@@ -469,13 +508,28 @@ impl Comparing {
                 None => self.late.remove(&number),
             };
         }
+        // Blocks were left out while the cable was out, and a press came after them in that time.
+        for hole in (0..self.sent.holes.len()).rev().take(2) {
+            let seen = self.sent.holes[hole].0;
+            let Some((from, _)) = self.lost.iter().find(|(_, to)| *to == seen).copied() else { continue };
+            for part in 0..4 {
+                if !self.may_guess() {
+                    return None;
+                }
+                self.sent.holes[hole].0 = from + (seen - from) * part / 4 / PIECE as u64 * PIECE as u64;
+                if explains(self, &self.life) {
+                    return after(self);
+                }
+            }
+            self.sent.holes[hole].0 = seen;
+        }
         for i in near.into_iter().take(3) {
             if !self.may_guess() {
                 return None;
             }
             let mut life = self.life.clone();
             let step = life.steps.remove(i);
-            let (without, _) = self.play(&life, from, to, sticks);
+            let Some((without, _)) = self.play(&life, from, now, to, sticks) else { continue };
             let (Some(planned), Some(really)) = (differ(&with, &without), differ(&came, &without)) else { continue };
             // The player had left out fewer or more blocks by then than it seemed: a slow computer can bring all pieces late for
             // seconds. Then every press after it is moved by whole blocks too.
@@ -488,9 +542,9 @@ impl Comparing {
                 } else {
                     self.sent.holes.push((from, later.unsigned_abs()));
                 }
-                if differ(&self.play(&self.life, from, to, sticks).0, &came).is_none() {
+                if explains(self, &self.life) {
                     self.sent.placed += 1;
-                    return Some(self.play(&self.life, to, piece.number + PIECE as u64, sticks).1);
+                    return after(self);
                 }
                 self.sent.holes = holes;
             }
@@ -498,8 +552,8 @@ impl Comparing {
                 self.doubt = false;
                 let earlier = self.sent.earlier;
                 self.sent.earlier = earlier.saturating_add_signed(-later);
-                if differ(&self.play(&self.life, from, to, sticks).0, &came).is_none() {
-                    return Some(self.play(&self.life, to, piece.number + PIECE as u64, sticks).1);
+                if explains(self, &self.life) {
+                    return after(self);
                 }
                 self.sent.earlier = earlier;
             }
@@ -519,10 +573,10 @@ impl Comparing {
                 let later = later + more;
                 let mut life = self.life.clone();
                 life.steps[i].at += later as f64 / f64::from(RATE);
-                if differ(&self.play(&life, from, to, sticks).0, &came).is_none() {
+                if explains(self, &life) {
                     self.life = life;
                     self.sent.moved.push((step, later));
-                    return Some(self.play(&self.life, to, piece.number + PIECE as u64, sticks).1);
+                    return after(self);
                 }
             }
         }
