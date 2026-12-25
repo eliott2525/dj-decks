@@ -30,7 +30,7 @@ result() {
 }
 end() {
     pkill -f "^$app/Contents/MacOS/Decks"
-    for top in "/Volumes/MY FAT" "/Volumes/MY EXFAT"; do [[ -e $top ]] && hdiutil detach -quiet -force "$top"; done
+    for top in "/Volumes/MY FAT" "/Volumes/MY EXFAT"; do within 10 test -e "$top" && within 20 hdiutil detach -quiet -force "$top"; done
     # The steps after this one find the library of the steps before.
     rm -rf "$library"
     [[ -d $work/library ]] && mv "$work/library" "$library"
@@ -41,6 +41,13 @@ stop() {
     result "$1" "NO. On the screen: $(words)"
     log show --last 3m --style compact --predicate 'process == "Decks"' > "$to/stick-log.txt" 2>&1
     end
+}
+# Which program waits for the stick, and for what in macOS.
+stuck() {
+    ps -axo pid,ppid,stat,wchan,etime,command | grep -iE '[h]diutil|[d]iskimage|[D]ecks.app|[f]ind /Vol|[d]iskarb|[f]skit|[e]xfat' | cut -c1-200
+    within 20 sudo sample Decks 2 -file "$to/stick-$1-decks.txt" > /dev/null 2>&1
+    within 90 sudo spindump -notarget 3 10 -file "$to/stick-$1-everybody.txt" > /dev/null 2>&1
+    within 20 lsof -c Decks 2> /dev/null | grep /Volumes
 }
 hand() {
     screencapture -x "$work/now.png"
@@ -128,8 +135,14 @@ copy() {
         done
         hdiutil detach -quiet -force "$top"
     ) &
+    local pull=$!
     press "Copy 2" middle
-    wait
+    for _ in $(seq 60); do kill -0 "$pull" 2> /dev/null || break; sleep 1; done
+    if kill -0 "$pull" 2> /dev/null; then
+        # In run 51729364181 this took more than four minutes on macOS 15 with ExFAT, until the step ended.
+        stuck "$kind"
+        stop "$format: the stick goes in the middle of a copy within a minute"
+    fi
     reads "pulled out" 60 || stop "$format: the window says that the stick was pulled out"
     shot "$kind-3-pulled"
     [[ ! -e $top ]] || stop "$format: nothing is written on the Mac in place of the stick"
