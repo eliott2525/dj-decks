@@ -297,8 +297,9 @@ fn the_program_sleeps_and_wakes_up() {
     robot.lists();
     robot.all(&["tap knob", "wait 1000", "tap play", "wait 1000", "board plug", "wait 300"]);
     let signal = |robot: &Wired, what: &str| {
-        let done = Command::new("kill").args([what, &robot.child.id().to_string()]).status();
-        assert!(done.expect("kill").success());
+        // The shell has a `kill` of its own. A small Debian, as on the Pi, has no program with that name.
+        let done = Command::new("sh").args(["-c", &format!("kill {what} {}", robot.child.id())]).status();
+        assert!(done.expect("sh").success());
     };
     for hand in [false, true] {
         assert!(robot.state().plays());
