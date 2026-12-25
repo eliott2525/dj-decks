@@ -3,7 +3,8 @@
 
   python3 three/set.py seed=7 minutes=120 trouble=random:6
 
-It ends with 0 when all was as it should be, with 1 when something wasn't, and with 3 when the computer was too busy to say it.
+It ends with 0 when all was as it should be, with 1 when something wasn't, with 3 when something couldn't be judged, for example
+because the computer stood still at that moment, and with 4 when that is so for most of the set.
 
 ## What it writes into its folder
 
@@ -635,9 +636,8 @@ def main():
                 if os.path.exists(path := os.path.join(guard.folder, name)):
                     shutil.copy(path, options.events)
         guard.end()
-    answers = [check.right for check in checks]
     print("\nNothing was played, and no real device was used.")
-    return 1 if False in answers else 3 if None in answers else 0
+    return verdict.code(checks)
 
 
 if __name__ == "__main__":

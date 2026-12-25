@@ -228,6 +228,14 @@ class Verdicts(unittest.TestCase):
         self.assertEqual(wrong(self.PLAN, evening(self.PLAN), reports=late), {})
 
 
+    def test_how_it_ends(self):
+        self.assertEqual(verdict.code(verdict.judge(self.PLAN, evening(self.PLAN))[1]), 0)
+        stands = lambda every: [{"at": at, "what": "stands", "cpu": 0, "late": 0.02} for at in range(1, 60, every)]
+        some, most = (verdict.judge(self.PLAN, [*evening(self.PLAN), *stands(every)])[1] for every in (3, 1))
+        self.assertEqual([verdict.code(some), verdict.code(most)], [0, 4])
+        open_one, wrong_one = verdict.Check("one", None, ""), verdict.Check("two", False, "")
+        self.assertEqual([verdict.code([*some, open_one]), verdict.code([*most, open_one, wrong_one])], [3, 1])
+
     def replayed(self, stands=(), judge=None, players=(), **more):
         """What the verdict says about this JSON of `sets replay`: the last check. The computer stood still at `stands`."""
         life = {"folder": "mixer-1", "right": True, "blocks": 1000, "different": 0, "odd": 0}

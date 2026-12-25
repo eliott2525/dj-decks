@@ -182,13 +182,14 @@ jobs:
         with:
           name: programs-${{ runner.arch }}
       - run: tar -xzf programs.tar.gz && df -h . | tail -1 && nproc && free -m
-      # 3 says that this shared computer stood still at a moment that matters. That is no mistake of the programs.
+      # 3 says that something couldn't be judged, for example because this shared computer stood still just then. That is no
+      # mistake of the programs, so it is only told. 4 says so about most of the set, and then the run proves nothing.
       - name: Play it
         run: |
           code=0
           python3 three/set.py --no-build --mount --json real.json --events events seed=${{ matrix.set.seed }} minutes=${{ matrix.set.minutes }} trouble=${{ matrix.set.trouble }} 2>&1 | tee real.txt || code=$?
           { echo '```'; cut -c1-1500 real.txt; echo '```'; } >>"$GITHUB_STEP_SUMMARY"
-          [ $code = 3 ] && echo "::warning::This computer was too busy to judge all of it" && exit 0
+          if [ $code = 3 ]; then grep '^?' real.txt | cut -c1-600 | sed 's/^? */::warning::Not judged: /'; exit 0; fi
           exit $code
       - uses: actions/upload-artifact@v4
         if: ${{ !cancelled() }}

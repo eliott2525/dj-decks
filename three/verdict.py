@@ -38,6 +38,8 @@ SHARE = 0.5
 # What is missing when no player is: the card itself, and the outputs that the mixer keeps closed.
 CARD = "card"
 
+HAD_TIME = "The computer had time for them"
+
 KINDS = {
     "crash": "{who} crashes",
     "freeze": "{who} freezes",
@@ -429,7 +431,7 @@ def judge(plan, events, samples=None, reports=None):
         check("Reports that couldn't be written, because the disk was full", True, "; ".join(unsaid))
 
     excused, longest = evening.excused(), max((late for _, late in evening.stands), default=0)
-    check("The computer had time for them", True if excused < 0.5 else None,
+    check(HAD_TIME, True if excused < 0.5 else None,
           f"it stood still for {longest * 1000:.0f} ms at most, and in {excused:.1%} of the set a player could be late because of it")
 
     lost = max((at["look"]["not_saved"] for at in evening.seen), default=0)
@@ -438,6 +440,12 @@ def judge(plan, events, samples=None, reports=None):
     if samples is not None:
         checks += _needs(evening, samples)
     return evening.failures, checks
+
+
+def code(checks):
+    """The number with which `set.py` ends."""
+    answers = {check.what: check.right for check in checks}
+    return 1 if False in answers.values() else 4 if answers.get(HAD_TIME, True) is None else 3 if None in answers.values() else 0
 
 
 # What the judge finds when a computer has no time for the programs, too. Everything else must be right even then. The names are
