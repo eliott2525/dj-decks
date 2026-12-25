@@ -69,16 +69,20 @@ from guard import Guard
 guard = Guard()
 subprocess.Popen(["sh", "-c", "sleep 1000 & echo ready; wait"])
 subprocess.Popen(["sleep", "1000"]).send_signal(signal.SIGSTOP)
+# It goes on when the test has seen all of them.
+sys.stdin.readline()
 """
 
     def small(self, rest):
         environment = {**os.environ, "TMPDIR": self.folder}
         command = [sys.executable, "-c", self.SMALL + rest, HERE]
-        run = subprocess.Popen(command, env=environment, stdout=subprocess.PIPE, text=True)
+        run = subprocess.Popen(command, env=environment, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
         self.addCleanup(run.stdout.close)
         self.assertEqual(run.stdout.readline(), "ready\n")
         # While one becomes another program, it has no name for a moment.
         self.assertTrue(until(lambda: len(using(self.folder)) >= 5, 5), using(self.folder))
+        run.stdin.write("\n")
+        run.stdin.close()
         return run
 
     def test_a_run_that_ends(self):
