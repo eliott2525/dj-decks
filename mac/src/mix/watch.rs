@@ -38,6 +38,8 @@ impl Block {
 pub struct Times {
     /// Blocks that stayed silent, because the card was being changed or the code that makes sound had a bug.
     pub silent: AtomicU64,
+    /// How long the newest block lasts, in nanoseconds.
+    length: AtomicU64,
     /// The highest share of the last second or two.
     recent: AtomicU32,
     /// Odd while the slowest block is being written.
@@ -73,6 +75,10 @@ impl Times {
             }
             std::hint::spin_loop();
         }
+    }
+
+    pub fn length(&self) -> Nanos {
+        self.length.load(Ordering::Relaxed)
     }
 
     pub fn recent(&self) -> f32 {
@@ -155,6 +161,7 @@ impl Watch {
             let first = Cell::new(true);
             self.player.fill(out, leaves, || block.begun + if first.replace(false) { 0 } else { block.took });
         }
+        times.length.store(block.frames * SECOND / u64::from(block.rate.max(1)), Ordering::Relaxed);
         let share = block.share();
         if share > self.slowest || times.turn.load(Ordering::Relaxed) == 0 {
             self.slowest = share;

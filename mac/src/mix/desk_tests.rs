@@ -1026,6 +1026,9 @@ mod list;
 #[path = "times_tests.rs"]
 mod times;
 
+#[path = "next_tests.rs"]
+mod next;
+
 /// The outputs of the Mac, with a pretend CoreAudio below them.
 #[cfg(target_os = "linux")]
 #[path = "sound_tests.rs"]

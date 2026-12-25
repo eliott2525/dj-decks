@@ -24,6 +24,7 @@ pub use sound::check;
 
 use crate::library::Song;
 use crate::{Request, audio};
+use deck_core::Track;
 use deck_decode::Decoding;
 use deck_live::Nanos;
 use decks_types::Grid;
@@ -31,7 +32,7 @@ use desk::{Desk, Songs};
 use serde_json::Value;
 use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 use std::thread;
 use std::time::Duration;
 
@@ -41,10 +42,14 @@ const FILES: std::ops::RangeInclusive<u32> = 8_000..=192_000;
 enum Ask {
     /// From the page, made at this moment.
     Page(Request, Nanos),
+    /// A load is on its way to the library. It ends with its answer.
+    Coming(usize, Weak<()>),
     /// The library has found the song for a load, or for a listen in the headphones.
     Song(Request, Result<(audio::Source, Song), String>),
     /// Its file is open.
     Ready(Request, u64, Result<(Song, Decoding), String>),
+    /// The file of the song that this wish brought to a deck has changed while it was read.
+    Changed(usize, u64),
     Grid(String, Option<Grid>),
     /// The page is gone. The music goes on, but nothing stays held.
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
@@ -131,6 +136,18 @@ impl Mix {
         self.send(Ask::Page(request, when));
     }
 
+    /// A load goes to the library first. The deck hears of it at once, so that Play after it never starts the song before.
+    pub fn coming(&self, mut request: Request) -> Request {
+        if request.op == "mixLoad"
+            && let Ok(at) = deck(&request)
+        {
+            let load = Arc::new(());
+            self.send(Ask::Coming(at, Arc::downgrade(&load)));
+            request.coming = Some(load);
+        }
+        request
+    }
+
     /// Called by the thread that also saves corrections, so none can fall between this and [`Mix::regrid`].
     pub fn song(&self, request: Request, found: Result<(audio::Source, Song), String>) {
         if request.op == "mixLoad"
@@ -194,6 +211,20 @@ fn reach(sound: &Decoding, place: f64, gone: impl Fn() -> bool) {
     }
 }
 
+/// Whether another program writes into the file before all of it has been read. Ends too when the song leaves the deck.
+fn changes(source: &audio::Source, track: &Weak<Track>) -> bool {
+    loop {
+        let read = track.upgrade().is_none_or(|track| track.len().is_some());
+        if source.rewritten() {
+            return true;
+        }
+        if read {
+            return false;
+        }
+        thread::sleep(Duration::from_millis(20));
+    }
+}
+
 fn answer(desk: &mut Desk, ask: Ask, asks: &mpsc::Sender<Ask>, waiting: &AtomicIsize) {
     match ask {
         Ask::Page(request, when) => {
@@ -203,6 +234,7 @@ fn answer(desk: &mut Desk, ask: Ask, asks: &mpsc::Sender<Ask>, waiting: &AtomicI
             }
             request.reply(result);
         }
+        Ask::Coming(at, load) => desk.coming(at, load),
         Ask::Song(request, found) if request.op == "mixHear" => {
             let ready = desk.listen().and_then(|wish| {
                 let (source, song) = found?;
@@ -229,10 +261,16 @@ fn answer(desk: &mut Desk, ask: Ask, asks: &mpsc::Sender<Ask>, waiting: &AtomicI
                 Err(why) => return request.reply(Err(why)),
             };
             // Opening waits for the disk and for the first piece of sound. The knobs must not wait with it.
-            let asks = asks.clone();
+            let (asks, at) = (asks.clone(), deck(&request));
             thread::spawn(move || {
                 let ready = audio::open(&source, FILES).map(|sound| (song, sound));
+                let track = ready.as_ref().ok().map(|(_, sound)| Arc::downgrade(&sound.track));
                 hand_over(&asks, Ask::Ready(request, wish, ready));
+                if let (Ok(at), Some(track)) = (at, track)
+                    && changes(&source, &track)
+                {
+                    let _ = asks.send(Ask::Changed(at, wish));
+                }
             });
         }
         Ask::Ready(request, wish, ready) if request.op == "mixHear" => {
@@ -244,6 +282,7 @@ fn answer(desk: &mut Desk, ask: Ask, asks: &mpsc::Sender<Ask>, waiting: &AtomicI
             let result = deck(&request).and_then(|at| desk.load(at, wish, ready)).map(Value::Bool);
             request.reply(result);
         }
+        Ask::Changed(at, wish) => desk.changed(at, wish),
         Ask::Grid(id, grid) => desk.regrid(&id, grid),
         Ask::Interrupt => desk.release(),
     }

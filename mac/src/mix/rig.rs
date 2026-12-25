@@ -426,11 +426,13 @@ impl Rig {
         let follow = 200.0 / self.rate as f32;
         for (out, song) in self.phones.iter_mut().zip(&self.listed).take(frames) {
             self.share = (self.share + step).clamp(0.0, 1.0);
+            // Without corners, so a deep note doesn't click.
+            let share = self.share * self.share * (3.0 - 2.0 * self.share);
             self.volume[0] += (volume - self.volume[0]) * follow;
             self.volume[1] += (self.volume[0] - self.volume[1]) * follow;
             for (out, song) in out.iter_mut().zip(song) {
                 let song = (song * self.volume[1]).clamp(-MOST, MOST);
-                *out = *out * (1.0 - self.share) + song * self.share;
+                *out = *out * (1.0 - share) + song * share;
             }
         }
     }
