@@ -79,12 +79,15 @@ drop() {
     open "$music"
     sleep 2
     script 'tell application "Finder" to set current view of front window to icon view' > /dev/null
+    # On a Mac with Intel only the simple reader works, and it takes small letters for others: "Qulet hour".
+    script 'tell application "Finder" to set text size of icon view options of front Finder window to 16'
     script 'tell application "Finder" to set bounds of front window to {20, 60, 520, 330}' > /dev/null
     sleep 2
     from=$(hand where "$name")
     target=$(hand where "Search title")
     echo "From $from to $target"
     if [[ ! $from =~ ^[0-9]+\ [0-9]+$ || ! $target =~ ^[0-9]+\ [0-9]+$ ]]; then
+        cp "$work/now.png" "$to/drop-not-found.png"
         result "$what" "NOT TRIED, not found on the screen: $(hand words)"
         return
     fi
