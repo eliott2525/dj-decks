@@ -241,6 +241,10 @@ impl Judge {
         }
         checks.push(place);
         checks.push(self.look_at_arrivals());
+        if self.looked_at_pieces > 0 {
+            let all = format!("every number of {} pieces", self.looked_at_pieces);
+            checks.push(self.changed.check(check::MADE, all));
+        }
         let pieces = self.numbers[0].pieces + self.numbers[1].pieces;
         let loss = |c: Option<Channel>| Of::Loss(c.unwrap_or(Channel::A));
         let (found, reason) = self.events(&self.jumps, loss);

@@ -435,7 +435,10 @@ impl Evening<'_> {
                 let when = mixer.threads.works(self.now, 5 * US);
                 self.at(when, Next::Reader(c, life));
             }
-            cable::Read::Piece(piece) => {
+            cable::Read::Piece(mut piece) => {
+                if self.fault == Some(Fault::CableChanges) && piece.number / PIECE as u64 == 5_000 {
+                    piece.sound[100][1] += 1e-3;
+                }
                 reader.has = Some((piece, self.now));
                 // Between the clock and the reserve.
                 let long = some(mixer.threads.dice(), 1.0, 12.0, US);
@@ -479,6 +482,7 @@ impl Evening<'_> {
                 mixer_gets(piece.number, &piece.sound, &mut mixer.receivers[c]);
             }
         }
+        self.judge.made(name, piece.number, piece.is_as_made(), moment);
         self.judge.piece(name, piece.number, &piece.sound, moment);
         let when = mixer.threads.works(self.now, 3 * US);
         self.at(when, Next::Reader(c, life));

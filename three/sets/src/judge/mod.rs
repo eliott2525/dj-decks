@@ -46,6 +46,7 @@ pub mod check {
     pub const ALONE: &str = "each player comes in as if the other one didn't exist";
     pub const PLACE: &str = "what is heard is what the player sent there";
     pub const ARRIVES: &str = "what a player sends comes in";
+    pub const MADE: &str = "what comes in is what the player made";
     pub const PIECES: &str = "no piece is missing or in the wrong place without a reason";
     pub const WAITS: &str = "no player waits for anybody";
     pub const STOPS: &str = "no sound ends without a reason";
@@ -300,6 +301,9 @@ pub struct Judge {
     alone: Found,
     place: Found,
     unheard: Found,
+    /// Pieces that aren't what the player made, and how many were compared with that.
+    changed: Found,
+    looked_at_pieces: u64,
     gate: Found,
     old_hands: Found,
     jumps: Vec<Event>,
@@ -368,6 +372,8 @@ impl Judge {
             alone: Found::default(),
             place: Found::default(),
             unheard: Found::default(),
+            changed: Found::default(),
+            looked_at_pieces: 0,
             gate: Found::default(),
             old_hands: Found::default(),
             jumps: Vec::new(),
@@ -487,6 +493,15 @@ impl Judge {
         }
         if let Some(life) = &mut self.life {
             life.players[index(channel)].piece(number, sound, now - life.zero);
+        }
+    }
+
+    /// Whoever knows what the player really made says whether this piece is it, number by number. Without that, nothing is
+    /// said about it.
+    pub fn made(&mut self, channel: Channel, number: u64, same: bool, now: Nanos) {
+        self.looked_at_pieces += 1;
+        if !same {
+            self.changed.add(now, || format!("another sound in the piece {number} of {channel:?}"));
         }
     }
 
