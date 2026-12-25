@@ -1,8 +1,10 @@
 name: Button board
+# The tests of board/, for both boards.
 on:
   push:
-    branches: [main]
-    paths: [board/**, engine/core/**, .github/workflows/board.yml]
+    # board/github-test.sh makes the branches board-check/... and deletes them. No `paths` here: a new branch with a commit
+    # that GitHub has already would start nothing.
+    branches: [main, "board-check/**"]
   pull_request:
     paths: [board/**, engine/core/**, .github/workflows/board.yml]
 permissions:

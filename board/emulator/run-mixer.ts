@@ -240,7 +240,7 @@ const sees = (what: string, lights: bigint) => () => {
 }
 const column = (count: number, place: number) => ((1n << BigInt(count)) - 1n) << BigInt(16 * place)
 const [CUE_A_LIGHT, CUE_B_LIGHT, EFFECT_LIGHT, LIMITER_LIGHT] = [1n << 15n, 1n << 31n, 1n << 47n, 1n << 63n]
-/** What happens, in milliseconds after `start`. `tapes/tests/emulated_mixer.rs` knows what must come out. */
+/** What happens, in milliseconds after `start`. `mixer-watch/tests/emulated.rs` knows what must come out. */
 const script: [number, () => void][] = [
   [20, sees('nobody said anything yet', 0n)],
   // Cue A trembles.
