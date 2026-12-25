@@ -227,6 +227,14 @@ fn both_ends_are_told_exactly_and_hold_still() {
             assert!(said.iter().all(|(_, m)| m.places[9] == end), "{code}");
         }
     }
+    // A knob that rested one step before its end and then goes there. That is less than the dead band.
+    for (one, last, before, end) in [(62, 60, 1, 0), (4033, 4035, PLACES - 1, PLACES)] {
+        let mut place = Place::default();
+        (0..2_500).for_each(|_| place.look(one));
+        assert_eq!(place.told(), before);
+        (0..2_500).for_each(|_| place.look(last));
+        assert_eq!(place.told(), end);
+    }
     // And it moves away from the end without a jump.
     let mut place = Place::default();
     let mut told = vec![0];
