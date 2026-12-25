@@ -1,27 +1,571 @@
 'use strict'
 
-// Music in: a folder is chosen, its songs are prepared, and the line at the bottom of the sidebar says how far it is.
+// Music in. The owner adds folders and songs, in the Mac's panel or dropped on the window. The line in the sidebar says
+// how far Decks is with them. "Folders" shows where the music is, the songs without a file, the songs to check, and the
+// files that Decks can't use. The page names a place only when the program has named it before, and never makes one up.
 app.part('folders', () => {
   const box = document.getElementById('in')
-  const add = app.element('<button id="add"><span class="cut">Add music</span></button>', box)
-  const line = app.element('<p id="progress" role="status" hidden></p>', box)
+  const icon = path => `<svg viewBox="0 0 22 22" aria-hidden="true"><path d="${path}"/></svg>`
+  const CLOSE = icon('M6 6l10 10M16 6L6 16'), BACK = icon('M13 5l-6 6 6 6')
+  // The major keys on the wheel, from 1B. The minor one with the same number is three half tones below.
+  const NOTES = ['C', 'Db', 'D', 'Eb', 'E', 'F', 'Gb', 'G', 'Ab', 'A', 'Bb', 'B']
+  // The name of the stage in the program.
+  const STAGES = { Scanning: 'Looking for music', Analysing: 'Preparing', Preparing: 'Preparing' }
+  // So long a look may take that nobody asked for before the sidebar speaks of it.
+  const QUIET = 700
+  // Between two looks that nobody asked for, and between two lists while a long look goes on.
+  const AGAIN = 60000, LISTS = 4000
+  // What is wrong with these isn't for the owner to repair.
+  const FAULTS = ['Cut short', 'Damaged audio', 'Analysis failed']
 
-  async function scan(op) {
-    add.disabled = true
-    try {
-      const answer = await app.call(op)
-      if (answer?.warnings?.length) app.say(answer.warnings[0])
-    } catch (error) { app.say(error.message) }
-    add.disabled = false
-    line.hidden = true
-    await app.refresh().catch(error => app.say(error.message))
+  const count = n => n.toLocaleString('en')
+  const songs = n => count(n) + (n === 1 ? ' song' : ' songs')
+  const files = n => count(n) + (n === 1 ? ' file' : ' files')
+  const text = (element, words) => { if (element.textContent !== words) element.textContent = words }
+  const last = path => path.slice(path.lastIndexOf('/') + 1) || path
+  const around = path => path.slice(0, path.lastIndexOf('/')) || '/'
+  const short = path => path.replace(/^\/Users\/[^/]+(?=\/|$)/, '~')
+  const inside = (path, place) => path === place || path.startsWith(place + '/')
+  const busy = () => app.decks.some(on => on?.busy)
+  const title = id => app.songs.get(id)?.title ?? 'This song'
+
+  /* ---------- the sidebar ---------- */
+
+  const line = app.element(`<div id="progress" role="group" aria-label="New music" hidden><span class="cut"></span>
+    <button tabindex="0"></button></div>`, box)
+  // Only where a new part begins. A screen reader would read each number.
+  const spoken = app.element('<p class="unseen" role="status"></p>', box)
+  const add = app.element(`<button id="add" tabindex="0">${icon('M11 5v12M5 11h12')}<span class="cut">Add music</span></button>`, box)
+  const open = app.element(`<button id="folders" tabindex="0" aria-haspopup="dialog" aria-expanded="false">
+    ${icon('M3 6.5A1.5 1.5 0 0 1 4.500 5H9l2 2.500h6.500A1.500 1.500 0 0 1 19 9v6.500a1.500 1.500 0 0 1-1.500 1.500h-13A1.500 1.500 0 0 1 3 15.500z')}<span class="cut">Folders</span><em></em></button>`, box)
+  const [words, toggle] = line.children
+
+  // `calls` are the looks that haven't answered, and `asked` those of them that the owner waits for. `halted`: the owner
+  // pressed Stop.
+  const run = { calls: 0, asked: 0, stage: '', done: 0, total: 0, since: 0, listening: false, halted: false }
+  // Songs that Decks hasn't finished, that the owner can check, and that only have a fault. Songs without a file.
+  let waiting = 0, doubts = [], faults = [], gone = []
+  // What the program said last about the places of the music.
+  let music = { folders: [], files: [], missing: [] }, troubles = []
+  let looked = 0, listed = 0, speaks = 0
+
+  function drawLine() {
+    clearTimeout(speaks)
+    const quiet = run.stage && !run.asked && app.now() - run.since < QUIET
+    if (quiet) speaks = setTimeout(drawLine, QUIET)
+    let now = ''
+    if (run.stage && !quiet) {
+      now = run.stage + (run.total ? ` ${count(run.done)} of ${count(run.total)}` : '')
+    } else if (!run.stage && run.listening) now = waiting ? `Listening to ${songs(waiting)}` : 'Listening'
+    else if (!run.stage && run.halted) now = waiting ? `${songs(waiting)} ${waiting === 1 ? 'waits' : 'wait'}` : 'Stopped'
+    text(words, now)
+    const goes = run.halted && !run.stage && !run.listening
+    text(toggle, goes ? 'Go on' : 'Stop')
+    toggle.setAttribute('aria-label', goes ? 'Go on preparing music' : 'Stop preparing music')
+    toggle.title = goes ? '' : 'Decks goes on from here later'
+    if (line.hidden && now || !now) text(spoken, now)
+    line.hidden = !now
+    if (!run.stage && !run.listening) text(spoken, '')
+    drawFirst()
   }
-  add.onclick = () => scan('choose')
-  addEventListener('decks-open', () => scan('choose'))
+
+  toggle.onclick = () => {
+    if (run.halted && !run.stage && !run.listening) return quietly()
+    run.halted = true
+    app.call('cancel').catch(error => app.say(error.message))
+  }
+
+  // Counts what there is to do, not more than four times in a second: while Decks prepares, songs change all the time.
+  let tallies = 0
+  const tally = () => { tallies ||= setTimeout(count_, 250) }
+  function count_() {
+    tallies = 0
+    const before = gone.length
+    waiting = 0
+    doubts = []
+    faults = []
+    gone = []
+    for (const song of app.songs.values()) {
+      if (!song.available) gone.push(song.id)
+      else if (song.waiting) waiting++
+      if (!song.available || !song.issues.length || song.waiting === 'analysis') continue
+      ;(FAULTS.includes(song.review) ? faults : doubts).push(song.id)
+    }
+    drawLine()
+    drawCount()
+    if (gone.length && gone.length !== before && !panel.isOpen()) ask()
+    panel.draw()
+  }
+
+  function drawCount() {
+    // Songs on a disk that isn't connected come back with it.
+    const here = music.missing.filter(one => !one.away && app.songs.get(one.id)?.available === false)
+    const all = here.length + doubts.length
+    text(open.lastElementChild, all ? `${count(all)} to check` : '')
+  }
+
+  let asking = null
+  // Where the music is. Only one question at a time, because the program looks at every file for it.
+  function ask() {
+    return asking ??= app.call('music').then(answer => {
+      music = answer
+      drawCount()
+      drawFirst()
+    }, error => { if (panel.isOpen()) app.say(error.message) }).then(() => {
+      asking = null
+      panel.draw()
+    })
+  }
+
+  const list = () => {
+    listed = app.now()
+    return app.refresh().catch(error => app.say(error.message))
+  }
+
+  /* ---------- looks ---------- */
+
+  // One look of the program, from the question to its answer. Null when the panel was dismissed.
+  async function look(op, args, asked = true) {
+    run.calls++
+    if (asked) run.asked++
+    let answer = null, trouble = null
+    try { answer = await app.call(op, args) } catch (error) { trouble = error }
+    run.calls--
+    if (asked) run.asked--
+    if (answer || trouble) {
+      run.stage = ''
+      looked = app.now()
+      if (answer?.look) take(answer)
+      if (asked || trouble || answer.look?.changed) await list()
+    }
+    tally()
+    drawLine()
+    if (panel.isOpen()) ask()
+    if (trouble && asked) app.say(trouble.message)
+    return answer
+  }
+
+  // What went wrong with files stays until a later look has been in the same place.
+  function take({ stopped, look: { places, troubles: found } }) {
+    const old = troubles.filter(one => one.kind === 'line' ? stopped : one.kind === 'file' && !places.some(place => inside(one.place, place)))
+    const known = new Set(old.map(one => one.kind + one.place + one.why))
+    troubles = [...old, ...found.filter(one => one.kind !== 'away' && !known.has(one.kind + one.place + one.why))]
+  }
+
+  function quietly() {
+    run.halted = false
+    return look('continue', { look: true }, false)
+  }
+
+  // Two questions that became one look have the same answer. It is said once.
+  let news = 0
+  function tell(answer, nothing) {
+    clearTimeout(news)
+    news = setTimeout(() => {
+      const found = answer.look, bad = found?.troubles.filter(one => one.kind === 'file') ?? []
+      if (answer.stopped || !found) return
+      const said = []
+      if (found.new) said.push(`${songs(found.new)} added.`)
+      else if (!bad.length) said.push(nothing)
+      if (bad.length === 1) said.push(`“${last(bad[0].place)}” can’t be used: ${reason(bad[0].why).toLowerCase()}.`)
+      else if (bad.length) said.push(`${files(bad.length)} can’t be used. “Folders” says why.`)
+      const away = found.troubles.find(one => one.kind === 'away')
+      if (away) said.push(`“${last(away.place)}” isn’t there now. Is its disk connected?`)
+      app.say(said.join(' '))
+    }, 60)
+  }
+
+  async function bring(op, args) {
+    run.halted = false
+    const answer = await look(op, args)
+    if (answer) tell(answer, 'Decks has all of this music already.')
+    return answer
+  }
+  const choose = () => bring('choose')
+  add.onclick = choose
+  addEventListener('decks-open', choose)
+
+  // Finder holds something over the window, or it was dropped. The native part keeps the paths for the program.
+  const over = app.element('<div id="drop" aria-hidden="true" hidden><p>Drop it to add the music</p></div>', document.body)
+  addEventListener('decks-over', event => { over.hidden = !event.detail })
+  decks.on({ dropped: () => { over.hidden = true; bring('dropped') } })
+
   app.on('progress', ({ stage, done, total }) => {
-    line.hidden = false
-    line.textContent = stage + (total ? ` ${done.toLocaleString()} of ${total.toLocaleString()}` : '')
+    // A copy to a stick has stages of its own.
+    if (!STAGES[stage]) return
+    const next = STAGES[stage], begins = next !== run.stage
+    if (!run.stage) run.since = app.now()
+    Object.assign(run, { stage: next, done, total })
+    drawLine()
+    // The new songs are in the library now, and each of them says when it is ready.
+    if (begins && next === 'Preparing') list()
+    // A first look can take minutes. A long list takes a moment of the page, and that must not stop two moving waveforms.
+    else if (run.asked && done && app.now() - listed > LISTS && !busy()) list()
   })
-  // After quitting in the middle, it goes on where it was.
-  app.on('ready', () => app.call('continue').then(() => app.refresh()).catch(() => {}))
+  app.on('listening', ({ on, error }) => {
+    run.listening = on
+    if (error) app.say(error)
+    drawLine()
+  })
+  for (const what of ['songs', 'song']) app.on(what, tally)
+  // After quitting in the middle, it goes on where it was. It also finds what is new in the folders.
+  app.on('ready', quietly)
+  // Whoever comes back from the browser or from Finder may have new songs in a folder that Decks knows.
+  addEventListener('focus', () => {
+    if (app.ready && !app.closing && !run.halted && !run.calls && !run.listening && !busy() && app.now() - looked > AGAIN) quietly()
+  })
+
+  /* ---------- the place of the list, as long as there are no songs ---------- */
+
+  const first = app.element('<section id="first" aria-label="Add music" hidden><h2></h2><p></p><button tabindex="0"></button></section>', document.body)
+  // The part with the songs can put it somewhere else.
+  app.first = first
+
+  function drawFirst() {
+    const [head, more, button] = first.children
+    first.hidden = !(app.failed || app.ready && !app.songs.size)
+    if (first.hidden) return
+    const now = app.failed ? ['The library didn’t open', app.failed, 'Try again', list]
+      : run.stage ? ['Looking through your music', 'Your songs appear here in a moment.']
+        : app.folders.length || music.files.length || troubles.length
+          ? ['No songs yet', troubles.some(one => one.kind === 'file') ? 'Decks can’t use the files that it found.' : 'There is no music in the folders that Decks knows.',
+            ...troubles.some(one => one.kind === 'file') ? ['Show why', () => panel.open()] : ['Choose music', choose]]
+          : ['No music yet', 'Drag a folder of songs into this window, or choose one. Your files stay where they are.', 'Choose music', choose]
+    text(head, now[0])
+    text(more, now[1])
+    button.hidden = !now[2]
+    text(button, now[2] ?? '')
+    button.onclick = now[3]
+  }
+
+  /* ---------- what is wrong with a file ---------- */
+
+  const WHY = [
+    [/iCloud/, 'In iCloud, and not on this Mac', 'Download them in Finder, and look for new music.'],
+    [/kind of music file|isn't music, or/, 'A kind of file that Decks can’t play', 'It plays MP3, AAC, ALAC, FLAC, WAV and AIFF.'],
+    [/playlist file needs/, 'A playlist without its songs', 'Add the folder that it is in.'],
+    [/isn't music/, 'Not music'],
+    [/begins with a dot/, 'Hidden, because the name begins with a dot', 'Give them another name.'],
+    [/link/, 'A link to another place', 'Add that place itself.'],
+    [/isn't there/, 'Not there any more'],
+    [/folder can't be read/, 'A folder that Decks may not open', 'Allow it in System Settings, under Privacy & Security, Files and Folders.'],
+    [/can't be read/, 'Can’t be read', 'Check the disk that they are on.'],
+    [/no sound|is empty/, 'Without any sound'],
+    [/damaged|sample/, 'Damaged', 'Download or copy them again.'],
+  ]
+  const kind = why => WHY.find(([sign]) => sign.test(why)) ?? [null, 'Can’t be used']
+  const reason = why => kind(why)[1]
+
+  /* ---------- the panel ---------- */
+
+  const panel = (() => {
+    const root = app.element(`<div id="have" role="dialog" aria-label="Folders" tabindex="-1" hidden>
+      <header><button tabindex="0" class="x back" aria-label="Back to all folders">${BACK}</button><h2></h2>
+        <button tabindex="0" class="x" aria-label="Close">${CLOSE}</button></header><div class="body"></div></div>`, document.body)
+    const [back, head, close] = root.firstElementChild.children, body = root.lastElementChild
+    // The song that is shown alone, the place that is about to be forgotten, and how many rows each list has.
+    let one = null, leaving = null, most = {}, from = null, late = false
+
+    const isOpen = () => !root.hidden
+
+    function show(id = null) {
+      if (!isOpen()) from = document.activeElement
+      one = id
+      leaving = null
+      most = {}
+      root.hidden = false
+      open.setAttribute('aria-expanded', true)
+      draw(true)
+      body.scrollTop = 0
+      root.focus({ preventScroll: true })
+      ask()
+    }
+
+    function shut() {
+      if (!isOpen()) return
+      const had = root.contains(document.activeElement)
+      root.hidden = true
+      open.setAttribute('aria-expanded', false)
+      if (had) (from?.isConnected && from !== document.body ? from : open).focus({ preventScroll: true })
+    }
+
+    /* pieces */
+
+    // `key` finds the same button again after the panel was drawn again.
+    function button(name, key, act, label) {
+      const element = app.element('<button tabindex="0"></button>')
+      element.textContent = name
+      element.dataset.key = key
+      if (label) element.setAttribute('aria-label', label)
+      element.onclick = act
+      return element
+    }
+
+    function row(name, more, actions = [], path = '') {
+      const element = app.element('<div class="have"><div><b></b><small></small></div><p></p></div>')
+      element.querySelector('b').textContent = name
+      element.querySelector('small').textContent = more
+      if (path) element.firstElementChild.title = path
+      element.lastElementChild.append(...actions)
+      return element
+    }
+
+    function part(name, about, rows) {
+      const element = app.element('<section><h3></h3></section>')
+      element.firstElementChild.textContent = name
+      if (about) app.element('<p class="about"></p>', element).textContent = about
+      element.append(...rows)
+      return element
+    }
+
+    // A long list grows when somebody wants to see more of it.
+    function some(key, all, draw) {
+      const shown = most[key] ?? 30, rows = all.slice(0, shown).map(draw)
+      if (all.length > shown) {
+        const rest = button(`Show more of ${count(all.length)}`, 'more ' + key, () => { most[key] = shown + 100; draw_() })
+        rest.className = 'rest'
+        rows.push(rest)
+      }
+      return rows
+    }
+
+    /* places */
+
+    async function forget(place) {
+      leaving = null
+      // A look that goes on would bring it back.
+      const went = run.stage
+      if (run.calls || run.listening) {
+        await app.call('cancel').catch(() => {})
+        while (run.calls) await new Promise(next => setTimeout(next, 50))
+      }
+      const answer = await app.change('leave', { place }).catch(() => null)
+      if (answer) {
+        troubles = troubles.filter(one => !inside(one.place, place))
+        const n = answer.songs
+        app.say(`“${last(place)}” is forgotten${n ? `, with ${songs(n)}` : ''}. Add it again, and all is as it was.`)
+      }
+      await ask()
+      if (went || waiting) quietly()
+    }
+
+    // The same music, in a place with another name. `id` is one of the songs from there.
+    async function find(id, place) {
+      const answer = await bring('choose', { find: id })
+      if (!answer) return
+      await ask()
+      const left = place && music.folders.find(one => one.place === place)
+      // Nothing is missing there any more, so nobody needs the old place.
+      if (left && !left.there && !music.missing.some(one => one.folder === place)) {
+        await app.change('leave', { place }).catch(() => {})
+        ask()
+      }
+      if (app.songs.get(id)?.available) app.say(place ? `Found again: “${last(place)}”.` : `“${title(id)}” is back.`)
+      else if (!answer.stopped) app.say(`“${title(id)}” isn’t there. Choose another place.`)
+    }
+
+    async function takeOut(ids) {
+      const answer = await app.change('takeOut', { ids }).catch(() => null)
+      if (!answer) return
+      app.say(`${ids.length === 1 ? `“${title(ids[0])}”` : songs(answer.songs)} taken out. ⌘Z brings ${ids.length === 1 ? 'it' : 'them'} back.`)
+      if (one) one = null
+      ask()
+    }
+
+    function folder({ place, songs: n, there, waits }) {
+      const lost = music.missing.filter(one => one.folder === place)
+      if (leaving === place) {
+        const sure = row(`Forget “${last(place)}”?`, `${n ? songs(n) + ' leave' + (n === 1 ? 's' : '') + ' Decks. ' : ''}The files stay on the disk, and Decks remembers your playlists and corrections.`, [
+          button('Forget', 'sure ' + place, () => forget(place)), button('Keep', 'leave ' + place, () => { leaving = null; draw_() })])
+        sure.classList.add('sure')
+        return sure
+      }
+      const state = !there ? `Not there now. ${lost.length ? `${songs(lost.length)} ${lost.length === 1 ? 'waits' : 'wait'} for it. ` : ''}Connect its disk, or find the folder.`
+        : waits && !n ? 'Waits for its first look' : songs(n)
+      return row(last(place), `${short(place)}\n${state}`, [
+        ...!there && lost.length ? [button('Find', 'find ' + place, () => find(lost[0].id, place), `Find the folder ${last(place)}`)] : [],
+        button('Forget', 'leave ' + place, () => { leaving = place; draw_() }, `Forget the folder ${last(place)}`)], place)
+    }
+
+    const single = ({ place, id }) => row(title(id), short(place), [
+      button('Forget', 'leave ' + place, () => forget(place), `Forget ${title(id)}`)], place)
+
+    /* songs without a file */
+
+    function lost({ id, places }) {
+      const song = app.songs.get(id)
+      return row(song.title, `${song.artist}\nIt was ${last(places[0] ?? '')}`, [
+        button('Find', 'find ' + id, () => find(id), `Find ${song.title}`),
+        button('Take out', 'out ' + id, () => takeOut([id]), `Take ${song.title} out of the library`)], places[0])
+    }
+
+    function missing() {
+      const all = music.missing.filter(one => !one.away && app.songs.get(one.id)?.available === false)
+      if (!all.length) return []
+      const groups = Map.groupBy ? Map.groupBy(all, one => around(one.places[0] ?? '/')) : all.reduce((groups, one) => {
+        const place = around(one.places[0] ?? '/')
+        return groups.set(place, [...groups.get(place) ?? [], one])
+      }, new Map())
+      const rows = [...groups].flatMap(([place, group]) => {
+        const top = row(short(place), '', group.length < 2 ? [] : [
+          button('Find all', 'findall ' + place, () => find(group[0].id), `Find the songs that were in ${last(place)}`),
+          button('Take all out', 'outall ' + place, () => takeOut(group.map(one => one.id)), `Take all songs that were in ${last(place)} out of the library`)], place)
+        top.classList.add('group')
+        return [top, ...some('lost ' + place, group, lost)]
+      })
+      return [part(`${songs(all.length)} without a file`, 'They stay in your playlists, with all corrections. When you put a file back or find it, the song plays again.', rows)]
+    }
+
+    /* songs to check */
+
+    function keys(song) {
+      const select = app.element('<select tabindex="0"><option value="" disabled>Unknown</option><optgroup label="Minor"></optgroup><optgroup label="Major"></optgroup></select>')
+      for (const [n, group] of [...select.querySelectorAll('optgroup')].entries()) {
+        for (let number = 1; number < 13; number++) {
+          // 8B is C, and one step on the wheel is a fifth.
+          const major = ((number - 8) * 7 % 12 + 12) % 12, note = NOTES[n ? major : (major + 9) % 12] + (n ? '' : 'm')
+          group.append(new Option(`${note} · ${number}${n ? 'B' : 'A'}`, number + (n ? 'B' : 'A')))
+        }
+      }
+      select.value = song.wheel ?? ''
+      select.dataset.key = 'key ' + song.id
+      select.setAttribute('aria-label', 'Key of ' + song.title)
+      select.onchange = () => setKey(song.id, select.value)
+      return select
+    }
+    const setKey = (id, value) => app.change('edit', { id, field: value ? 'key' : 'resetKey', value }).then(() => tally(), () => {})
+
+    function check(id) {
+      const song = app.songs.get(id), issues = song.issues.join(' '), actions = []
+      if (/key/i.test(issues)) {
+        actions.push(keys(song))
+        if (song.wheel) actions.push(button('Right', 'right ' + id, () => setKey(id, song.wheel), `The key of ${song.title} is right`))
+      }
+      if (/beat|timing/i.test(issues)) actions.push(repair(song))
+      return row(song.title, `${song.artist}\n${issues}`, actions)
+    }
+    const repair = song => button('Open on a deck', 'deck ' + song.id, () => {
+      const deck = app.decks[0]?.busy ? 1 : 0
+      // The library has no room for the tools of the decks, and one deck shows only the first.
+      if (app.view === 'music' || deck && app.view === 'one') app.show('two')
+      app.load(deck, song.id)
+    }, `Open ${song.title} on a deck, to repair its beat lines`)
+
+    /* files that can't be used */
+
+    function bad() {
+      const parts = [], groups = new Map(), playlists = new Map()
+      for (const { kind: what, place, why } of troubles) {
+        const [into, name] = what === 'line' ? [playlists, place] : [groups, reason(why)]
+        into.set(name, [...into.get(name) ?? [], { place, why }])
+      }
+      const fold = (key, words, more, lines) => {
+        const element = app.element('<details><summary></summary><ul></ul></details>')
+        element.dataset.key = 'fold ' + key
+        element.open = !!most['fold ' + key]
+        element.ontoggle = () => { most['fold ' + key] = element.open }
+        element.firstElementChild.textContent = words
+        element.firstElementChild.dataset.key = 'sum ' + key
+        if (more) element.lastElementChild.before(app.element('<p class="about"></p>'))
+        if (more) element.children[1].textContent = more
+        element.lastElementChild.append(...lines.slice(0, 200).map(([line, hint]) => {
+          const item = document.createElement('li')
+          item.textContent = line
+          item.title = hint
+          return item
+        }))
+        if (lines.length > 200) app.element('<li></li>', element.lastElementChild).textContent = `and ${count(lines.length - 200)} more`
+        return element
+      }
+      if (groups.size) {
+        parts.push(part('Files that Decks can’t use', '', [...groups].map(([name, all]) =>
+          fold(name, `${files(all.length)} · ${name}`, kind(all[0].why)[2], all.map(({ place, why }) => [short(place), why])))))
+      }
+      if (playlists.size) {
+        parts.push(part('Playlist files with songs that aren’t there', '', [...playlists].map(([place, all]) =>
+          fold(place, `${last(place)} · ${songs(all.length)}`, '', all.map(({ why }) => [why, place])))))
+      }
+      return parts
+    }
+
+    /* everything */
+
+    function alone() {
+      const song = app.songs.get(one), at = music.missing.find(each => each.id === one)
+      const rows = []
+      if (!song.available) {
+        rows.push(row('The file is missing', at?.away ? `It is in ${short(at.folder)}, and that isn’t connected now.` : at?.places.length ? `It was in ${short(at.places[0])}` : 'Nobody knows where it was.', [
+          button('Find', 'find ' + one, () => find(one)), ...at && !at.away ? [button('Take out', 'out ' + one, () => takeOut([one]))] : []], at?.places[0]))
+      }
+      rows.push(row('Key', song.keyEdited ? 'You have set it' : song.key ? 'Decks found it' : song.waiting === 'analysis' ? 'Decks still looks for it' : 'Decks found none',
+        song.available ? [keys(song), ...song.keyEdited ? [button('Reset', 'reset ' + one, () => setKey(one, null), 'Back to the key that Decks found')] : []] : []))
+      rows.push(row('Beats', song.gridEdited ? 'You have set them' : song.grid ? `${+song.grid.bpm.toFixed(2)} BPM, found by Decks` : 'Decks found none', song.available ? [repair(song)] : []))
+      const issues = song.available ? song.issues : []
+      return [part(song.artist, issues.join(' '), rows)]
+    }
+
+    function whole() {
+      const folders = music.folders.map(folder)
+      if (!folders.length && !music.files.length) folders.push(app.element('<p class="about">Decks knows no folder yet.</p>'))
+      const buttons = app.element('<p class="do"></p>')
+      buttons.append(button('Add music', 'add', choose), button('Look for new music', 'look', async () => {
+        run.halted = false
+        const answer = await look('resume')
+        if (answer) tell(answer, 'There is no new music in your folders.')
+      }))
+      buttons.lastElementChild.disabled = !!run.asked || !music.folders.length && !music.files.length
+      const parts = [part('Where your music is', '', [...folders, buttons])]
+      const alone = music.files.filter(({ id }) => app.songs.has(id))
+      if (alone.length) parts.push(part(`${songs(alone.length)} added one by one`, '', some('alone', alone, single)))
+      parts.push(...missing())
+      if (doubts.length) {
+        parts.push(part(`${songs(doubts.length)} to check`, 'Decks isn’t sure about these. They play all the same.', some('doubts', doubts.filter(id => app.songs.has(id)), check)))
+      }
+      if (faults.length) {
+        parts.push(part(`${songs(faults.length)} with a fault in the file`, 'Another copy of the file may be whole.', some('faults', faults.filter(id => app.songs.has(id)),
+          id => row(title(id), `${app.songs.get(id).artist}\n${app.songs.get(id).issues.join(' ')}`))))
+      }
+      parts.push(...bad())
+      if (!app.model) parts.push(part('The listening model is missing', 'This copy of Decks came without it, so new songs don’t get their first beat of the bar by themselves.', []))
+      return parts
+    }
+
+    function draw(now) {
+      if (!isOpen()) return
+      const active = document.activeElement
+      // A list of keys that is open would close under the hand.
+      late = !now && active?.tagName === 'SELECT' && root.contains(active)
+      if (late) return
+      if (one && !app.songs.has(one)) one = null
+      const key = root.contains(active) ? active.dataset.key : null, at = body.scrollTop
+      back.hidden = !one
+      text(head, one ? title(one) : 'Folders')
+      root.setAttribute('aria-label', head.textContent)
+      body.replaceChildren(...one ? alone() : whole())
+      body.scrollTop = at
+      if (key) (body.querySelector(`[data-key="${CSS.escape(key)}"]`) ?? root).focus({ preventScroll: true })
+    }
+    const draw_ = () => draw(true)
+
+    back.onclick = () => show()
+    close.onclick = shut
+    body.addEventListener('focusout', () => { if (late) setTimeout(draw_) })
+    // A click leaves the keys where they were, so that the space bar stays Play.
+    root.onmousedown = event => { if (!event.target.closest('select')) event.preventDefault() }
+    root.onkeydown = event => {
+      if (event.key === 'Escape') shut()
+      // These belong to the button or the list that has the focus, and not to the decks.
+      else if (event.target === root || event.metaKey || event.ctrlKey || event.key === 'Tab') return
+      event.stopPropagation()
+    }
+    // The decks stay free: a song can be repaired there while this list is open.
+    addEventListener('pointerdown', event => {
+      if (event.target.closest('#music, #side') && !event.target.closest('#folders')) shut()
+    }, true)
+    return { open: show, close: shut, draw, isOpen }
+  })()
+
+  open.onclick = () => panel.isOpen() ? panel.close() : panel.open()
+  // What the library knows of one song, and its key to correct. For the menu of a song.
+  app.about = id => { if (app.songs.has(id)) panel.open(id) }
 })

@@ -1,6 +1,7 @@
 //! Music in, and songs whose file is gone: rules M6 to M8, as the window sees them.
 use super::fixture::{Fixture, prepare, silence};
-use super::{Catalog, Look, chosen, leave};
+use super::music::{chosen, leave};
+use super::{Catalog, Look};
 use decks_types::AudioId;
 use serde_json::{Value, json};
 use std::fs;
