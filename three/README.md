@@ -103,12 +103,22 @@ On GitHub's shared computers, on Linux and on Linux ARM, three times each. All 3
 | How often did the shared computer cost the card a block? | 27 times in another hour of the same six sets. Each time a thread of the mixer had waited at least 2.5 ms for a processor, or one of our small processes 2.9 ms. A block lasts 2.7 ms |
 | What if the disk is full? | The mixer plays on. An older version ended at its next line. A player plays to its end and then says that its report is lost. Only one that is started when there is no room for a new file refuses to start |
 
+**How a real player is compared with the calculated one.** `sets replay` plays the life of each player again in calculated time, and compares every number that it sent. Which numbers those are depends on the script and on three things of real time:
+
+- How late its thread woke up for the first block. All presses count the same few frames earlier then.
+- Which blocks it left out. A press right at such a gap counts later, until four blocks in a row agree about the new time.
+- When a hand on the wheel was read too late, because all processors were taken.
+
+The first two can be seen in what it sent. The rest is found by trying. When a computer left out blocks three times in five seconds and something is still different, nobody can tell whose fault that was, and the result is `?`.
+
 Six faults were planted to see whether the demonstration finds them, and it found all of them: a player that waits for the mixer, a player that loses one block in 1,000, a mixer that doesn't ask for its controls, a cable of A that takes B along, a closed slider that is a little open, and one changed bit. At first it missed the third one. That is why the mixer now also freezes for only 0.15 s.
 
 ## Limits
 
 - **No real cable, card, stick or box.** All three programs share one computer. When that stops, everything stops. Two boxes each have their own clock, their own supply and a real cable, and nothing of that was tried.
 - **Two hours in real time are still to be played.** The longest sets that were played so far last ten minutes.
+- **What a calculated set can't show:** a real sound card and its driver, a processor that is too slow, and two threads that do something at the very same moment. Its cable, card and hands are written again, so it is wrong where those copies are wrong. How it sounds is judged by nobody.
+- **What a failure hides:** a mistake that only comes together with a planned failure and is over within a second can be taken for a part of that failure. The sound of the other player is compared all the time, also then.
 - **After a crash, a player starts at the beginning of its track,** paused. It doesn't know where it was.
 - **A player that is frozen keeps its input.** A second one that is started in its place has to wait until the frozen one is ended.
 - **The mixer comes back as loud as the sliders say.** It asks nobody first.
