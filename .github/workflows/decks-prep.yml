@@ -120,6 +120,11 @@ jobs:
         env:
           DECKS_MODEL: ${{ runner.temp }}/beat_this.onnx
         run: python -u tests/passes.py
+      - name: Music in, with files that change meanwhile and a program that is killed
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        env:
+          DECKS_PICTURES: ${{ runner.temp }}/shots
+        run: python -u tests/music_in.py
       - name: Export from the window to a new folder and play it
         if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
         env:

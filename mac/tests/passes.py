@@ -20,7 +20,7 @@ import wave
 
 APP = Path(__file__).resolve().parents[1]
 PROGRAM = os.getenv('DECKS_PROGRAM', APP / 'target/debug/decks-prep')
-MODEL = os.environ['DECKS_MODEL']
+MODEL = os.getenv('DECKS_MODEL')
 RATE = 44100
 LONG = 240
 
@@ -52,10 +52,10 @@ def song(folder, number, seconds=20):
 class Program:
     started = []
 
-    def __init__(self, root):
+    def __init__(self, root, model=MODEL):
         self.root, self.replies, self.events, self.number = root, {}, [], 0
         self.news = threading.Condition()
-        self.child = subprocess.Popen([PROGRAM, '--test-fixture', root, MODEL], text=True,
+        self.child = subprocess.Popen([PROGRAM, '--test-fixture', root, *[model] * bool(model)], text=True,
                                       stdin=subprocess.PIPE, stdout=subprocess.PIPE)
         self.started.append(self.child)
         self.reader = threading.Thread(target=self.read)
@@ -151,7 +151,9 @@ def in_between(root):
         except sqlite3.OperationalError:
             pass  # The library is just being made.
         time.sleep(.005)
-    assert p.answer(number) == {'stopped': False, 'warnings': []}
+    answer = p.answer(number)
+    look = answer.pop('look')
+    assert answer == {'stopped': False, 'warnings': []} and (look['new'], look['troubles']) == (6, []), (answer, look)
     quick = time.monotonic() - start
     before = [e for e in p.events if 'listening' not in e]
     assert len(p.songs()) == 6 and all(e['song']['waiting'] == 'model' for e in before if 'song' in e)
@@ -286,6 +288,7 @@ def stops_and_kills(root):
 
 
 if __name__ == '__main__':
+    assert MODEL, 'DECKS_MODEL is the file of the AI model'
     tests = {test.__name__: test for test in [in_between, stops_and_kills]}
     for name in sys.argv[1:] or tests:
         with tempfile.TemporaryDirectory() as root:
