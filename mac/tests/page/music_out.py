@@ -412,7 +412,7 @@ def test_the_keyboard_does_all_of_it(page):
 
 
 def test_playing_and_sorting_go_on(page):
-    page.evaluate('pretend.pace = 150')
+    page.evaluate('pretend.pace = 600')
     load(page, 0, 20)
     plug(page)
     panel = look(page, 'Warm-up')
