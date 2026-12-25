@@ -38,7 +38,7 @@ This plays a set of two hours in real time, while something fails about every te
 - **When a program ends or stands still by itself,** the set stops at once, and shows what each program wrote at last. It also stops when the computer has less than 1 GB left on its disk.
 - **Each player is played again too.** Its sound follows from its script alone. So the same deck in calculated time must give the same numbers, whatever happens around it.
 - **`yes` means that somebody looked and it was right.** `NO` means that something was wrong, or that a reason is missing. What a failure of the plan explains is told with its number.
-- **`?` means that something couldn't be judged,** nearly always because the computer had no time. One small process on each processor asks to be woken up every millisecond, and says when that came late. Linux also counts for how long each thread of the mixer had to wait for a processor. Such a standstill excuses only what happens at that same moment, and only for about as long as it lasted. Short ones count together when they need the whole 10 ms that a piece may be late, all within 0.3 s. A wrong number is never excused.
+- **`?` means that something couldn't be judged,** nearly always because the computer had no time. One small process on each processor asks to be woken up every millisecond, and says when that came late. Linux also counts for how long each thread of the mixer had to wait for a processor. Such a standstill excuses only what happens at that same moment, and only for about as long as it lasted. Short ones count together when they need the whole 10 ms that a piece may be late, all within 0.3 s. For every 20 blocks that the card missed for such a reason, one without a reason is a `?` too, because those small processes don't see everything. A wrong number is never excused.
 - **How it ends:** with 0 when everything was right, with 1 after a `NO`, with 3 after a `?`, and with 4 when the computer had no time for most of the set.
 - **How each program ends counts too.** A player that says that something was late ends with 1. That is only right when it was frozen in this life, when other programs took all processors, or when the computer stood still. A report may only be lost when the disk was full at that moment.
 - **Memory:** a program that needs more in the last quarter of its life than in the second one is found: 0.3 MB for the mixer, and 0.8 MB for a player, without its songs and the 3% that it needs on top of each one. The line says for how many lives that could be judged. A life of less than a minute is too short, and so is one in which too many songs were loaded. It also looks for more threads or open files than there were before, and for a program that needs more than half of a processor.
@@ -48,7 +48,7 @@ This plays a set of two hours in real time, while something fails about every te
 |---|---|
 | `--mount` | Puts the logs on a small disk of their own, which is really filled. It needs root, or `sudo` without a password. Without it, a program that lives while the disk should be full writes to `/dev/full` |
 | `--keep FOLDER` | Keeps everything: 5.5 GB for each hour. `sets replay` begins when the set is over then |
-| `--tapes FOLDER` | When something was wrong, what each player sent goes into a new folder, so that somebody can look for the reason. Until the end, the set needs as much room as with `--keep` |
+| `--tapes FOLDER` | When something was wrong, what each player sent goes into a new folder, so that somebody can look for the reason. Put the files of `--events` next to it, and `sets replay FOLDER` judges the set once more. Until the end, the set needs as much room as with `--keep` |
 | `--json FILE` | Writes the results into a file |
 | `--events FOLDER` | Copies the plan, the events and the memory of each second into a new folder. That is some megabytes |
 | `--build`, `--no-build` | Only builds the programs, or takes the ones that are there |
@@ -108,28 +108,28 @@ On GitHub's shared computers, on Linux and on Linux ARM, three times each. All 3
 | Does anything get out behind closed sliders? | Exactly 0 on all four outputs, after 24 short standstills of 150 ms and 6 of 3 s |
 | How long does a player need for a block, while the mixer breaks? | At most 0.05 ms of the 5.3 ms that it has, and never late |
 
-**Six whole sets of two hours,** played in real time with `set.py` on GitHub, three on Linux and three on Linux ARM. In two of them nothing failed, in two something at any moment, and in two at the worst moments. All six were played to their end, and no program ended or stood still by itself. After each failure we looked at two times: how soon the mixer said what was missing, and how soon everything was there again once it was repaired.
+**Twelve whole sets of two hours,** played in real time with `set.py` on GitHub: two rounds of three on Linux and three on Linux ARM. In four of them nothing failed, in four something at any moment, and in four at the worst moments. All twelve were played to their end, and no program ended or stood still by itself. After each failure we looked at two times: how soon the mixer said what was missing, and how soon everything was there again once it was repaired.
 
 | What failed | How often | The mixer said it after: middle, longest | Everything was there again after: middle, longest |
 |---|---|---|---|
-| A player crashes | 46 | 0.03 s, 0.05 s | 0.09 s, 0.10 s |
-| A player freezes | 25 | 0.11 s, 0.12 s | 0.02 s, 0.04 s |
-| The cable of a player | 33 | 0.03 s, 0.04 s | 0.06 s, 0.08 s |
-| The card is gone, and its driver says so | 9 | 0.01 s, 0.02 s | 0.04 s, 0.08 s |
-| The card only stops asking | 10 | 0.20 s, 0.22 s | 0.03 s, 0.08 s |
-| The mixer crashes | 11 | nobody is there to say it | 0.06 s, 0.09 s |
-| The mixer freezes | 10 | nobody is there to say it | 0.04 s, 0.08 s |
-| Nobody hears the hands | 8 | the music plays on | 0.03 s, 0.03 s |
-| A stick 9, the full disk 6, a busy computer 6 | 21 | nothing is lost. A busy computer makes gaps | |
+| A player crashes | 96 | 0.03 s, 0.05 s | 0.09 s, 0.10 s |
+| A player freezes | 50 | 0.11 s, 0.12 s | 0.02 s, 0.04 s |
+| The cable of a player | 66 | 0.03 s, 0.04 s | 0.05 s, 0.08 s |
+| The card is gone, and its driver says so | 18 | 0.01 s, 0.02 s | 0.04 s, 0.08 s |
+| The card only stops asking | 19 | 0.21 s, 0.22 s | 0.03 s, 0.10 s |
+| The mixer crashes | 21 | nobody is there to say it | 0.05 s, 0.09 s |
+| The mixer freezes | 20 | nobody is there to say it | 0.04 s, 0.10 s |
+| Nobody hears the hands | 16 | the music plays on | 0.03 s, 0.04 s |
+| A stick 19, the full disk 13, a busy computer 13 | 45 | nothing is lost. A busy computer makes gaps | |
 
 | Question | Measured |
 |---|---|
-| Does the other player lose anything? | Nothing in all six sets |
-| Does anything get out behind closed sliders? | Exactly 0, in 344 minutes for A and 314 for B |
-| Is every number of the card the same when it is calculated again? | Yes, in every bit: 16.2 million blocks, 12 hours |
-| How much of a processor do they need? | A player 1.0 to 2.5%, the mixer 5 to 8% |
+| Does the other player lose anything? | Nothing in all twelve sets |
+| Does anything get out behind closed sliders? | Exactly 0, in 704 minutes for A and 673 for B |
+| Is every number of the card the same when it is calculated again? | Yes, in every bit: 32.3 million blocks, 24 hours |
+| How much of a processor do they need? | A player 0.8 to 2.5%, the mixer 5 to 9% |
 | How much memory does the mixer need? | 5.0 MB at most, and no more at the end than after a quarter of an hour |
-| How often did the shared computer cost the card a block, when nothing was planned? | 18 times in two sets of two hours. Each time a thread of the mixer had waited for a processor, or one of our small processes was woken up late. A block lasts 2.7 ms |
+| How often did the shared computer cost the card a block, when nothing was planned? | 60 times in four sets of two hours. Each time a thread of the mixer had waited for a processor, or one of our small processes was woken up late. A block lasts 2.7 ms |
 | What if the disk is full? | The mixer plays on. An older version ended at its next line. A player plays to its end and then says that its report is lost. Only one that is started when there is no room for a new file refuses to start |
 
 **In calculated time, 56 more sets of two hours** were right too: 111 hours with 2,186 failures, seven kinds of plans, eight numbers each. The other player never lost anything. The room was silent for 44 minutes of the 111 hours, and each of those silences follows a failure of the plan.
@@ -168,7 +168,7 @@ Six faults were planted to see whether the demonstration finds them, and it foun
 - **A player that is frozen keeps its input.** A second one that is started in its place has to wait until the frozen one is ended.
 - **The mixer comes back as loud as the sliders say.** It asks nobody first.
 - **When the whole computer sleeps,** the mixer doesn't notice it, and doesn't ask for its controls.
-- **A computer that is very busy can cause a `NO `.** Then a program really was late, but not because of another one of the three. The line says for how long.
+- **A computer that is very busy can cause a `NO`.** Then a program really was late, but not because of another one of the three. The line says for how long.
 - **An input stays with its player.** Nothing here can swap A and B.
 
 ## What chapter 11 still has to test
