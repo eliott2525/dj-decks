@@ -454,9 +454,14 @@ def test_the_plus_shows_where_a_song_already_is(page):
     quiet(page)
     assert playlist(page, 'Late <b>hours</b>') == ['12']
     assert page.evaluate('document.activeElement.id') == 'list'
-    # Escape and a click beside it change nothing.
+    # Escape and a click beside it change nothing, and a key that stays down doesn't either.
     sent = len(asked(page))
-    page.keyboard.press('Shift+Enter')
+    page.keyboard.down('Shift')
+    for _ in range(4):
+        page.keyboard.down('Enter')
+    page.keyboard.up('Enter')
+    page.keyboard.up('Shift')
+    expect(menu).to_be_visible()
     page.keyboard.press('Escape')
     expect(menu).to_be_hidden()
     assert [op for op, _ in asked(page)[sent:] if op.startswith('playlist')] == []

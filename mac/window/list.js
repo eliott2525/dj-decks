@@ -579,6 +579,8 @@ app.part('list', () => {
     const to = { ArrowDown: at + 1, ArrowUp: at < 0 ? all.length - 1 : at - 1, Home: 0, End: all.length - 1 }[event.key]
     event.stopPropagation()
     if (event.isComposing) return
+    // The key that opened the menu can still be down. It must not choose a line as well.
+    if (event.key === 'Enter' && event.repeat) return event.preventDefault()
     if (event.key === 'Escape' || event.key === 'Tab') close()
     else if (event.target.matches('input')) return
     else if (to !== undefined) all[(to + all.length) % all.length]?.focus()
