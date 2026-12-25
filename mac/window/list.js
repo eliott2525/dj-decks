@@ -870,6 +870,8 @@ app.part('list', () => {
 
   search.oninput = find
   search.onkeydown = event => {
+    // What is typed here is never a key of the decks. Only the commands with ⌘ go on.
+    if (!event.metaKey && !event.ctrlKey) event.stopPropagation()
     if (event.isComposing) return
     if (event.key === 'Escape') {
       if (search.value) {
@@ -880,7 +882,6 @@ app.part('list', () => {
     } else if (event.key === 'Enter' || event.key === 'ArrowDown') list.focus({ preventScroll: true })
     else return
     event.preventDefault()
-    event.stopPropagation()
   }
 
   // Return right after the last letter waits for its answer, so it never takes a song of the question before.
@@ -949,10 +950,8 @@ app.part('list', () => {
       else return
       return event.preventDefault()
     }
-    if (target) return
-    if (key(event)) event.preventDefault()
-    // The letter itself then goes where the hand is now, also one that takes two keys, such as é.
-    else if (event.key === 'Dead' || (event.key.length === 1 && event.key !== ' ')) seek()
+    // A letter does nothing here. It belongs to the decks, where c is Cue, so only ⌘F opens the search.
+    if (!target && key(event)) event.preventDefault()
   }
   // After all other parts, so that a key of the decks stays theirs. Only what nobody may mistake for Play comes before.
   addEventListener('keydown', event => {

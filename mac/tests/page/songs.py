@@ -262,8 +262,9 @@ def test_the_search_finds_and_forgets(page):
     expect(page.locator('#listNone')).to_contain_text('No song with these words')
 
 
-def test_typing_goes_into_the_search_and_return_takes_the_song(page):
+def test_a_search_and_return_takes_the_song(page):
     row(page, 3).click(position={'x': 200, 'y': 20})
+    page.keyboard.press('Meta+f')
     page.keyboard.type('paper')
     expect(page.locator('#search')).to_have_value('paper')
     # The answer to the first letter has other songs too.
@@ -276,7 +277,8 @@ def test_typing_goes_into_the_search_and_return_takes_the_song(page):
     page.keyboard.press('Enter')
     until(page, f'app.decks[0]?.id === "{second}"')
     assert first != second
-    # Typing again begins a new word, and Escape shows all songs with the chosen one among them.
+    # Command-F again begins a new word, and Escape shows all songs with the chosen one among them.
+    page.keyboard.press('Meta+f')
     page.keyboard.type('v')
     expect(page.locator('#search')).to_have_value('v')
     page.keyboard.press('Meta+f')
@@ -288,6 +290,37 @@ def test_typing_goes_into_the_search_and_return_takes_the_song(page):
     expect(page.locator('#count')).to_have_text('5,000 songs')
     until(page, f"document.querySelector('#sheet > [aria-selected=true]:not([hidden])')?.cell.id === '{second}'")
     assert page.evaluate('document.activeElement.id') == 'list'
+
+
+def test_letters_belong_to_the_decks_but_never_from_the_search(page):
+    """True with the thin decks of this branch, and with the finished ones, where c is Cue and n jumps."""
+    load(page, 0, 2)
+    until(page, 'app.decks[0]')
+    page.evaluate('() => app.press(0, "play")')
+    until(page, 'app.moving(0)')
+    # The last one that hears a key, after all parts.
+    page.evaluate("() => { window.keys = []; addEventListener('keydown', event => keys.push(event.key)) }")
+    row(page, 3).click(position={'x': 200, 'y': 20})
+    page.keyboard.press('Meta+f')
+    pressed = len(asked(page, 'mixPress'))
+    page.keyboard.type('copper no')
+    expect(page.locator('#search')).to_have_value('copper no')
+    page.wait_for_timeout(200)
+    assert [one for one in page.evaluate('keys') if one not in ('Meta', 'f')] == []
+    assert len(asked(page, 'mixPress')) == pressed and deck(page, 0)['state'] == 'playing'
+    assert asked(page, 'search')[-1]['words'] == 'copper no'
+    page.keyboard.press('Escape')
+    expect(page.locator('#count')).to_have_text('5,000 songs')
+    # In the list, the same letters reach the decks, and the search hears nothing.
+    asks = len(asked(page, 'search'))
+    page.evaluate('() => { keys.length = 0 }')
+    row(page, 3).click(position={'x': 200, 'y': 20})
+    page.keyboard.type('copper')
+    page.wait_for_timeout(200)
+    assert page.evaluate('keys') == list('copper')
+    assert page.locator('#search').input_value() == '' and page.evaluate('document.activeElement.id') == 'list'
+    assert len(asked(page, 'search')) == asks and chosen(page) == [3]
+    expect(page.locator('#count')).to_have_text('5,000 songs')
 
 
 @opens(before=SLOW, begins='app.ready')
@@ -303,6 +336,7 @@ def test_nothing_is_said_before_the_first_answer(page):
 
 @opens(before=SLOW)
 def test_a_chosen_song_stays_when_more_letters_come(page):
+    page.keyboard.press('Meta+f')
     page.keyboard.type('p')
     until(page, "document.querySelector('#count').textContent !== '5,000 songs'")
     page.keyboard.press('Enter')
@@ -327,6 +361,7 @@ def test_a_hand_that_is_faster_than_the_search(page):
     until(page, 'document.querySelector("#song-0")')
     page.locator('#list').focus()
     # Return comes long before the answer. It must take a song of the new words, and not the one that was here.
+    page.keyboard.press('Meta+f')
     page.keyboard.type('velvet', delay=8)
     page.keyboard.press('Enter')
     page.keyboard.press('Enter')
@@ -336,6 +371,7 @@ def test_a_hand_that_is_faster_than_the_search(page):
     words = [one['words'] for one in asked(page, 'search') if one['words']]
     assert words[-1] == 'velvet' and len(words) <= 3, words
     # An old answer never replaces the playlist that was opened meanwhile.
+    page.keyboard.press('Meta+f')
     page.keyboard.type('paper', delay=8)
     in_sidebar(page, 'Closing').click()
     page.wait_for_timeout(500)
