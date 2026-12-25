@@ -111,22 +111,34 @@ def test_the_wheel(page):
 def test_a_list_that_rolls_on_turns_nothing(page):
     """No trackpad here: the page makes the events of one stroke, which gets slower after the fingers have left."""
     page.evaluate("""() => {
-        window.roll = async (elements, first, count = 60) => {
-            for (let n = 0; n < count; n++) {
-                const on = elements[Math.min(n, elements.length - 1)]
-                on.dispatchEvent(new WheelEvent('wheel', { deltaY: first * .93 ** n, bubbles: true, cancelable: true }))
-                await new Promise(done => setTimeout(done, 8))
+        const at = () => +fader.getAttribute('aria-valuenow'), rest = time => new Promise(done => setTimeout(done, time))
+        const send = (on, deltaY) => on.dispatchEvent(new WheelEvent('wheel', { deltaY, bubbles: true, cancelable: true }))
+        // `busy`: so long the page does something else in the middle. What came meanwhile is one large step then.
+        // Gives where the volume was in the middle, and at the end.
+        window.roll = async (elements, first, busy = 0) => {
+            let middle
+            for (let n = 0; n < 60; n++) {
+                if (n === 20) {
+                    middle = at()
+                    for (const end = performance.now() + busy; performance.now() < end;);
+                }
+                send(elements[Math.min(n, elements.length - 1)], first * .93 ** n * (busy && n === 20 ? 6 : 1))
+                await rest(8)
             }
-            await new Promise(done => setTimeout(done, 200))
+            await rest(250)
+            return [middle, at()]
         }
+        window.push = async () => { for (let n = 0; n < 40; n++) { send(fader, 20); await rest(8) } }
         window.fader = document.querySelector('.chan.a .fader')
     }""")
-    page.evaluate("roll([document.querySelector('.row'), fader], 40)")
-    assert value(page, 'Volume, deck A') == 1, 'The list rolled on and closed the volume'
-    page.evaluate('roll([fader], 40)')
-    assert .6 < value(page, 'Volume, deck A') < .85
+    for busy in (0, 155, 400):
+        assert page.evaluate("busy => roll([document.querySelector('.row'), fader], 40, busy)", busy) == [1, 1], f'The list rolled on and closed the volume, busy for {busy} ms'
+    for busy in (0, 155, 400):
+        page.evaluate("() => { fader.focus(); fader.onkeydown(new KeyboardEvent('keydown', { key: 'End' })) }")
+        middle, end = page.evaluate('busy => roll([fader], 40, busy)', busy)
+        assert .6 < middle < .85 and end == middle, f'{middle}, then {end}, busy for {busy} ms'
     # The same way again, by a hand that stays: each step counts.
-    page.evaluate('(async () => { for (let n = 0; n < 40; n++) { fader.dispatchEvent(new WheelEvent("wheel", { deltaY: 20, bubbles: true, cancelable: true })); await new Promise(done => setTimeout(done, 8)) } })()')
+    page.evaluate('push()')
     assert value(page, 'Volume, deck A') == 0
 
 
@@ -213,9 +225,10 @@ def test_a_knob_says_what_it_does(page):
     low, gain = page.locator('.chan.a .turns .turn').nth(2), page.locator('.chan.a .knob').first
     expect(low).to_contain_text('Low')
     expect(gain.locator('text')).to_have_text('A')
+    # Each value stays for a moment after the hand has let go.
     turn(page, 'Low, deck A', 0, -65)
-    turn(page, 'Gain, deck A', 0, 26)
     expect(low.locator('small')).to_have_text('Off')
+    turn(page, 'Gain, deck A', 0, 26)
     expect(gain.locator('text')).to_have_text('+40%')
     # A band that is off is black. So is a filter that is on.
     expect(named(page, 'Low, deck A')).to_have_class('knob on')
@@ -509,28 +522,40 @@ FULL = """() => { const { desk } = pretend; desk.late = 1234; desk.output.name =
   desk.listen = 'phones'; desk.meters.roomHeld = desk.meters.phonesHeld = .5; Object.assign(desk.controls, { echo: [1, 1], reverb: [1, 1] }) }"""
 
 
-@opens(before=BOTH, begins=SHOWN)
-def test_the_top_bar_has_room_for_everything(page):
-    """Everything that can stand there at once, with the line of the effects closed and open."""
+def has_room(page, view):
+    """Everything that can stand in the top bar at once, with the line of the effects closed and open."""
     page.evaluate(FULL)
+    page.evaluate('view => app.show(view)', view)
     expect(page.locator('#late')).to_have_text('999+ late')
-    fx = page.locator('[aria-controls=effects]')
     for effects in ['closed', 'open']:
         if effects == 'open':
-            fx.click()
-        for view in ['one', 'music', 'two']:
-            page.evaluate('view => app.show(view)', view)
-            for width in [960, 1024, 1100, 1179, 1180, 1240, 1280, 1281, 1360, 1361, 1440, 1728]:
-                resize(page, width, 680)
-                # WebKit can need a moment more for a new size.
-                for _ in range(20):
-                    if not (wrong := page.evaluate(CROWDED)):
-                        break
-                    page.wait_for_timeout(50)
-                assert not wrong, (effects, view, width, wrong)
-            for width in [1180, 1440]:
-                resize(page, width, 760 if width == 1180 else 900)
-                picture(page, f'full-{effects}-{view}-{width}')
+            page.locator('[aria-controls=effects]').click()
+        for width in [960, 1024, 1100, 1179, 1180, 1240, 1280, 1281, 1360, 1361, 1440, 1728]:
+            resize(page, width, 680)
+            # WebKit can need a moment more for a new size.
+            for _ in range(20):
+                if not (wrong := page.evaluate(CROWDED)):
+                    break
+                page.wait_for_timeout(50)
+            assert not wrong, (effects, view, width, wrong)
+        for width in [1180, 1440]:
+            resize(page, width, 760 if width == 1180 else 900)
+            picture(page, f'full-{effects}-{view}-{width}')
+
+
+@opens(before=BOTH, begins=SHOWN)
+def test_the_top_bar_has_room_for_everything_in_one_deck(page):
+    has_room(page, 'one')
+
+
+@opens(before=BOTH, begins=SHOWN)
+def test_the_top_bar_has_room_for_everything_in_two_decks(page):
+    has_room(page, 'two')
+
+
+@opens(before=BOTH, begins=SHOWN)
+def test_the_top_bar_has_room_for_everything_in_the_library(page):
+    has_room(page, 'music')
 
 
 @opens(before=BOTH, begins=SHOWN)
