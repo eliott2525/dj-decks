@@ -79,8 +79,6 @@ drop() {
     open "$music"
     sleep 2
     script 'tell application "Finder" to set current view of front window to icon view' > /dev/null
-    # On a Mac with Intel only the simple reader works, and it takes small letters for others: "Qulet hour".
-    script 'tell application "Finder" to set text size of icon view options of front Finder window to 16'
     script 'tell application "Finder" to set bounds of front window to {20, 60, 520, 330}' > /dev/null
     sleep 2
     from=$(hand where "$name")

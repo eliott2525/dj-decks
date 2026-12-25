@@ -3,6 +3,7 @@
 //   hand click PICTURE TEXT     clicks where that text is on the screen
 //   hand double PICTURE TEXT    clicks there twice
 //   hand where PICTURE TEXT     only says where it is, as "X Y"
+//                               Up to one letter in five of a long name may be read wrong, as in "Qulet hour"
 //   hand press X Y              clicks at a place in the window of Decks, from its top left
 //   hand drag X Y X2 Y2         pulls from there to another place in it
 // It ends with 0 when it did so, 1 when the text isn't there, 2 when it can't read, and 3 with "at X Y" when macOS
@@ -104,6 +105,20 @@ for line in lines.sorted(by: { $0.string.count < $1.string.count }) {
     }
     print("clicked on \(line.string) at \(Int(at.x)), \(Int(at.y))")
     exit(0)
+}
+// A Mac with Intel has only the simple reader, which takes some small letters for others.
+if given[1] == "where", given.count > 3, given[3].count >= 10 {
+    let wanted = given[3].lowercased()
+    for line in lines {
+        let start = line.string.lowercased().prefix(wanted.count)
+        let wrong = zip(start, wanted).filter { $0.0 != $0.1 }.count
+        guard start.count == wanted.count, wrong <= wanted.count / 5,
+              let found = try? line.boundingBox(for: line.string.startIndex..<line.string.endIndex)
+        else { continue }
+        let box = found.boundingBox, screen = CGDisplayBounds(CGMainDisplayID())
+        print("\(Int(box.midX * screen.width)) \(Int((1 - box.midY) * screen.height))")
+        exit(0)
+    }
 }
 print("not on the screen, only: \(all)")
 exit(1)
