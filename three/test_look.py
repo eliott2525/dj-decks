@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """The checks must be able to fail. These tests give them recordings with one known fault each. No program is started."""
 
+import contextlib
+import io
 import os
 import struct
 import sys
@@ -210,6 +212,15 @@ class Freezes(unittest.TestCase):
         self.assertEqual(self.freezes([0.151] * 4), (4, 0))
         self.assertEqual(self.freezes([0.25, 0.151, 0.198, 0.151, 0.151, 0.151]), (4, 2))
         self.assertEqual(self.freezes([0.25] * 20), (0, 20))
+
+    def test_a_computer_that_is_too_busy_for_a_short_freeze_is_no_fault(self):
+        for count, open_ones in [(0, 2), (1, 1), (3, 1), (4, 0)]:
+            asked, results = [], run.Results()
+            with contextlib.redirect_stdout(io.StringIO()):
+                run.check_short(results, [(n, n + 0.15, n + 0.6) for n in range(count)], *[lambda what, when: asked.append(when)] * 2)
+            self.assertEqual([line["right"] for line in results.lines], [None] * open_ones, count)
+            # What can be judged is judged, and never without a moment to look at.
+            self.assertEqual(list(map(len, asked)), [count] * (2 - open_ones))
 
 
 class Files(unittest.TestCase):

@@ -243,6 +243,20 @@ def demonstration(setup, results):
     return t, seen
 
 
+def check_short(results, short, room, nothing):
+    """What the short freezes show. When the computer was too busy for one, nobody can say it, and that is no fault."""
+    before, after = "The room plays B before each time", "Not one number gets out after it wakes up"
+    busy = "this computer is too busy for a freeze of 0.15 s"
+    if short:
+        room(before, [frozen - 0.15 for frozen, _, _ in short])
+    else:
+        results.check(before, None, busy)
+    if len(short) == 4:
+        nothing(after, [(thawed, end) for _, thawed, end in short])
+    else:
+        results.check(after, None, busy)
+
+
 def checks(setup, results, t, seen):
     tracks = setup.tracks
     alpha, bravo = tracks[SONGS["A"][0]], tracks[SONGS["B"][0]]
@@ -371,12 +385,8 @@ def checks(setup, results, t, seen):
     sound("and A from where A is", a, alpha, look.ROOM, moments)
 
     print("\nThe mixer freezes for a moment, four times, and both sliders go down each time:")
-    moments = [frozen - 0.15 for frozen, _, _ in t["short"]]
-    sound("The room plays B before each time", b, bravo, look.ROOM, moments)
-    if len(t["short"]) == 4:
-        nothing("Not one number gets out after it wakes up", [(thawed, end) for _, thawed, end in t["short"]])
-    else:
-        results.check("Not one number gets out after it wakes up", None, "this computer is too busy for a freeze of 0.15 s")
+    room = lambda what, moments: sound(what, b, bravo, look.ROOM, moments)
+    check_short(results, t["short"], room, nothing)
     lengths = ", ".join(f"{(thawed - frozen) * 1000:.0f}" for frozen, thawed, _ in t["short"])
     print(f"     It was frozen for {lengths} ms, and {len(t['too long'])} more times for too long to show anything")
 
