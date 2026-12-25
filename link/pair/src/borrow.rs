@@ -2,18 +2,17 @@
 //! they get the same news and the same steps as from `deck_shelf::Shelf`.
 //!
 //! - The list is copied here first, and stays when the other player goes. So looking and searching need no cable.
-//! - A song comes into the memory of this player while it plays, through `deck_load`, as from an own stick. When all of it
-//!   is here, it needs nobody any more.
+//! - A song comes into the memory of this player while it plays, through `deck_load` and the same steps as from an own
+//!   stick (`deck_shelf::Coming`). When all of it is here, it needs nobody any more.
 //! - When the cable goes while a song is still coming, its reading waits. It goes on at the same byte as soon as the other
 //!   player has the same file again. The checksum over all bytes says at the end whether they fit together.
 
 use crate::{DECKS, lock, sum_of};
 use deck_catalogue::{Catalogue, News, SongId, Source, SourceKind};
-use deck_core::Beats;
 use deck_load::{Bytes, Expected, Identity, Load};
 use deck_screen::clock::{self, Nanos};
 use deck_screen::music::Music;
-use deck_shelf::{Opened, Place, Shelf, Step, Ticket, Told};
+use deck_shelf::{Brought, Coming, Later, Listener, Place, Shelf, Step, Ticket, Told};
 use deck_wire::{Guest, Here, No, Problem, What, Which};
 use decks_types::{Shown, Song};
 use decks_wave::Wave;
@@ -21,15 +20,12 @@ use std::collections::HashMap;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
-use std::sync::mpsc::{RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
 /// How often it looks whether the other player and its stick are still there, as for an own stick.
 const LOOK: Duration = Duration::from_millis(300);
-/// When the sound is there, the waveform and the beats may still come along.
-const GRACE: Duration = Duration::from_millis(40);
 /// Before the first second of a song is there, nothing of it can be heard. Then a cable that is gone for longer than this
 /// means that the song can't be played now.
 const BEFORE_SOUND: Duration = Duration::from_millis(300);
@@ -134,7 +130,7 @@ impl Music for Borrow {
         self.shared.note(format!("chosen {ticket}"));
         let found = self.list.as_ref().and_then(|list| {
             let (file, shown) = list.files.get(song as usize)?;
-            Some(Coming {
+            Some(Lent {
                 shared: self.shared.clone(),
                 ticket,
                 which: list.here.which,
@@ -145,17 +141,17 @@ impl Music for Borrow {
                 left: Arc::default(),
             })
         });
-        let Some(coming) = found else {
+        let Some(lent) = found else {
             self.shared.refuse(ticket, "This song isn't there any more.".into());
             return ticket;
         };
         lock(&self.shared.state).loads += 1;
         let shared = self.shared.clone();
         let work = move || {
-            coming.run();
-            // The thread beside it asks for nothing more.
-            coming.left.store(true, SeqCst);
-            lock(&coming.shared.state).loads -= 1;
+            lent.run();
+            // Whoever still asks for something of it stops.
+            lent.left.store(true, SeqCst);
+            lock(&lent.shared.state).loads -= 1;
         };
         if thread::Builder::new().name("deck-borrow-load".into()).spawn(work).is_err() {
             lock(&shared.state).loads -= 1;
@@ -379,29 +375,21 @@ fn catalogue(folder: &Path) -> Result<Arc<Catalogue>, String> {
 
 /// One song that comes from the other player.
 #[derive(Clone)]
-struct Coming {
+struct Lent {
     shared: Arc<Shared>,
     ticket: Ticket,
     which: Which,
     file: Song,
     shown: Shown,
     song: deck_catalogue::Song,
-    /// It is on the deck, so it is worth waiting for the rest.
+    /// Its first second is there, so it is worth waiting for the rest.
     open: Arc<AtomicBool>,
     /// Nobody waits for anything of it any more.
     left: Arc<AtomicBool>,
 }
 
-/// What comes beside the sound.
-enum Beside {
-    /// `None`: there is none.
-    Wave(Option<Wave>),
-    /// The other player has read its file to the end, and it is the one that the Mac wrote.
-    Same(bool),
-}
-
 /// The bytes of the music file. `deck_load` asks for them, one piece after the other.
-struct Far(Coming);
+struct Far(Lent);
 
 impl Bytes for Far {
     fn length(&mut self) -> io::Result<u64> {
@@ -415,11 +403,40 @@ impl Bytes for Far {
     }
 }
 
-impl Coming {
+impl Listener for Lent {
     fn wanted(&self) -> bool {
         !self.left.load(SeqCst) && self.shared.wanted(self.ticket)
     }
 
+    fn begins(&self) {
+        self.open.store(true, SeqCst);
+    }
+
+    fn tell(&self, step: Step) -> bool {
+        let (ticket, mut notes) = (self.ticket, Vec::new());
+        match &step {
+            Step::Open(opened) => {
+                notes.push(format!("open {ticket}"));
+                if opened.beats.is_some() {
+                    notes.push(format!("beats {ticket}"));
+                }
+            }
+            Step::Beats { .. } => notes.push(format!("beats {ticket}")),
+            Step::End { whole } => notes.push(format!("end {ticket}: {}", if *whole { "whole" } else { "cut" })),
+            Step::Refused { why } => notes.push(format!("refused {ticket}: {why}")),
+            Step::Wave(_) | Step::Cover(_) => {}
+        }
+        let told = self.shared.step(ticket, step);
+        notes.into_iter().filter(|_| told).for_each(|note| self.shared.note(note));
+        told
+    }
+
+    fn read(&self, identity: Identity) {
+        self.shared.note(format!("read {}: {identity:?}", self.ticket));
+    }
+}
+
+impl Lent {
     /// Asks until there is an answer. Without a cable, or while another stick is in the other player, it waits.
     fn again<T>(&mut self, mut ask: impl FnMut(&Guest, Which) -> Result<T, Problem>) -> Result<T, Problem> {
         let mut since = None;
@@ -452,184 +469,47 @@ impl Coming {
     }
 
     fn run(&self) {
-        let (shared, ticket) = (&self.shared, self.ticket);
-        let far = Far(self.clone());
+        let (far, waves, checks) = (Far(self.clone()), self.clone(), self.clone());
         let expected = Expected { size: self.file.size, sum: self.file.sum };
-        let mut load = Load::from(move || Ok(far), Some(expected));
-        let (give, beside) = channel();
-        let other = self.clone();
-        // When it brings no waveform before all of the song is here, that is drawn here at the end.
-        let _ = thread::Builder::new().name("deck-borrow-beside".into()).spawn(move || other.beside(&give));
-
-        let mut track = None;
-        let (mut wave, mut same) = (None, None);
-        let (mut ended, mut read) = (false, false);
-        while !(ended && read) {
-            if !shared.wanted(ticket) {
-                return load.stop();
-            }
-            match beside.recv_timeout(TURN) {
-                Ok(news) => self.hear(news, track.as_ref(), &mut wave, &mut same),
-                Err(RecvTimeoutError::Timeout) => {}
-                Err(RecvTimeoutError::Disconnected) => thread::sleep(TURN),
-            }
-            while let Some(told) = load.turn() {
-                match told.step {
-                    deck_load::Step::Refused(why) => return shared.refuse(ticket, why),
-                    deck_load::Step::Open(new) => {
-                        if let Some(why) = too_long(self.file.seconds, &new, memory()) {
-                            shared.refuse(ticket, why);
-                            return load.stop();
-                        }
-                        self.open.store(true, SeqCst);
-                        let until = Instant::now() + GRACE;
-                        while !(wave.is_some() && same.is_some()) {
-                            match beside.recv_timeout(until.saturating_duration_since(Instant::now())) {
-                                Ok(news) => self.hear(news, None, &mut wave, &mut same),
-                                Err(_) => break,
-                            }
-                        }
-                        let beats = self.beats(&new, same);
-                        let opened = Opened {
-                            track: new.clone(),
-                            song: self.song.clone(),
-                            cover: None,
-                            first: beats.as_ref().and_then(|(_, first)| *first),
-                            beats: beats.map(|(beats, _)| beats),
-                            wave: wave.clone().flatten(),
-                        };
-                        if !shared.step(ticket, Step::Open(opened)) {
-                            return load.stop();
-                        }
-                        shared.note(format!("open {ticket}"));
-                        track = Some(new);
-                    }
-                    deck_load::Step::Read { identity, .. } => {
-                        read = true;
-                        shared.note(format!("read {ticket}: {identity:?}"));
-                        // Now this player knows it by itself, whatever the other one has said.
-                        if identity == Identity::Same && same != Some(true) {
-                            self.hear(Beside::Same(true), track.as_ref(), &mut wave, &mut same);
-                        }
-                    }
-                    deck_load::Step::End(outcome) => {
-                        ended = true;
-                        let whole = outcome.damaged == 0 && !outcome.cut;
-                        shared.note(format!("end {ticket}: {}", if whole { "whole" } else { "cut" }));
-                        shared.step(ticket, Step::End { whole });
-                    }
-                }
-            }
-        }
-        if let Some(track) = track.filter(|_| wave.flatten().is_none()) {
-            shared.step(ticket, Step::Wave(Arc::new(decks_wave::draw(&track))));
+        let coming = Coming {
+            load: Load::from(move || Ok(far), Some(expected)),
+            song: self.song.clone(),
+            cover: None,
+            grid: self.shown.grid,
+            wave: Later::new("deck-borrow-wave", move || waves.wave()),
+            tags: Later::never(),
+            art: Later::never(),
+            same: Later::new("deck-borrow-check", move || checks.check()),
+        };
+        // When the other player had no waveform, or no cable to bring it, this one has all of the song by now.
+        if let Some(Brought { track, wave: false, .. }) = coming.bring(self) {
+            self.tell(Step::Wave(Arc::new(decks_wave::draw(&track))));
         }
     }
 
-    /// Before the song is on the deck, `track` is `None`, and `Open` takes along what is there.
-    fn hear(
-        &self,
-        news: Beside,
-        track: Option<&Arc<deck_core::Track>>,
-        wave: &mut Option<Option<Arc<Wave>>>,
-        same: &mut Option<bool>,
-    ) {
-        match news {
-            Beside::Wave(new) => {
-                let new = new.map(Arc::new);
-                if let (Some(_), Some(new)) = (track, &new) {
-                    self.shared.step(self.ticket, Step::Wave(new.clone()));
-                }
-                *wave = Some(new);
-            }
-            Beside::Same(is) if *same == Some(true) || *same == Some(is) => {}
-            Beside::Same(is) => {
-                *same = Some(is);
-                self.shared.note(format!("beats {}: {is}", self.ticket));
-                if let Some((track, (beats, first))) = track.and_then(|track| Some((track, self.beats(track, *same)?)))
-                    && let Some(bpm) = self.song.bpm.filter(|_| track.rate() > 0)
-                {
-                    self.shared.step(self.ticket, Step::Beats { bpm, beats, first });
-                }
-            }
-        }
-    }
-
-    /// What the library says about the beats, once it is known that it speaks of this file (rule D7).
-    fn beats(&self, track: &deck_core::Track, same: Option<bool>) -> Option<(Arc<Beats>, Option<u32>)> {
-        let grid = self.shown.grid.filter(|grid| same == Some(true) && grid.possible())?;
-        let rate = f64::from(track.rate());
-        let frames = track.expected_len().unwrap_or(0).max((self.file.seconds * rate).ceil() as u64);
-        let beats = Beats::steady(grid.bpm, grid.first, track.rate(), frames);
-        let [start, _, ..] = beats.places() else { return None };
-        let number = (grid.first * rate - start) / (60.0 / grid.bpm * rate);
-        let first = grid.bar.then(|| number.round().rem_euclid(4.0) as u32);
-        Some((Arc::new(beats), first))
-    }
-
-    /// Brings the waveform, and asks whether the file is the right one. The other player reads all of it for that, at the
-    /// speed of its stick, which is mostly faster than the cable. So that only begins when the song can be heard.
-    fn beside(mut self, give: &Sender<Beside>) {
+    fn wave(mut self) -> Option<Wave> {
         let id = self.file.id.0;
-        let wave = self.again(|guest, which| guest.whole(which, &What::Wave(id), LONGEST_WAVE));
-        let wave = wave.ok().and_then(|bytes| Wave::from_bytes(&bytes).ok()).filter(|wave| wave.rate > 0);
-        let _ = give.send(Beside::Wave(wave));
+        let bytes = self.again(|guest, which| guest.whole(which, &What::Wave(id), LONGEST_WAVE)).ok()?;
+        Wave::from_bytes(&bytes).ok().filter(|wave| wave.rate > 0)
+    }
+
+    /// Asks whether the file is the right one. The other player reads all of it for that, at the speed of its stick, which
+    /// is mostly faster than the cable.
+    fn check(mut self) -> Option<bool> {
+        let id = self.file.id.0;
         while self.wanted() {
-            if self.open.load(SeqCst) {
-                match self.again(|guest, which| guest.check(which, id)) {
-                    Ok(None) => {}
-                    Ok(Some(same)) => {
-                        let _ = give.send(Beside::Same(same));
-                        return;
-                    }
-                    // One error can pass.
-                    Err(Problem::No(No::Unreadable(_))) => {
-                        self.shared.guest.wait(self.shared.guest.plugs(), LATER);
-                    }
-                    // This player will know it by itself, when all of the song is here.
-                    Err(_) => return,
+            match self.again(|guest, which| guest.check(which, id)) {
+                Ok(None) => {}
+                Ok(same) => return same,
+                // One error can pass.
+                Err(Problem::No(No::Unreadable(_))) => {
+                    self.shared.guest.wait(self.shared.guest.plugs(), LATER);
                 }
+                // This player will know it by itself, when all of the song is here.
+                Err(_) => return None,
             }
             thread::sleep(CHECK);
         }
-    }
-}
-
-/// Why this song can't be held in memory, where all of a song is while it plays (rule D12). As in `deck_shelf`, which
-/// keeps it for itself.
-fn too_long(seconds: f64, track: &deck_core::Track, memory: u64) -> Option<String> {
-    let rate = track.rate();
-    if !(4_000..=768_000).contains(&rate) {
-        return Some(format!("It says that it has {rate} samples a second."));
-    }
-    let frames = track.expected_len().unwrap_or(0).max((seconds * f64::from(rate)) as u64);
-    let bytes = frames.saturating_mul(size_of::<deck_core::Frame>() as u64);
-    (bytes > memory / 3).then(|| {
-        let minutes = frames / u64::from(rate) / 60;
-        format!("It is {minutes} minutes long, and this computer has no room for that.")
-    })
-}
-
-/// The memory of this computer in bytes, or as much as our player has when it doesn't say.
-fn memory() -> u64 {
-    let said = std::fs::read_to_string("/proc/meminfo").ok().and_then(|told| {
-        let line = told.lines().find(|line| line.starts_with("MemTotal:"))?;
-        line.split_whitespace().nth(1)?.parse::<u64>().ok()
-    });
-    said.map_or(4 << 30, |kilobytes| kilobytes << 10)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_song_that_would_fill_the_memory_is_refused() {
-        let track = deck_core::Track::from_frames(48_000, &[[0.0; 2]; 10]);
-        // 6 minutes, and 10 hours, on a player with 4 GB.
-        assert_eq!(too_long(360.0, &track, 4 << 30), None);
-        assert!(too_long(36_000.0, &track, 4 << 30).is_some());
-        assert!(too_long(f64::INFINITY, &track, 4 << 30).is_some());
-        assert!(memory() > 256 << 20);
+        None
     }
 }

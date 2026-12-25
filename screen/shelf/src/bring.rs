@@ -77,6 +77,8 @@ impl<T: Send + 'static> Later<T> {
 pub trait Listener {
     /// `false` when another song has taken its place.
     fn wanted(&self) -> bool;
+    /// The first second is there. `Open` follows, a moment later at most.
+    fn begins(&self) {}
     /// `false` when nobody wants to hear it any more.
     fn tell(&self, step: Step) -> bool;
     /// From here on, nothing more of the file is read, and it is known whether it is the right one.
@@ -156,6 +158,7 @@ impl Coming {
     }
 
     fn the_rest(&mut self, track: Arc<Track>, to: &impl Listener) -> Option<Brought> {
+        to.begins();
         self.wave.begin();
         self.tags.begin();
         self.art.begin();

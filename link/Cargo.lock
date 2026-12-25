@@ -599,10 +599,10 @@ name = "deck-shelf"
 version = "0.0.0"
 dependencies = [
  "beat-finder",
- "blake3",
  "deck-catalogue",
  "deck-core",
  "deck-decode",
+ "deck-load",
  "decks-cover",
  "decks-store",
  "decks-types",
