@@ -232,6 +232,8 @@ async def owner(browser, root):
         # The panel is dismissed first.
         give(root, 'chosen')
         await page.get_by_role('button', name='Choose a folder…').click()
+        # The program answers that nothing was chosen. Until then a second click is half of a double-click.
+        await page.wait_for_timeout(600)
         give(root, 'chosen', source)
         await page.get_by_role('button', name='Choose a folder…').click()
         await said('4 songs added. 3 files can’t be used. “Folders” says why.')

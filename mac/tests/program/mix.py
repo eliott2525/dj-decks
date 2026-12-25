@@ -46,6 +46,10 @@ async def test_the_hands_and_words_of_the_mac(s):
     await s.page.wait_for_timeout(2500)
     told = await said('mix')
     print('       ', told)
+    lates = await said('lates')
+    print('       ', lates)
+    assert lates['when'] == 'never' or lates['when'].count(',') >= 3
+    assert lates['slowest'].count(',') == 5 and lates['slowest'].split(',')[1] == 'decks'
     # How many gaps there are says something only on a Mac.
     assert told['playing'] == '2' and told['ear'] == '1' and told['gaps'].isdigit() and int(told['blocks']) > 100
     assert float(told['volume']) > .2 and float(told['low']) < -.3 and float(told['filter']) > .3

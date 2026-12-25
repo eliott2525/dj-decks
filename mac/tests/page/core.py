@@ -163,6 +163,34 @@ def test_what_is_shown_is_asked_once(page):
     assert page.evaluate('Array.from({ length: 12 }, (_, n) => app.waves.get(String(100 + n))).filter(Boolean).length') < 6
 
 
+def test_a_cover_that_changed_in_its_file_is_shown(page):
+    page.evaluate("""() => {
+        window.covers = word => ({ id }) => `data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' id='${word}${id}'/>`
+        window.now = () => app.covers.get('3000')?.data?.match(/id='(.*)'/)[1] ?? 'none'
+        window.told = []
+        window.seen = new Set()
+        pretend.answers.cover = covers('old')
+        app.on('cover', id => { if (id === '3000') told.push(now()) })
+        app.on('frame', () => { if (told.length) seen.add(now()) })
+        app.covers.want('test', ['3000'])
+    }""")
+    until(page, 'told.length === 1 && seen.size')
+    page.evaluate("""() => {
+        pretend.slow = 60
+        pretend.answers.cover = covers('new')
+        return app.refresh()
+    }""")
+    until(page, 'told.length === 2 && seen.has("new3000")')
+    # The old one stays until the new one is there.
+    assert page.evaluate('[...seen]') == ['old3000', 'new3000']
+    # One that is still the same is read again, and nothing is drawn for it.
+    before = len([one for one in asked(page, 'cover') if one['id'] == '3000'])
+    page.evaluate('app.refresh()')
+    until(page, f'pretend.asks.filter(([op, a]) => op === "cover" && a.id === "3000").length === {before + 1}')
+    page.wait_for_timeout(300)
+    assert page.evaluate('told.length') == 2
+
+
 def test_decks_that_stop_answering(page):
     load(page, 0, 1)
     page.evaluate('app.press(0, "play")')

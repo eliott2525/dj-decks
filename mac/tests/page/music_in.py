@@ -28,11 +28,9 @@ def folders(page):
 
 def no_file(page, n):
     """So many songs have lost their file, and the sidebar says it under “Folders”."""
-    words = f'{n} file{"" if n == 1 else "s"} missing'
-    expect(page.locator('#folders')).to_have_attribute('aria-label', f'Folders, {words}' if n else 'Folders')
+    expect(page.locator('#missing')).to_be_visible(visible=bool(n))
     if n:
-        expect(page.locator('#folders small')).to_have_text(words)
-    expect(page.locator('#folders small')).to_be_visible(visible=bool(n))
+        expect(page.locator('#missing')).to_have_text(f'{n} file{"" if n == 1 else "s"} missing')
 
 
 def unsure(page, n):
@@ -195,6 +193,16 @@ def test_a_dismissed_panel_changes_nothing(page):
     assert len(asked(page, 'list')) == lists
 
 
+def test_a_click_right_after_a_dismissed_panel_counts(page):
+    page.evaluate('() => { pretend.music.chosen = null }')
+    # Both clicks are a few milliseconds apart, in the same place, and the panel was dismissed between them.
+    add(page).click()
+    until(page, "pretend.asks.filter(([op]) => op === 'choose').length === 1")
+    page.wait_for_timeout(60)
+    add(page).click()
+    until(page, "pretend.asks.filter(([op]) => op === 'choose').length === 2")
+
+
 @opens(before=HELD)
 def test_files_from_finder_are_dropped_on_the_window(page):
     page.evaluate("dispatchEvent(new CustomEvent('decks-over', { detail: true }))")
@@ -320,6 +328,8 @@ def test_a_double_click_takes_one_song_out(page):
     dialog = folders(page)
     no_file(page, 3)
     titles = page.evaluate("Object.fromEntries(['6', '61', '62'].map(id => [id, app.songs.get(id).title]))")
+    # The panel is drawn once more when the last answer is there.
+    pause(page)
     # The program answers at once, so another song is under the finger when it comes down again.
     dialog.get_by_role('button', name=f'Take {titles["6"]} out of the library').hover()
     box = dialog.get_by_role('button', name=f'Take {titles["6"]} out of the library').bounding_box()
@@ -647,29 +657,52 @@ def test_nothing_is_cut_in_a_narrow_window(page):
 
 
 def test_the_sidebar_says_that_files_are_missing(page):
-    """In words, close to “Folders”, and nothing beside it moves."""
+    """In words, close to “Folders”. The row keeps its height, and no button lies over another."""
     place = "element => { const { left, right, top, bottom } = element.getBoundingClientRect(); return { left, right, top, bottom } }"
     texts = "element => { const range = document.createRange(); range.selectNodeContents(element.firstChild); const { left, right, top, bottom } = range.getBoundingClientRect(); return { left, right, top, bottom } }"
-    word, note, music, side = page.locator('#folders'), page.locator('#folders small'), page.locator('#add span'), page.locator('#side')
+    word, note, music, side = page.locator('#folders'), page.locator('#missing'), page.locator('#add span'), page.locator('#side')
+    row = page.locator('#in .pair')
     for width, height in ((1440, 900), (1180, 760)):
         page.set_viewport_size({'width': width, 'height': height})
         page.evaluate("pretend.tracks[6].available = true; for (let id = 1000; id < 2203; id++) pretend.tracks[id].available = true; app.refresh()")
         no_file(page, 0)
-        before = [one.evaluate(texts) for one in (word, music)]
+        before, whole = [one.evaluate(texts) for one in (word, music)], row.evaluate(place)
         page.evaluate("pretend.tracks[6].available = false; app.refresh()")
         no_file(page, 1)
         picture(page, f'missing-{width}')
         page.evaluate("for (let id = 1000; id < 2203; id++) pretend.tracks[id].available = false; app.refresh()")
         expect(note).to_have_text('1,204 files missing')
-        assert [one.evaluate(texts) for one in (word, music)] == before
+        assert row.evaluate(place) == whole
+        after = [one.evaluate(texts) for one in (word, music)]
+        # Both words rise by the same few pixels, and stay where they were from left to right.
+        assert [(one['left'], one['right']) for one in after] == [(one['left'], one['right']) for one in before]
+        assert [old['top'] - new['top'] for old, new in zip(before, after)] == [7, 7], (before, after)
+        boxes = [page.locator(one).evaluate(place) for one in ('#add', '#folders', '#missing')]
+        assert max(boxes[0]['bottom'], boxes[1]['bottom']) <= boxes[2]['top'], boxes
         small, edge = note.evaluate(texts), side.evaluate(place)
         assert small['right'] <= edge['right'] - 8 and small['left'] >= edge['left'] + 8, (small, edge)
         # Close under its word, and clear of “Add music”.
-        assert -3 <= small['top'] - before[0]['bottom'] <= 6, (small, before)
-        assert small['top'] >= before[1]['bottom'] - 4 or small['left'] >= before[1]['right'], (small, before)
+        assert 0 <= small['top'] - after[0]['bottom'] <= 10, (small, after)
+        assert small['top'] >= after[1]['bottom'], (small, after)
         assert small['bottom'] <= page.locator('#in').evaluate(place)['bottom'], small
+    # With many folders, it opens at the songs that it speaks of.
+    page.evaluate("for (let n = 0; n < 12; n++) pretend.music.folders.push({ place: '/Music/Bought ' + n, songs: 9, there: true, waits: false })")
+    folders(page)
+    page.keyboard.press('Escape')
     note.click()
-    expect(page.get_by_role('dialog', name='Folders')).to_contain_text('1,204 songs without a file')
+    dialog = page.get_by_role('dialog', name='Folders')
+    expect(dialog.get_by_role('heading', name='1,204 songs without a file')).to_be_in_viewport()
+    expect(dialog.get_by_role('heading', name='Where your music is')).not_to_be_in_viewport()
+    # The keys go back to it, and to “Folders” when nothing is missing any more.
+    page.keyboard.press('Escape')
+    expect(dialog).to_be_hidden()
+    note.focus()
+    page.keyboard.press('Enter')
+    expect(dialog).to_be_focused()
+    page.evaluate("pretend.tracks[6].available = true; for (let id = 1000; id < 2203; id++) pretend.tracks[id].available = true; app.refresh()")
+    no_file(page, 0)
+    page.keyboard.press('Escape')
+    expect(word).to_be_focused()
 
 
 def test_the_space_bar_stays_play_after_a_click(page):

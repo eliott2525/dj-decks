@@ -62,8 +62,9 @@ app.part('folders', () => {
     <button class="quiet" tabindex="0"></button><div class="line" role="progressbar" aria-label="Music that is prepared" aria-valuemin="0" aria-valuemax="100"></div></div>`, box)
   // Only where a new part begins. A screen reader would read each number.
   const spoken = app.element('<p class="unseen" role="status"></p>', box)
-  const [add, open] = app.element(`<div class="pair"><button id="add" tabindex="0">${FOLDER}<span class="cut">Add music</span></button>
-    <button id="folders" tabindex="0" aria-haspopup="dialog" aria-expanded="false">Folders<small hidden></small></button></div>`, box).children
+  const [add, open, note] = app.element(`<div class="pair"><button id="add" tabindex="0">${FOLDER}<span class="cut">Add music</span></button>
+    <button id="folders" tabindex="0" aria-haspopup="dialog" aria-expanded="false">Folders</button>
+    <button id="missing" tabindex="0" aria-haspopup="dialog" hidden></button></div>`, box).children
   const [words, how, toggle, far] = job.children
 
   // `calls` are the looks that haven't answered, and `asked` those of them that the owner waits for. `halted`: the owner
@@ -136,11 +137,9 @@ app.part('folders', () => {
   function drawCount() {
     // Songs on a disk that isn't connected come back with it. The list itself counts the songs to check.
     const n = music.missing.filter(one => !one.away && app.songs.get(one.id)?.available === false).length
-    const note = open.lastElementChild, words = n ? files(n) + ' missing' : ''
-    text(note, words)
+    text(note, files(n) + ' missing')
+    note.title = n === 1 ? 'Find it, or take its song out' : 'Find them, or take their songs out'
     note.hidden = !n
-    open.title = n ? n === 1 ? 'Find it, or take its song out' : 'Find them, or take their songs out' : ''
-    open.setAttribute('aria-label', n ? 'Folders, ' + words : 'Folders')
   }
 
   let asking = null, afresh = false
@@ -231,7 +230,8 @@ app.part('folders', () => {
     if (answer) tell(answer, 'Decks has all of this music already.')
     return answer
   }
-  const choose = () => bring('choose')
+  // The panel lay between two clicks when it was dismissed, so the next one is no double-click.
+  const choose = async () => { if (!await bring('choose')) clicked.at = -SAME }
   press(add, choose)
   addEventListener('decks-open', choose)
 
@@ -463,7 +463,7 @@ app.part('folders', () => {
 
     const isOpen = () => !root.hidden
 
-    function show(id = null) {
+    function show(id = null, lost = false) {
       if (!isOpen()) from = document.activeElement
       one = id
       leaving = null
@@ -471,7 +471,8 @@ app.part('folders', () => {
       root.hidden = false
       open.setAttribute('aria-expanded', true)
       draw(true)
-      body.scrollTop = 0
+      const to = lost && body.querySelector('.lost')
+      body.scrollTop = to ? to.offsetTop - body.offsetTop : 0
       root.focus({ preventScroll: true })
       ask()
     }
@@ -481,7 +482,8 @@ app.part('folders', () => {
       const had = root.contains(document.activeElement)
       root.hidden = true
       open.setAttribute('aria-expanded', false)
-      if (had) (from?.isConnected && from !== document.body ? from : open).focus({ preventScroll: true })
+      // The words about missing files are gone after the last one.
+      if (had) (from !== document.body && from?.getClientRects().length ? from : open).focus({ preventScroll: true })
     }
 
     /* pieces */
@@ -603,9 +605,11 @@ app.part('folders', () => {
         top.classList.add('group')
         return [top, ...some('lost ' + place, group, lost)]
       })
-      return [part(`${songs(all.length)} without a file`, all.length === 1
+      const section = part(`${songs(all.length)} without a file`, all.length === 1
         ? 'It stays in your playlists, with all corrections. When you put the file back or find it, the song plays again.'
-        : 'They stay in your playlists, with all corrections. When you put a file back or find it, the song plays again.', rows)]
+        : 'They stay in your playlists, with all corrections. When you put a file back or find it, the song plays again.', rows)
+      section.className = 'lost'
+      return [section]
     }
 
     /* songs to check */
@@ -734,6 +738,7 @@ app.part('folders', () => {
   })()
 
   press(open, () => panel.isOpen() ? panel.close() : panel.open())
+  press(note, () => panel.open(null, true))
   // What the library knows of one song, and its key to correct. For the menu of a song.
   app.about = id => { if (app.songs.has(id)) panel.open(id) }
 })

@@ -29,8 +29,9 @@ body { display: grid; grid-template: 46px auto minmax(0, 1fr) / 218px minmax(0, 
 #carried { display: flex; align-items: center; gap: 12px; max-width: 300px; min-height: 48px; padding: 6px 16px 6px 6px } #carried .cover { width: 36px; height: 36px; border-radius: 8px } #carried .cover + .cover { margin-left: -42px; box-shadow: 0 0 0 1.5px #fff } #carried span:first-child { padding-left: 10px }
 #carried.home { opacity: 0; transition: transform .17s ease-out, opacity .17s ease-in }
 
-/* Two decks above each other, with both waveforms meeting in the middle */
-.two #decks { display: grid; column-gap: 14px; grid-template: 64px 46px var(--wave) var(--wave) 64px 46px / 44px 96px minmax(0, 1fr) auto auto 72px 72px; padding: 0 14px }
+/* Two decks above each other, with both waveforms meeting in the middle. The first row of a deck grows when its buttons
+   need a second line. */
+.two #decks { display: grid; column-gap: 14px; grid-template: minmax(64px, auto) 46px var(--wave) var(--wave) minmax(64px, auto) 46px / 44px 96px minmax(0, 1fr) auto auto 72px 72px; padding: 0 14px }
 .two .hands { flex-direction: column; grid-column: 1; gap: 6px }
 .two .art { grid-column: 2; width: 96px; height: 96px; align-self: center; border-radius: 13px } .two .name { grid-column: 3 } .two .tools { grid-column: 4 } .two .facts { grid-column: 5 }
 .two .whole { grid-column: 3 / 6; margin-bottom: 8px }
@@ -42,7 +43,7 @@ body { display: grid; grid-template: 46px auto minmax(0, 1fr) / 218px minmax(0, 
 .two .zoom { grid-area: 4 / 5 }
 
 /* One deck */
-.one #decks { display: grid; column-gap: 14px; padding: 0 14px 12px; grid-template: 64px 46px clamp(170px, 29vh, 330px) / 44px 96px minmax(0, 1fr) auto auto 72px }
+.one #decks { display: grid; column-gap: 14px; padding: 0 14px 12px; grid-template: minmax(64px, auto) 46px clamp(170px, 29vh, 330px) / 44px 96px minmax(0, 1fr) auto auto 72px }
 .one #decks .b { display: none }
 .one .hands { flex-direction: column; gap: 6px; grid-area: 1 / 1 / 3 / 2 } .one .art { grid-area: 1 / 2 / 3 / 3; width: 96px; height: 96px; align-self: center; border-radius: 13px } .one .name { grid-area: 1 / 3 } .one .tools { grid-area: 1 / 4 } .one .facts { grid-area: 1 / 5 } .one .whole { grid-area: 2 / 3 / 3 / 6; margin-bottom: 8px } .one .big { grid-area: 3 / 1 / 4 / 6; border-radius: 14px } .one .zoom { grid-area: 3 / 5 } .one .chan { grid-area: 1 / 6 / 4 / 7; padding-top: 12px } .one .back { grid-area: 1 / 1 / 4 / 6 }
 /* The deck that isn't in the picture, while it plays */

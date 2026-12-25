@@ -26,7 +26,7 @@ The window for this is as plain as possible, and it decides nothing about how th
 
 Playlists of folders and M3U files stand under **From your folders**. They follow your files, so you can't change them here. When a file is gone, its track keeps its place in your own playlist and says **File missing**.
 
-The covers come out of the music files, each time that a row is shown. JPEG and PNG pictures work, up to 16 MB and 6000 pixels on a side. While a disk isn't connected, its tracks show no cover.
+The covers come out of the music files. Decks keeps a small copy of each one beside the library, up to 400 MB in all, so it unpacks a cover only once. When a music file changes, its cover is read again. JPEG and PNG pictures work, up to 16 MB and 6000 pixels on a side. While a disk isn't connected, its tracks show no cover.
 
 [This test](tests/playlists.py) sorts silent tracks in the real page with the real program, while the AI model works. Then it kills the program, and looks for the same order and covers. It passes in WebKit and Chromium on Linux. Nobody has tried it on a Mac or with real music yet.
 

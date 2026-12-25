@@ -48,7 +48,13 @@ setInterval(() => {
   const list = document.getElementById('list').getBoundingClientRect(), seen = Array.from(document.querySelectorAll('.row'), row => [row, row.getBoundingClientRect()])
     .filter(([, box]) => box.top >= list.top && box.bottom <= list.bottom).sort(([, a], [, b]) => a.top - b.top)
   if (seen.length) at.song = middle(seen[0][0])
-  out.postMessage(JSON.stringify({ view: app.view, open: app.open, size: [innerWidth, innerHeight], presses, at, rate,
+  const volume = document.querySelector('#sound [role=slider]')
+  at.volume = middle(volume)
+  at.Effects = middle(document.querySelector('[aria-controls=effects]'))
+  // A place in the top edge with nothing to press near it.
+  const free = x => !document.elementFromPoint(x, 12)?.closest('button, input, select, label, canvas, a, [role], [tabindex], #say, #side')
+  for (let x = innerWidth - 40; x > 40 && !at.empty; x -= 20) if ([-40, -20, 0, 20, 40].every(n => free(x + n))) at.empty = [x, 12]
+  out.postMessage(JSON.stringify({ view: app.view, open: app.open, size: [innerWidth, innerHeight], presses, at, rate, volume: +volume.ariaValueNow, effects: document.body.classList.contains('more'),
     playing: [0, 1].filter(n => app.moving(n)).length,
     lists: app.playlists.map(one => [one.name, one.ids.length]), carrying: document.body.classList.contains('carrying'),
     typing: document.activeElement.matches('input'), shell: pretend.shell }))
@@ -196,9 +202,15 @@ check "both decks play" "s['playing'] == 2"
 rate() { sleep 2.2; echo "Pictures a second, $1: $(ask "s['rate']")"; }
 rate "two decks"
 shot two
+# macOS lays its own toolbar over the top edge. The page must keep a hand that leaves it, and hear the end of its press.
+# Otherwise the next press, here on a word in the sidebar, is no new one for the page.
+heard() { local before; before=$(ask "s['presses']") && hand click 50 105 && check "$1" "s['presses'] == $before + 1"; }
+read -r x y <<< "$(at volume)"
+hand drag "$x" "$y" $((x - 30)) 200
+check "a volume in the top edge follows a hand that slips off it" "s['volume'] < 0.7"
+heard "the press after that is heard"
 if moved "the sidebar" 130 20; then result "the top of the sidebar moves the window" yes; else result "the top of the sidebar moves the window" NO; fi
-# Between the sound and the three screens, nothing is there to be pressed.
-if moved "the top bar" 1010 12; then result "the empty top bar moves the window" yes; else result "the empty top bar moves the window" NO; fi
+if moved "the top bar" $(at empty); then result "the empty top bar moves the window" yes; else result "the empty top bar moves the window" NO; fi
 hand click $(at Library)
 check "a click on Library in the title bar opens it" "s['view'] == 'music'"
 if moved "the button" $(at Library) still; then result "a button in the title bar doesn’t move the window" yes; else result "a button in the title bar doesn’t move the window" NO; fi
@@ -219,14 +231,27 @@ check "a song in the hand of a Mac goes into a playlist" "dict(s['lists'])['Warm
 hand key 6 command
 check "Command-Z takes it out again, once" "dict(s['lists'])['Warm-up'] == 40 and dict(s['lists'])['Friday at the Cellar'] == 24"
 before=$(bounds)
-hand double 1010 12
+# The message of Undo can lie there for some seconds.
+true_soon "'empty' in s['at']" || true_soon "'empty' in s['at']"
+hand double $(at empty)
 sleep 1.5
 echo "A double click: from $before to $(bounds)"
 if [[ $before != "$(bounds)" ]]; then result "a double click on the top edge zooms" yes; else result "a double click on the top edge zooms" NO; fi
+heard "the press after a zoom is heard"
 shot zoomed
+hand click $(at Effects)
+check "Effects opens a line of its own" "s['effects']"
 if quit; then result "it quits" yes; else result "it quits" NO; fi
 start
 check "after a restart the same screen is there" "s['view'] == 'one'"
+check "after a restart the line of the effects is still open" "s['effects']"
+shot effects
+hand click $(at Effects)
+check "a click closes it" "not s['effects']"
+check "and the same screen is still there" "s['view'] == 'one'"
+quit
+start
+check "after a restart it is still closed" "not s['effects'] and s['view'] == 'one'"
 echo "Window after the restart: $(bounds)"
 quit
 exit $missed

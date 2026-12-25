@@ -69,15 +69,21 @@ now=$(said mix)
 if [[ $(of playing "$now") != 2 ]]; then result "both decks play" "NO: $now"; end; fi
 result "both decks play" yes
 
+echo "The hands begin at $(date -u +%T)"
 pull volume -50
 pull low 45
 pull filter -45
 # shellcheck disable=SC2046
 hand press $(place ear)
 sleep 3
+# Until the end of the 20 seconds nothing else runs here. In run 51720535046, 7 of the 8 late blocks came within about two
+# seconds of a picture of the screen, and none in the 20 seconds after it.
 one=$(said mix)
-screencapture -x "$to/mix.png"
-echo "$one"
+echo "Nothing else from $(date -u +%T)"
+sleep 20
+two=$(said mix) lates=$(said lates)
+echo "until $(date -u +%T)"
+printf '%s\n' "$one" "$two" "$lates"
 if holds "$(of volume "$one") > .2 and $(of low "$one") < -.3 and $(of filter "$one") > .3 and $(of ear "$one") == 1"; then
     result "the volume, the Low, the filter and the headphones follow the mouse" yes
 else
@@ -88,21 +94,23 @@ if holds "$(of room "$one") > .05 and $(of phones "$one") > .05"; then
 else
     result "the room and the headphones get music" "NO: $one"
 fi
-
-sleep 20
-two=$(said mix)
-echo "$two"
 # Both songs go on exactly as fast as the clock, at the tempo that they have.
 if holds "all(abs($(of t "$two") - $(of t "$one") - x) < .3 for x in ($(of a "$two") - $(of a "$one"), $(of b "$two") - $(of b "$one")))"; then
     result "both songs keep their tempo for 20 seconds" yes
 else
     result "both songs keep their tempo for 20 seconds" "NO: from $one to $two"
 fi
+# Not one since both decks play, also while the hands moved.
 if holds "$(of gaps "$two") == 0 and $(of blocks "$two") - $(of blocks "$one") > 1000"; then
     result "no gap in the music" "yes, on $(of out "$two"): $(of blocks "$two") blocks, the slowest took $(of slowest "$two") of its time, $(of late "$two") late in silence"
 else
-    result "no gap in the music" "NO: $two"
+    result "no gap in the music" "NO, $(of gaps "$one") while the hands moved and $(($(of gaps "$two") - $(of gaps "$one"))) in the 20 seconds after: $lates"
 fi
+
+# How much the pictures cost, so that a late block can be told from one of the app.
+for _ in 1 2 3; do screencapture -x "$to/mix.png"; sleep 2; done
+three=$(said mix)
+echo "MEASURED: three pictures of the screen made $(($(of gaps "$three") - $(of gaps "$two"))) blocks late. $(said lates)"
 
 osascript -e 'tell application "Decks" to quit'
 for _ in $(seq 20); do alive || break; sleep 0.5; done

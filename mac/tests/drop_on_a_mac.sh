@@ -85,6 +85,7 @@ drop() {
     target=$(hand where "Search title")
     echo "From $from to $target"
     if [[ ! $from =~ ^[0-9]+\ [0-9]+$ || ! $target =~ ^[0-9]+\ [0-9]+$ ]]; then
+        cp "$work/now.png" "$to/drop-not-found.png"
         result "$what" "NOT TRIED, not found on the screen: $(hand words)"
         return
     fi
