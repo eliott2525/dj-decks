@@ -193,11 +193,15 @@ class Set:
         life = max((life for life in self.plan["lives"][who] if life["at"] - LEAD <= at), key=lambda life: life["at"], default=None)
         if life is None:
             return None
+        gone = [(one["at"], one["at"] + one["lasts"]) for one in self.plan["failures"] if (one["what"], one["who"]) == ("stick", who)]
         needs, since = self.sizes[life["first"]], life["at"]
         for line in life["script"].splitlines():
             when, _, action = line.strip().partition(" ")
             if action.startswith("load ") and life["at"] + float(when) <= at:
-                needs, since = self.sizes[life["first"]] + self.sizes[action[5:].strip()], life["at"] + float(when)
+                since = life["at"] + float(when)
+                # Without its stick a player keeps what it has, and nobody here knows what that is.
+                there = not any(out <= since <= back for out, back in gone)
+                needs = self.sizes[life["first"]] + self.sizes[action[5:].strip()] if there else None
         return needs if at - since > SETTLED else None
 
     # Programs.

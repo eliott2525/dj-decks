@@ -37,6 +37,7 @@ This plays a set of two hours in real time, while something fails about every te
 - **`sets replay` plays everything again** that the mixer got, while the set still runs, and compares every number of the card. It gives the room on the disk back at once. The four outputs and both cables need 1.5 MB for each second.
 - **When a program ends or stands still by itself,** the set stops at once, and shows what each program wrote at last. It also stops when the computer has less than 1 GB left on its disk.
 - **`?` means that the computer had no time.** One small process on each processor asks to be woken up every millisecond, and says when that came late. A gap at such a moment isn't held against anybody. The program ends with 3 then.
+- **A player that freezes wakes up after 4.5 s at the latest,** also when the plan says longer. After more than 5 s, `deck-play` sometimes thinks that its card has gone, and ends by itself. That isn't repaired yet.
 
 | Option | What it does |
 |---|---|
