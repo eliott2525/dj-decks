@@ -153,18 +153,30 @@ fn kind(seed: u64) -> Kind {
 /// The mixer itself takes what is below -400 dB for silence (rule 10).
 const NOTHING: f32 = 1e-20;
 
-/// Whether the room, or the headphones, of two blocks are the same in every bit. Once a channel is open `again`, its EQ still
-/// has a trace of the other sound in it, 1.5 s old and some 600 dB down. A real sound swallows it, but beside an exact 0 it
-/// can be seen.
-fn are_same(one: &[f32], two: &[f32], phones: bool, again: bool) -> bool {
+/// The numbers of the room, or of the headphones, that aren't the same in every bit in two blocks: the frame, and both of them.
+/// Once a channel is open `again`, its EQ still has a trace of the other sound in it, 1.5 s old and some 600 dB down, or only
+/// the sign of a 0. A real sound swallows it, but beside an exact 0 it can be seen.
+fn differ<'a>(
+    one: &'a [f32],
+    two: &'a [f32],
+    phones: bool,
+    again: bool,
+) -> impl Iterator<Item = (usize, f32, f32)> + 'a {
     let from = if phones { 2 } else { 0 };
-    let mut both = one
-        .as_chunks::<4>()
-        .0
-        .iter()
-        .zip(two.as_chunks::<4>().0)
-        .flat_map(|(a, b)| a[from..from + 2].iter().zip(&b[from..]));
-    both.all(|(a, b)| a.to_bits() == b.to_bits() || again && (a - b).abs() < NOTHING)
+    let both = one.as_chunks::<4>().0.iter().zip(two.as_chunks::<4>().0).enumerate();
+    both.flat_map(move |(frame, (a, b))| (from..from + 2).map(move |out| (frame, a[out], b[out])))
+        .filter(move |(_, a, b)| a.to_bits() != b.to_bits() && !(again && (a - b).abs() < NOTHING))
+}
+
+/// The same in words: how much differs, by how much, and the first of it.
+fn tell(differ: impl Iterator<Item = (usize, f32, f32)>) -> String {
+    let differ: Vec<_> = differ.collect();
+    let Some((frame, a, b)) = differ.first() else { return "nothing differs".into() };
+    let most = differ.iter().fold(0.0, |most: f32, (_, a, b)| most.max((a - b).abs()));
+    let (many, db) = (differ.len(), 20.0 * most.log10());
+    format!(
+        "{many} numbers of this block differ, by {db:.0} dB at most. The first is {a:e} and {b:e}, in frame {frame}"
+    )
 }
 
 type Found = Vec<(Rule, u64, String)>;
@@ -187,8 +199,8 @@ fn evening(seed: u64, kind: Kind, wrong: Wrong, until: Option<Rule>) -> (Sums, F
     let mut differed = [0; 2];
     let mut compared = true;
     let mut uncued = 0;
-    // A channel is open again after it had another sound.
-    let mut again = false;
+    // A channel is open again after it had another sound: for the room by its slider, and for the headphones also by its Cue.
+    let (mut again, mut cued_again) = (false, false);
     let mut heard: [Vec<Frame>; 2] = Default::default();
     // For each block, how much louder than one track the note was.
     let mut loud = Vec::new();
@@ -254,25 +266,41 @@ fn evening(seed: u64, kind: Kind, wrong: Wrong, until: Option<Rule>) -> (Sums, F
                 uncued = one.frames + 3 * u64::from(RATE);
             }
         }
-        for (same, channel) in same.iter().zip(mixer_core::Channel::ALL) {
+        let cues = mixer_core::Channel::ALL.map(|channel| one.at(mixer_core::Control::Cue(channel)) != 0.0);
+        for (same, cue) in same.iter().zip(cues) {
             // What is still in the EQ is heard when Cue comes on.
-            if *same < World::quiet_frames() && one.at(mixer_core::Control::Cue(channel)) != 0.0 {
+            if *same < World::quiet_frames() && cue {
                 uncued = one.frames + 3 * u64::from(RATE);
             }
+            cued_again |= *same < u64::MAX / 4 && cue;
         }
         if other && compared {
             sums.others += block * S / u64::from(RATE);
             sums.phones += if one.frames > uncued { block * S / u64::from(RATE) } else { 0 };
         }
-        if compared && !are_same(&one.out, &two.out, false, again) {
-            judges[0].find(Rule::Room, t, || format!("{:?} are closed", one.shut.map(|s| s.is_some())));
+        // How long ago each channel last had another sound, for whoever reads the line of a failure.
+        let ago = || {
+            let ms = |same: u64| same * 1_000 / u64::from(RATE);
+            same.map(|same| if same > u64::MAX / 4 { "never".into() } else { format!("{} ms ago", ms(same)) })
+        };
+        let room = || differ(&one.out, &two.out, false, again);
+        if compared && room().next().is_some() {
+            judges[0].find(Rule::Room, t, || {
+                let shut = one.shut.map(|s| s.is_some());
+                format!("{shut:?} are closed. Another sound in A and B: {:?}. {}", ago(), tell(room()))
+            });
         }
-        if compared && one.frames > uncued && !are_same(&one.out, &two.out, true, again) {
-            judges[0].find(Rule::Uncued, t, String::new);
+        let phones = || differ(&one.out, &two.out, true, again || cued_again);
+        if compared && one.frames > uncued && phones().next().is_some() {
+            judges[0].find(Rule::Uncued, t, || {
+                format!("Cue of A and B: {cues:?}. Another sound in them: {:?}. {}", ago(), tell(phones()))
+            });
         }
-        if !are_same(&one.out, &three.out, false, false) {
-            judges[0]
-                .find(Rule::Headphones, t, || format!("{} ms after the hands differ", (t.saturating_sub(alone)) / MS));
+        let hands = || differ(&one.out, &three.out, false, false);
+        if hands().next().is_some() {
+            judges[0].find(Rule::Headphones, t, || {
+                format!("{} ms after the hands differ. {}", (t.saturating_sub(alone)) / MS, tell(hands()))
+            });
         }
         if t > alone {
             sums.hands += block * S / u64::from(RATE);
