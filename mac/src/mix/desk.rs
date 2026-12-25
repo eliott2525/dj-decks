@@ -626,7 +626,8 @@ impl Desk {
                 let mut bpm = song.grid.map_or(60.0, |g| g.bpm);
                 let far = (way * bpm / 60.0).abs() > 32.0 * FAR;
                 if far {
-                    bpm /= FAR;
+                    // Below 1, the engine knows no beats.
+                    bpm = (bpm / FAR).max(1.0);
                 }
                 let other = far || song.grid.is_none();
                 if other {

@@ -883,7 +883,7 @@ fn write(rate: u32, seconds: u32, seed: u32, loud: bool) -> PathBuf {
 }
 
 /// Noise in a file of another rate.
-fn rated(rate: u32, seconds: u32, seed: u32, loud: bool) -> (Song, Decoding) {
+pub(super) fn rated(rate: u32, seconds: u32, seed: u32, loud: bool) -> (Song, Decoding) {
     let path = write(rate, seconds, seed, loud);
     let file = deck_decode::open(&path).unwrap();
     while file.track.len().is_none() {
