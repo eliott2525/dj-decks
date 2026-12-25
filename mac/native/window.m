@@ -62,7 +62,14 @@ static double least(double a, double b) { return a < b ? a : b; }
 - (void)hand:(NSString *)words {
     if ([words isEqualToString:@"move"]) {
         // The hand can have let go before the message came.
-        if (self.press && NSEvent.pressedMouseButtons & 1) [self.window performWindowDragWithEvent:self.press];
+        if (self.press && NSEvent.pressedMouseButtons & 1) {
+            [self.window performWindowDragWithEvent:self.press];
+#ifdef LET_GO
+            [self.web mouseUp:[NSEvent mouseEventWithType:NSEventTypeLeftMouseUp location:self.press.locationInWindow
+                modifierFlags:0 timestamp:self.press.timestamp windowNumber:self.window.windowNumber context:nil
+                eventNumber:self.press.eventNumber clickCount:1 pressure:0]];
+#endif
+        }
     } else if ([words isEqualToString:@"zoom"]) {
         // What a double click on a title bar does is a choice in the settings of the Mac.
         NSString *wish = [NSUserDefaults.standardUserDefaults stringForKey:@"AppleActionOnDoubleClick"];

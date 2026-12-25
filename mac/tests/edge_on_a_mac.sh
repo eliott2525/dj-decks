@@ -39,6 +39,13 @@ async function begin() {
   for (const n of [0, 1]) app.press(n, 'play')
 }
 addEventListener('pointerdown', () => { presses++ }, true)
+const seen_ = []
+for (const kind of ['pointerdown', 'pointerup', 'pointermove', 'pointercancel', 'mousedown', 'mouseup', 'click', 'dragstart', 'blur', 'focus'])
+  addEventListener(kind, e => {
+    if (kind === 'pointermove' && e.button < 0) return
+    seen_.push([Math.round(performance.now()), kind, 'button', e.button, 'buttons', e.buttons, e.clientX, e.clientY, e.target.className ?? '', e.metaKey ? 'cmd' : ''].join(' '))
+    if (seen_.length > 24) seen_.shift()
+  }, true)
 setInterval(() => {
   if (!window.pretend || typeof app === 'undefined' || !app.ready) return
   if (!begun) begin()
@@ -51,7 +58,7 @@ setInterval(() => {
   out.postMessage(JSON.stringify({ view: app.view, open: app.open, size: [innerWidth, innerHeight], presses, at, rate,
     playing: [0, 1].filter(n => app.moving(n)).length,
     lists: app.playlists.map(one => [one.name, one.ids.length]), carrying: document.body.classList.contains('carrying'),
-    typing: document.activeElement.matches('input'), shell: pretend.shell }))
+    typing: document.activeElement.matches('input'), log: seen_, inert: document.body.inert, shell: pretend.shell }))
 }, 100)
 JS
 sed -i '' 's|<script src="pretend.js">|<script src="report.js"></script>&|' "$inside/Resources/ui/index.html"
@@ -63,7 +70,25 @@ void decks_request(const char *json, const char *folder) {
     [[NSString stringWithUTF8String:json] writeToFile:@"$said" atomically:YES encoding:NSUTF8StringEncoding error:nil];
 }
 void decks_chosen(const char *json, const char *const *places, unsigned long count) {}
+static void note(NSString *text) {
+    FILE *file = fopen("$work/events", "a");
+    fprintf(file, "%.3f %s\n", NSProcessInfo.processInfo.systemUptime, text.UTF8String);
+    fclose(file);
+}
 int main(void) {
+    NSEventMask kinds = NSEventMaskLeftMouseDown | NSEventMaskLeftMouseUp | NSEventMaskRightMouseDown;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 2 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+        [NSEvent addLocalMonitorForEventsMatchingMask:kinds handler:^NSEvent *(NSEvent *event) {
+            NSView *hit = [event.window.contentView.superview hitTest:event.locationInWindow];
+            note([NSString stringWithFormat:@"app: type %lu at %@ in %@ key %d active %d hit %@ flags %lx", (unsigned long)event.type,
+                NSStringFromPoint(event.locationInWindow), event.window.className, event.window.isKeyWindow, NSApp.isActive, hit.className, (unsigned long)event.modifierFlags]);
+            return event;
+        }];
+        [NSEvent addGlobalMonitorForEventsMatchingMask:kinds handler:^(NSEvent *event) {
+            note([NSString stringWithFormat:@"ELSEWHERE: type %lu at %@, front is %@", (unsigned long)event.type,
+                NSStringFromPoint(NSEvent.mouseLocation), NSWorkspace.sharedWorkspace.frontmostApplication.localizedName]);
+        }];
+    });
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 2 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
         NSWindow *window = NSApp.mainWindow ?: NSApp.windows.firstObject;
         NSMutableString *text = [NSMutableString string];
@@ -118,6 +143,13 @@ case "click", "double":
     }
 case "drag", "carry":
     send(.mouseMoved, n[0], n[1]); usleep(100_000)
+    let spot = CGPoint(x: box["X"]! + n[0], y: box["Y"]! + n[1])
+    print("hand at", spot, "really at", CGEvent(source: nil)?.location ?? .zero, "buttons", CGEventSource.buttonState(.combinedSessionState, button: .left), "uptime", ProcessInfo.processInfo.systemUptime)
+    for one in all {
+        if let b = one[kCGWindowBounds as String] as? [String: Double], CGRect(x: b["X"]!, y: b["Y"]!, width: b["Width"]!, height: b["Height"]!).contains(spot) {
+            print("   there:", one[kCGWindowOwnerName as String] ?? "?", "layer", one[kCGWindowLayer as String] ?? "?", "alpha", one[kCGWindowAlpha as String] ?? "?", b)
+        }
+    }
     send(.leftMouseDown, n[0], n[1]); usleep(120_000)
     for step in 1...20 {
         send(.leftMouseDragged, n[0] + (n[2] - n[0]) * Double(step) / 20, n[1] + (n[3] - n[1]) * Double(step) / 20)
@@ -193,15 +225,18 @@ fi
 echo "Window: $(bounds). Page: $(ask "s['size']"). Middles of the three buttons, from the top left: $(cat "$work/buttons" 2>&1)"
 check "the page has the whole window, also under the title bar" "s['size'][1] == $(bounds | cut -d' ' -f4)"
 check "both decks play" "s['playing'] == 2"
+tell() { echo "-- $1: presses $(ask "s['presses']"), Warm-up $(ask "dict(s['lists'])['Warm-up']"), inert $(ask "s['inert']")"; ask "'\n'.join(s['log'])"; tail -6 "$work/events"; }
 rate() { sleep 2.2; echo "Pictures a second, $1: $(ask "s['rate']")"; }
 rate "two decks"
 shot two
 if moved "the sidebar" 130 20; then result "the top of the sidebar moves the window" yes; else result "the top of the sidebar moves the window" NO; fi
 # Between the sound and the three screens, nothing is there to be pressed.
 if moved "the top bar" 1010 12; then result "the empty top bar moves the window" yes; else result "the empty top bar moves the window" NO; fi
+tell 'the two moves'
 hand click $(at Library)
 check "a click on Library in the title bar opens it" "s['view'] == 'music'"
 if moved "the button" $(at Library) still; then result "a button in the title bar doesn’t move the window" yes; else result "a button in the title bar doesn’t move the window" NO; fi
+tell 'Library and the button'
 rate library
 shot music
 hand key 18 command
@@ -212,13 +247,25 @@ hand key 45 command
 check "Command-N begins a new playlist" "s['typing']"
 hand key 53
 check "Escape ends it" "not s['typing'] and len(s['lists']) == 6"
+tell 'before the song'
 hand carry $(at song) $(at Warm-up) &
-sleep 1.4 && shot carry
+sleep 1.4 && shot carry && screencapture -x "$to/whole-carry.png"
 wait
+sleep 0.5; tell "1 as before"
 check "a song in the hand of a Mac goes into a playlist" "dict(s['lists'])['Warm-up'] == 41"
+title="360 $(at song | cut -d' ' -f2)"
+hand click $title; sleep 0.5; tell "2 a click on the title"
+hand carry $title $(at Warm-up); sleep 0.6; tell "3 from the title"
+hand carry $(at song) $(at Warm-up); sleep 0.6; tell "4 from the middle, nothing beside it"
+hand carry $(at song) $(at Warm-up) &
+sleep 1.4 && shot carry2
+wait; sleep 0.5; tell "5 as before, again"
 hand key 6 command
 check "Command-Z takes it out again, once" "dict(s['lists'])['Warm-up'] == 40 and dict(s['lists'])['Friday at the Cellar'] == 24"
 before=$(bounds)
+echo '== a move, and right after it a song'
+moved again 130 20; hand carry $(at song) $(at Warm-up); sleep 0.6; tell '6 the first press after a move'
+hand carry $(at song) $(at Warm-up); sleep 0.6; tell '7 the second press after a move'
 hand double 1010 12
 sleep 1.5
 echo "A double click: from $before to $(bounds)"
