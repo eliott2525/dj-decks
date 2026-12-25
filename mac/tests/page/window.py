@@ -155,6 +155,39 @@ def test_escape_makes_no_playlist(page):
     assert not asked(page, 'playlistMake')
 
 
+def test_a_menu_that_no_hand_asked_for(page):
+    # On a Mac one came with the corner of the window as its place, while a name was to be typed.
+    stray = """what => document.querySelector(what).dispatchEvent(new MouseEvent('contextmenu',
+        { bubbles: true, cancelable: true, button: 2, clientX: 0, clientY: innerHeight }))"""
+    menu = page.get_by_role('menu', name='Playlist', exact=True)
+    for what in ['#own', '#own .pl', '#own .item']:
+        page.evaluate(stray, what)
+        expect(menu).to_be_hidden()
+    assert own(page) == OWN
+    # The mouse is on "New playlist", and this came in the place of its click.
+    fresh, field = page.get_by_role('button', name='New playlist'), page.get_by_role('textbox', name='Name of the playlist')
+    fresh.hover()
+    page.evaluate(stray, '#own .item')
+    expect(menu).to_be_hidden()
+    expect(field).to_be_focused()
+    page.keyboard.press('Escape')
+    assert own(page) == OWN
+    fresh.click()
+    for what in ['#own', '#own .pl:last-child', '#own .pl:last-child .item', '#own input']:
+        page.evaluate(stray, what)
+        expect(menu).to_be_hidden()
+        expect(field).to_be_focused()
+    page.keyboard.type('After the rain')
+    page.keyboard.press('Enter')
+    until(page, "app.playlist()?.name === 'After the rain'")
+    assert asked(page, 'playlistMake') == [{'name': 'After the rain', 'ids': []}]
+    # The hand still gets it, where it is.
+    row(page, 'After the rain').click(button='right', position={'x': 60, 'y': 18})
+    expect(menu).to_be_visible()
+    box, place = menu.bounding_box(), row(page, 'After the rain').bounding_box()
+    assert abs(box['x'] - place['x'] - 60) < 2 and abs(box['y'] - place['y'] - 18) < 2
+
+
 def test_a_click_elsewhere_keeps_the_new_name(page):
     slow(page, 200)
     page.get_by_role('button', name='New playlist').click()

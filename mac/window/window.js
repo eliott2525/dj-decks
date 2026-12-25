@@ -433,9 +433,17 @@ app.part('side', () => {
   lists.onmousedown = event => { if (event.target.closest('button') || thrown.contains(event.target)) event.preventDefault() }
   lists.ondblclick = event => { if (own.contains(event.target) && event.target.closest('.item')) rename(listOf(event.target)) }
   lists.addEventListener('contextmenu', event => {
+    const row = event.target.closest('.pl'), { clientX: x, clientY: y } = event
     if (!own.contains(event.target) || event.target.matches('input')) return
+    const { left, right } = own.getBoundingClientRect()
+    // A Mac can make this of a press on "New playlist", with the corner of the window as its place and without a click. No
+    // hand is on a playlist then, so there is no menu. A name that is being typed goes on, and otherwise one begins.
+    if (!row || x < left || x > right || !hit(row, y)) {
+      if (!naming && fresh.matches(':hover')) make()
+      return
+    }
     finish(true)
-    options(listOf(event.target), event.clientX, event.clientY)
+    options(listOf(row), x, y)
   })
   lists.onpointerdown = event => {
     const item = event.target.closest('.item')
