@@ -50,6 +50,8 @@ button:where(:has(> .icon)) { display: inline-flex; align-items: center; gap: 7p
 .turn { display: grid; justify-items: center; gap: 4px } .turn small { color: var(--faint); font-size: 11px; line-height: 1 }
 .knob { width: 32px; height: 32px; cursor: ns-resize; touch-action: none; border-radius: 50% } .knob circle { fill: var(--up) } .knob:hover circle { fill: var(--over) }
 .knob path { stroke: var(--ink); stroke-width: 2.4; stroke-linecap: round; transform: rotate(calc(var(--turn, 0) * 140deg)); transform-origin: 16px 16px }
+/* The letter of the deck sits in its gain, a little smaller. */
+.knob.letter { width: 30px; height: 30px } .knob text { font: 650 13px/1 -apple-system, BlinkMacSystemFont, "SF Pro Text", "Helvetica Neue", Arial, sans-serif; fill: var(--soft); text-anchor: middle }
 .knob.on circle { fill: var(--on) } .knob.on path { stroke: #fff }
 
 select { appearance: none; -webkit-appearance: none; font: inherit; color: inherit; height: 28px; padding: 0 26px 0 11px; border: 0; border-radius: 9px; cursor: pointer; background: var(--up) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 22 22' fill='none' stroke='%23161618' stroke-width='2'%3E%3Cpath d='M6 9l5 5 5-5'/%3E%3C/svg%3E") no-repeat right 8px center / 12px } select:hover { background-color: var(--over) } select:focus-visible { outline: 2px solid var(--head); outline-offset: 1px }
