@@ -105,9 +105,9 @@ impl Track {
         Arc::new(Track(self.0.clone()))
     }
 
-    /// Whoever lets go of this track last doesn't free its memory, but sends it here. An hour of sound needs many
-    /// milliseconds, and nobody can know who is the last: a thread that presses buttons, or one that draws. The first
-    /// call counts.
+    /// Whoever lets go of this track last doesn't free its memory, but sends it here. That takes milliseconds for an hour
+    /// of sound, and nobody can know who is the last: a thread that presses buttons, or one that draws. The first call
+    /// counts.
     pub fn freed_by(&self, away: &Sender<Old>) {
         let _ = self.0.away.set(away.clone());
     }

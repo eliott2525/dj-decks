@@ -14,6 +14,8 @@ use std::sync::Arc;
 
 const START: Nanos = 10 * SECOND;
 const LOUD: f32 = 0.5;
+/// Key lock calculates both sides together, and 1e-13 of one can stay in the other. Nothing below -120 dB counts.
+const HEARD: f32 = 1e-6;
 /// The last fall of a stop, and a little more.
 const FALL: usize = RATE as usize / 80;
 
@@ -122,7 +124,7 @@ impl Test {
 
     /// Something of this side was heard since this frame.
     fn heard(&self, side: usize, from: usize) -> bool {
-        self.card.out[from..].iter().any(|frame| frame[side] != 0.0)
+        self.card.out[from..].iter().any(|frame| frame[side].abs() > HEARD)
     }
 }
 
@@ -362,7 +364,7 @@ fn script(seed: u64) -> u64 {
                 let loud = |at: usize| test.card.out[at][side].abs();
                 // In the first 2 ms of a start, the volume still rises while it falls.
                 let rises = at > since + FALL / 5 && loud(at) > loud(at - 1) + 1e-3;
-                let sounds = rises || at >= since + FALL && loud(at) != 0.0;
+                let sounds = rises || at >= since + FALL && loud(at) > HEARD;
                 assert!(!sounds, "seed {seed}, step {step}: side {side} sounds at frame {at}, silent since {since}");
             }
         }
