@@ -509,10 +509,18 @@ impl Comparing {
         let time = moment(number + self.gone(number));
         let at = self.least + time as f64 / 1e9;
         deck.stick_is_out(around.sticks.iter().rev().find(|(_, since)| *since <= at).is_some_and(|(out, _)| *out));
-        if let Some(since) = self.slept.get(&number) {
-            deck.hands_until(*since);
+        let usual = moment(self.sent.earlier);
+        let now = time + self.late.get(&number).copied().unwrap_or(usual);
+        // A piece that came late says that its block was begun late, or only that it was sent late. Both sound the same, but
+        // not when the hand slept in the next block: what this block then didn't get can't have been read before it.
+        let mut read = self.slept.get(&number).copied();
+        for (_, since) in self.slept.range(number + 1..=number + 2 * PIECE as u64) {
+            read = Some(read.unwrap_or(now).min((*since).max(time + usual)));
         }
-        deck.piece(time + self.late.get(&number).copied().unwrap_or(moment(self.sent.earlier)), out);
+        if let Some(since) = read.filter(|since| *since < now) {
+            deck.hands_until(since);
+        }
+        deck.piece(now, out);
     }
 
     /// One piece. `least` is how late this one or one of the next came, at least.
@@ -703,7 +711,8 @@ impl Comparing {
         let after = |now_known: &Self| Some(now_known.play(&now_known.life, now, now, now + PIECE as u64, around)?.1);
         // The thread that reads the hands got no processor for more than 1 ms, just before a block was made. What the hand did
         // since then comes with the next block. A hand on the wheel says every 48 frames where it is, so one guess between two of these moments
-        // is enough. The block before is tried too, because its sound can be the same by chance. A thread that slept for many
+        // is enough. The block before is tried too, because its sound can be the same by chance, and then the one before that:
+        // with key lock, half of what the edge did is heard only two blocks later. A thread that slept for many
         // blocks is found block by block: the best guess is the one after which the most is right, and what is different later
         // has to be explained then.
         let seconds = begins + (frame + less) as f64 / f64::from(RATE);
@@ -712,13 +721,17 @@ impl Comparing {
             _ => false,
         });
         let mut best = (now - from + PIECE as u64 - 1, None);
-        let last = now.saturating_sub(PIECE as u64);
-        for (number, blocks) in [(now, 1), (last, 1), (last, 2)] {
+        for (back, blocks) in [(0, 1), (1, 1), (1, 2), (2, 1), (2, 2), (2, 3)] {
+            if back == 2 && best.1.is_some() {
+                break;
+            }
+            let number = now.saturating_sub(back * PIECE as u64);
             let still = self.slept.get(&number.saturating_sub(PIECE as u64)).copied();
             let begins = number + self.gone(number);
             for since in still.into_iter().chain((0..8).map(|n| moment((begins + 24).saturating_sub(48 * n)))) {
-                let made = self.when(number);
-                let done = made - (moment(begins).saturating_sub(since)) as f64 / 1e9;
+                // The reason has to last until the last of these blocks was made, and not only the first.
+                let made = self.when(number + (blocks - 1) * PIECE as u64);
+                let done = self.when(number) - (moment(begins).saturating_sub(since)) as f64 / 1e9;
                 let Some(why) = self.why(done, made, around).filter(|_| moves) else { continue };
                 if !self.may_guess() {
                     break;
