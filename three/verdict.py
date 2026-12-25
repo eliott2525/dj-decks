@@ -366,6 +366,12 @@ def replayed(found, busy):
     for one in (found["judge"] or {"checks": []})["checks"]:
         right = None if busy and one["right"] is False and one["what"] in NEEDS_TIME else one["right"]
         checks.append(Check(f"The judge: {one['what']}", right, one["measured"]))
+    if players := found.get("players"):
+        # Its own sound follows from its script alone. So nothing that fails around it may change a number of it.
+        odd = [one for one in players if not one["right"]]
+        text = "; ".join(f"{one['who']}, life {one['life']}" + (f": first {clock(one['first']['at'])}" if one["first"] else "") for one in odd)
+        same = f"{sum(one['same'] for one in players):,} frames of {len(players)} lives"
+        checks.append(Check("Each player sent exactly what the calculated one plays", True if not odd else None if busy else False, text or same))
     return checks
 
 

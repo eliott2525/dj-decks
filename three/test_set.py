@@ -185,6 +185,12 @@ class Verdicts(unittest.TestCase):
         # A computer without time makes gaps, but no wrong numbers.
         self.assertEqual(found([life], judge(gap, False), busy=True), [True, None])
         self.assertEqual(found([life], judge(bits, False), busy=True), [True, False])
+        player = {"who": "A", "life": 2, "right": True, "same": 1000, "first": None}
+        both = lambda second, busy=False: verdict.replayed({"lives": [life], "judge": None, "players": [player, second]}, busy)[-1]
+        self.assertEqual(both(player).measured, "2,000 frames of 2 lives")
+        odd = {**player, "right": False, "first": {"frame": 5, "at": 63.0}}
+        self.assertEqual([both(odd).right, both(odd, busy=True).right], [False, None])
+        self.assertIn("A, life 2: first 1:03.0", both(odd).measured)
         with open(os.path.join(os.path.dirname(SETS), "../../src/judge/mod.rs")) as file:
             text = file.read()
         self.assertEqual([name for name in verdict.NEEDS_TIME if f'"{name}"' not in text], [], "the judge says something else now")
