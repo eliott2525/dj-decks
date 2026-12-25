@@ -119,6 +119,32 @@ fn a_track_gets_its_waveform_and_its_beats_while_it_is_there() {
     }
 }
 
+/// Rule D8: a doubt of the finder keeps no beats back. Here a fifth of a second is missing near the end, so the last kicks
+/// miss the grid of the others.
+#[test]
+fn a_track_gets_its_beats_also_when_the_finder_has_a_doubt() {
+    const HEADER: usize = 44;
+    let mut sound = wav(150.0, 126.0, 0.3, RATE);
+    let (cut, long) = (HEADER + 130 * RATE as usize * 4, RATE as usize / 5 * 4);
+    sound.drain(cut..cut + long);
+    sound.resize(sound.len() + long, 0);
+    let folder = Folder::new();
+    std::fs::write(folder.at("cut.wav"), sound).unwrap();
+    let mut heard = Heard::new(Some(Place::Folder(folder.0.clone())));
+    heard.ready();
+    let ticket = heard.shelf.load(0);
+    let track = heard.opened(ticket).track;
+    heard.quiet();
+    let found = beat_finder::find(&track).unwrap();
+    assert!(found.sure < 0.8, "this track must be a doubt: {found:?}");
+    let beats = heard.steps(ticket).into_iter().find_map(|step| match step {
+        Step::Beats { bpm, beats, first } => Some((*bpm, beats.places()[0] / f64::from(RATE), *first)),
+        _ => None,
+    });
+    let (bpm, first, bar) = beats.expect("a doubt keeps no beats back");
+    assert!(bpm == 126.0 && (first - 0.3).abs() < 0.01 && bar.is_none(), "{bpm} {first}");
+}
+
 #[test]
 fn of_fifty_songs_only_the_last_one_counts() {
     let folder = Folder::new();
