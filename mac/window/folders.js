@@ -84,7 +84,7 @@ app.part('folders', () => {
   }
 
   // Counts what there is to do, not more than four times in a second: while Decks prepares, songs change all the time.
-  let tallies = 0
+  let tallies = 0, came = false
   const tally = () => { tallies ||= setTimeout(addUp, 250) }
   function addUp() {
     tallies = 0
@@ -102,7 +102,13 @@ app.part('folders', () => {
     }
     drawLine()
     drawCount()
-    if (gone.length && gone.join() !== before) ask()
+    // A song can leave and come back between two counts, and then only the last answer about the places is wrong.
+    const unknown = () => {
+      const known = new Set(music.missing.map(one => one.id))
+      return asking || gone.some(id => !known.has(id))
+    }
+    if (gone.join() !== before ? gone.length || panel.isOpen() : came && gone.length && unknown()) ask()
+    came = false
     panel.draw()
     question.draw()
     if (doubts.join() !== asked) app.tell('doubts')
@@ -234,7 +240,8 @@ app.part('folders', () => {
     if (error) app.say(error)
     drawLine()
   })
-  for (const what of ['songs', 'song']) app.on(what, tally)
+  app.on('song', tally)
+  app.on('songs', () => { came = true; tally() })
   // After quitting in the middle, it goes on where it was. It also finds what is new in the folders.
   app.on('ready', quietly)
   // Whoever comes back from the browser or from Finder may have new songs in a folder that Decks knows.

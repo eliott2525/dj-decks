@@ -286,6 +286,20 @@ def test_a_song_without_a_file_is_taken_out_and_comes_back(page):
     to_check(page, 2)
 
 
+def test_an_undo_right_after_taking_out(page):
+    """Both within a quarter of a second, so the number of missing songs is the same as before."""
+    dialog = folders(page)
+    expect(dialog).to_contain_text('1 song without a file')
+    page.evaluate("""async () => {
+      document.querySelector('[data-key="out 6"]').click()
+      while (app.songs.has('6')) await new Promise(next => setTimeout(next))
+      await app.change('undo', {})
+    }""")
+    page.wait_for_timeout(600)
+    expect(dialog).to_contain_text('1 song without a file')
+    to_check(page, 2)
+
+
 def test_a_disk_that_is_away_is_not_a_wall_of_missing_songs(page):
     page.evaluate("""() => {
       pretend.music.folders.push({ place: '/Volumes/Old disk/Vinyl', songs: 60, there: false, waits: false })
