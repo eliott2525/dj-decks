@@ -1,7 +1,7 @@
 'use strict'
 
 // The mixer. Beside the decks, the strip of each one: gain, High, Mid, Low, filter, volume and headphones. In the top
-// bar: the effects, the volumes, and where the sound goes. A mistake there is heard by a whole room, so the program
+// bar: the volumes, the effects, and where the sound goes. A mistake there is heard by a whole room, so the program
 // decides what is allowed, and this page shows only what the program said last.
 app.part('mixer', () => {
   const { now, clamp } = app
@@ -10,6 +10,8 @@ app.part('mixer', () => {
   const MIDDLE = .04
   // Pixels from one end of a knob to the other.
   const WAY = 130
+  // The black piece of a slider, along its way. As in base.css.
+  const FLAT = 13, UPRIGHT = 16
   // The limiter works in short moments. Its light stays on long enough to see.
   const LIT = 600
 
@@ -19,6 +21,13 @@ app.part('mixer', () => {
     if (element.getAttribute(name) !== value) element.setAttribute(name, value)
   }
   const show = (element, on) => { if (element.hidden === on) element.hidden = !on }
+
+  const PATHS = {
+    speaker: 'M4 8.5v5h3l5 4v-13l-5 4zM15 8a4.2 4.2 0 0 1 0 6M17.3 5.5a7.7 7.7 0 0 1 0 11',
+    phones: 'M3.5 16v-4a7.5 7.5 0 0 1 15 0v4M3.5 13.5h3v5h-1.5a1.5 1.5 0 0 1-1.5-1.5zM18.5 13.5h-3v5h1.5a1.5 1.5 0 0 0 1.5-1.5z',
+    tick: 'M4 12l5 5 9-11', down: 'M6 9l5 5 5-5', close: 'M6 6l10 10M16 6L6 16',
+  }
+  const icon = (name, small = '') => `<svg class="icon ${small}" viewBox="0 0 22 22" aria-hidden="true"><path d="${PATHS[name]}"/></svg>`
 
   /* ---------- a control of the program, and all places that show it ---------- */
 
@@ -67,6 +76,7 @@ app.part('mixer', () => {
   // A press with the mouse doesn't take the keys. The next arrow or Space must not turn a volume, but go to the songs
   // and the deck, as before. Tab reaches every control.
   const keepKeys = element => { element.onmousedown = event => event.preventDefault() }
+  const off = element => element.disabled || element.getAttribute('aria-disabled') === 'true'
 
   // One stroke on the trackpad belongs to where it began. A list that still rolls must not turn a volume that comes under
   // the pointer.
@@ -77,15 +87,16 @@ app.part('mixer', () => {
   }, { capture: true, passive: true })
 
   // Turns a control with a drag, the wheel, the keys, and a double-click to the middle. The hand moves it from where it
-  // is, and a click alone changes nothing: a click beside its aim must not close a volume.
-  function turnable(element, it, { travel = () => WAY, across = 0, say }) {
+  // is, and a click alone changes nothing: a click beside its aim must not close a volume. `told` hears when the hand
+  // turns it, and when that is over.
+  function turnable(element, it, { travel = () => WAY, flat = false, say, told = () => {} }) {
     let grip = null, wheel = { at: -Infinity, value: null, size: 0, falls: 0 }, spoken = 0
     const range = it.most - it.least
-    const quiet = () => element.classList.remove('turning')
+    const can = () => !Number.isNaN(it.at) && !off(element)
     const speak = () => {
-      element.classList.add('turning')
+      told(true)
       clearTimeout(spoken)
-      if (!grip) spoken = setTimeout(quiet, 800)
+      if (!grip) spoken = setTimeout(told, 800, false)
     }
     const move = (value, fine) => {
       const near = it.middle !== undefined && !fine && Math.abs(value - it.middle) < MIDDLE * range / 2
@@ -96,17 +107,15 @@ app.part('mixer', () => {
       if (!grip) return
       grip = null
       grips.delete(drop)
-      element.classList.remove('held')
       it.hold(false)
       speak()
     }
 
     keepKeys(element)
     element.onpointerdown = event => {
-      if (event.button || Number.isNaN(it.at)) return
+      if (event.button || !can()) return
       wheel.value = null
       element.setPointerCapture(event.pointerId)
-      element.classList.add('held')
       grip = { x: event.clientX, y: event.clientY, value: it.at }
       grips.add(drop)
       it.hold(true)
@@ -114,47 +123,46 @@ app.part('mixer', () => {
     }
     element.onpointermove = event => {
       if (!grip) return
-      // It was let go where nobody told us, such as over a menu.
-      if (!event.buttons) return drop()
-      const right = event.clientX - grip.x, up = grip.y - event.clientY
-      // In the top bar there is no room to go up, so the way to the right counts too.
-      const way = across === 2 ? right : across ? up + right : up
+      // It was let go where nobody told us, such as over a menu. Or it was switched off under the hand.
+      if (!event.buttons || !can()) return drop()
+      const way = flat ? event.clientX - grip.x : grip.y - event.clientY
       Object.assign(grip, { x: event.clientX, y: event.clientY })
       if (!way) return
       // Each step counts from the last one, so Shift can come and go on the way.
-      grip.value = clamp(grip.value + way / travel() * range * (event.shiftKey ? .1 : 1), it.least, it.most)
-      move(grip.value, event.shiftKey)
+      const fine = event.shiftKey || event.altKey
+      grip.value = clamp(grip.value + way / travel() * range * (fine ? .1 : 1), it.least, it.most)
+      move(grip.value, fine)
     }
     element.onpointerup = element.onpointercancel = element.onlostpointercapture = drop
     element.addEventListener('wheel', event => {
-      if (event.ctrlKey || Number.isNaN(it.at)) return
+      if (event.ctrlKey || !can()) return
       event.preventDefault()
       if (grip || stroke.on !== element) return
       // With Shift, the wheel goes sideways. On a Mac the picture follows the fingers, and a knob does the same.
       const down = (event.deltaY || event.deltaX) * (event.deltaMode ? 16 : 1)
       const up = event.webkitDirectionInvertedFromDevice ? down : -down
-      const size = Math.abs(down)
+      const size = Math.abs(down), fine = event.shiftKey || event.altKey
       if (now() - wheel.at > 150) Object.assign(wheel, { value: null, falls: 0 })
       else if (size > wheel.size) wheel.falls = 0
       else if (size < wheel.size) wheel.falls++
       Object.assign(wheel, { at: now(), size })
       // A Mac rolls on after the fingers have left, slower and slower. Nobody turns the volume then.
       if (wheel.falls > 5) return
-      wheel.value = clamp((wheel.value ?? it.at) + clamp(up, -20, 20) / 500 * range * (event.shiftKey ? .1 : 1), it.least, it.most)
-      move(wheel.value, event.shiftKey)
+      wheel.value = clamp((wheel.value ?? it.at) + clamp(up, -20, 20) / 500 * range * (fine ? .1 : 1), it.least, it.most)
+      move(wheel.value, fine)
     }, { passive: false })
-    if (it.middle !== undefined) element.ondblclick = () => move(it.middle)
+    if (it.middle !== undefined) element.ondblclick = () => { if (can()) move(it.middle) }
     element.onkeydown = event => {
-      if (event.metaKey || event.ctrlKey || event.altKey) return
+      if (event.metaKey || event.ctrlKey || !can()) return
       const way = { ArrowUp: 1, ArrowRight: 1, ArrowDown: -1, ArrowLeft: -1, PageUp: 10, PageDown: -10 }[event.key]
       let to = null
       if (way) {
-        to = Math.round((it.at + way * range / 50 * (event.shiftKey ? .1 : 1)) * 1e4) / 1e4
+        to = Math.round((it.at + way * range / 50 * (event.shiftKey || event.altKey ? .1 : 1)) * 1e4) / 1e4
         // Never past the middle without a stop there.
         if ((it.at - it.middle) * (to - it.middle) < 0) to = it.middle
       } else if (event.key === 'Home') to = it.least
       else if (event.key === 'End') to = it.most
-      else if (event.key === 'Enter' && it.middle !== undefined) to = it.middle
+      else if (['Enter', 'Backspace'].includes(event.key) && it.middle !== undefined) to = it.middle
       if (to === null) return
       event.preventDefault()
       event.stopPropagation()
@@ -179,25 +187,27 @@ app.part('mixer', () => {
   // Acts when the hand goes down, as on a mixer. A click without a pointer comes from VoiceOver.
   function button(element, act) {
     keepKeys(element)
-    element.onpointerdown = event => { if (!event.button && !element.disabled) act(event) }
-    element.onclick = event => { if (!event.detail && !element.disabled) act(event) }
+    element.onpointerdown = event => { if (!event.button && !off(element)) act(event) }
+    element.onclick = event => { if (!event.detail && !off(element)) act(event) }
     keys(element, act)
     return element
   }
-  // Space and Enter belong to a button that has the keys, and not to the deck.
+  // Space and Enter belong to a button that has the keys, and not to the deck. WebKit leaves out buttons on the way of
+  // Tab, unless they have a place there.
   function keys(element, act) {
+    element.tabIndex = 0
     element.onkeydown = event => {
       if (![' ', 'Enter'].includes(event.key) || event.metaKey || event.ctrlKey) return
       event.preventDefault()
       event.stopPropagation()
-      if (!event.repeat && !element.disabled) act(event)
+      if (!event.repeat && !off(element)) act(event)
     }
   }
-  // For a choice in a sheet: it counts when the hand lets go, and the second half of a double-click never does. Something
-  // else may have come under the hand meanwhile.
+  // For what opens at a button: it counts when the hand lets go, and the second half of a double-click never does.
+  // Something else may have come under the hand meanwhile.
   function choice(element, act) {
     keepKeys(element)
-    element.onclick = event => { if (event.detail < 2) act(event) }
+    element.onclick = event => { if (event.detail < 2 && !off(element)) act(event) }
     keys(element, act)
     return element
   }
@@ -210,45 +220,62 @@ app.part('mixer', () => {
       act(on)
     })
   }
+  const pair = (parent, name, label, act) => [0, 1].map(deck =>
+    toggle(app.element(`<button aria-label="${label}, deck ${NAMES[deck]}">${NAMES[deck]}</button>`, parent),
+      deckControls[deck][name], on => act(on, deck)))
 
   /* ---------- knobs and sliders ---------- */
 
   const percent = value => Math.round(value * 100) + '%'
   const loud = value => value ? percent(value) : 'Off'
-  const turned = value => value <= -1 ? 'Off' : value ? (value > 0 ? '+' : '−') + percent(Math.abs(value)) : 'Middle'
+  const signed = value => (value > 0 ? '+' : '−') + percent(Math.abs(value))
+  const turned = value => value <= -1 ? 'Off' : value ? signed(value) : 'Middle'
   const filtered = value => value ? `Takes away ${value < 0 ? 'treble' : 'bass'}, ${percent(Math.abs(value))}` : 'Off'
 
-  // Three quarters of a circle, from 135 degrees to 45. The line shows the way from the rest.
-  function knob(parent, it, label, { inside = '', say = turned, across = 0 } = {}) {
-    const element = app.element(`<div class="dial" role="slider" tabindex="0"><svg viewBox="0 0 32 32" aria-hidden="true">
-      <circle cx="16" cy="16" r="14.5"/><path class="arc" pathLength="270" d="M5.75 26.25A14.5 14.5 0 1 1 26.25 26.25"/><path class="hand" d="M16 8V3.5"/></svg>${inside}</div>`, parent)
-    const [, arc, hand] = element.firstElementChild.children
-    const zero = it.least < 0 ? 135 : 0
-    mark(element, 'aria-label', label)
-    element.title = label + (it.middle === undefined ? '. Drag up or down.' : '. Drag up or down. Double-click for the middle.')
+  // It is black while it takes the sound away. Its name says how far it stands while a hand turns it.
+  function knob(parent, it, name, deck) {
+    const gain = name === 'Gain', filter = name === 'Filter'
+    const element = app.element(`<div class="turn"><svg class="knob${gain ? ' letter' : ''}" viewBox="0 0 32 32"><title></title><circle cx="16" cy="16" r="14.5"/>
+      ${gain ? '<path d="M16 5V2.5"/><text x="16" y="20.5"></text></svg>' : '<path d="M16 8V3.5"/></svg><small></small>'}</div>`, parent)
+    const face = element.firstElementChild, word = gain ? face.lastElementChild : element.lastElementChild
+    const rest = gain ? NAMES[deck] : name
+    mark(face, 'role', 'slider')
+    mark(face, 'tabindex', 0)
+    mark(face, 'aria-label', `${name}, deck ${NAMES[deck]}`)
+    text(face.firstElementChild, (gain ? 'Gain: how loud the song comes in' : name) + '. Drag up or down. Double-click for the middle.')
+    text(word, rest)
+    it.place(element)
     it.face(value => {
-      const at = (value - it.least) / (it.most - it.least) * 270
-      arc.setAttribute('stroke-dasharray', `0 ${Math.min(at, zero).toFixed(1)} ${Math.abs(at - zero).toFixed(1)} 999`)
-      hand.setAttribute('transform', `rotate(${(at - 135).toFixed(1)} 16 16)`)
+      face.style.setProperty('--turn', value.toFixed(4))
+      face.classList.toggle('on', filter ? value !== 0 : value <= -1)
     })
-    return turnable(element, it, { across, say })
+    return turnable(face, it, {
+      say: filter ? filtered : turned,
+      told(on) {
+        word.classList.toggle('told', on)
+        text(word, !on ? rest : !it.at ? filter ? 'Off' : '0' : it.at <= -1 && !filter ? 'Off' : signed(it.at))
+      },
+    })
   }
 
-  function slider(parent, it, label, say) {
-    const element = app.element('<div class="slide" role="slider" tabindex="0"><i></i></div>', parent)
+  // `word` is the element with its name, which says how far it stands while a hand moves it.
+  function slider(parent, it, label, { title = label, say = loud, middle = false, word } = {}) {
+    const element = app.element(`<div class="slide${middle ? ' middle' : ''}" role="slider" tabindex="0"><i></i></div>`, parent)
+    const rest = word?.textContent
     mark(element, 'aria-label', label)
-    element.title = label + '. Double-click for the middle.'
-    it.face(value => {
-      element.firstElementChild.style.left = `calc((100% - 12px) * ${((value - it.least) / (it.most - it.least)).toFixed(4)})`
+    element.title = title + (it.middle === undefined ? '' : '. Double-click for the middle.')
+    it.face(value => element.style.setProperty('--is', ((value - it.least) / (it.most - it.least)).toFixed(4)))
+    return turnable(element, it, {
+      flat: true, say, travel: () => Math.max(1, element.clientWidth - FLAT),
+      told: on => { if (word) text(word, on ? say(it.at) : rest) },
     })
-    return turnable(element, it, { across: 2, travel: () => Math.max(1, element.clientWidth - 12), say })
   }
 
-  // A light for a volume, from -42 dB to +6 dB. One song with everything in the middle goes up to 0 dB.
-  const FLOOR = -42, TOP = 6
+  // How loud a deck is, from -42 dB to +6 dB. One song with everything in the middle goes up to 0 dB.
+  const FLOOR = -42, TOP = 6, FULL = -FLOOR / (TOP - FLOOR)
   function light(element) {
-    const [bar, top] = element.children
-    let most = 0, since = 0, drawn = -1, mark = -1
+    const top = element.firstElementChild
+    let most = 0, since = 0, drawn = -1, held = -1
     return level => {
       const high = level > 0 ? clamp((20 * Math.log10(level) - FLOOR) / (TOP - FLOOR), 0, 1) : 0
       const at = now()
@@ -256,218 +283,219 @@ app.part('mixer', () => {
       if (high >= most || at - since > 1000) { most = high; since = at }
       if (Math.abs(high - drawn) > .002) {
         drawn = high
-        bar.style.setProperty('--gone', (100 - high * 100).toFixed(1) + '%')
+        element.style.setProperty('--is', high.toFixed(3))
       }
-      if (most !== mark) {
-        mark = most
-        top.style.setProperty('--at', (most * 100).toFixed(1) + '%')
-        top.hidden = !most
-      }
+      if (most === held) return
+      held = most
+      top.style.setProperty('--at', (most * 100).toFixed(1) + '%')
+      top.hidden = !most
+      element.classList.toggle('hot', most > FULL + .001)
     }
   }
-
-  const PHONES = '<svg class="phones" viewBox="0 0 22 22" aria-hidden="true"><path d="M4 15V11A7 7 0 0 1 18 11V15M4 13H7V18H5Q4 18 4 17ZM18 13H15V18H17Q18 18 18 17Z"/></svg>'
 
   /* ---------- the strip of each deck ---------- */
 
   const strips = [0, 1].map(deck => {
     const own = deckControls[deck], name = NAMES[deck]
-    const strip = app.piece('chan', deck, '<div class="rack"></div><div class="level" aria-hidden="true"><i></i><u hidden></u></div>')
+    const strip = app.piece('chan', deck, '<div class="rack"></div>'), rack = strip.firstElementChild
     strip.setAttribute('role', 'group')
     strip.setAttribute('aria-label', 'Mixer, deck ' + name)
-    const rack = strip.firstElementChild
-    knob(rack, own.gain, 'Gain, deck ' + name, { inside: `<b>${name}</b><small>Gain</small>` }).classList.add('gain')
+    knob(rack, own.gain, 'Gain', deck)
     const turns = app.element('<div class="turns"></div>', rack)
-    for (const [key, label] of [['high', 'High'], ['mid', 'Mid'], ['low', 'Low'], ['filter', 'Filter']]) {
-      const element = knob(turns, own[key], `${label}, deck ${name}`,
-        { inside: `<small>${label}</small><em></em>`, say: key === 'filter' ? filtered : turned })
-      own[key].place(element)
-      own[key].face(value => text(element.lastElementChild, key === 'filter' && !value ? 'Off' : value ? turned(value) : '0'))
-    }
-    const fader = app.element(`<div class="fader" role="slider" tabindex="0" aria-label="Volume, deck ${name}"><i></i></div>`, rack)
-    own.fader.face(value => { fader.firstElementChild.style.top = `calc((100% - 16px) * ${(1 - value).toFixed(4)})` })
-    turnable(fader, own.fader, { travel: () => Math.max(1, fader.clientHeight - 16), say: value => value ? percent(value) : 'Closed' })
-    const hear = app.element(`<button class="hear" aria-label="Headphones, deck ${name}">${PHONES}</button>`, rack)
-    toggle(hear, own.cue, on => { if (on) ways.need(deck) })
-    return { hear, light: light(strip.lastElementChild) }
+    for (const [key, label] of [['high', 'High'], ['mid', 'Mid'], ['low', 'Low'], ['filter', 'Filter']]) knob(turns, own[key], label, deck)
+    const ride = app.element(`<div class="ride"><div class="fader" role="slider" tabindex="0" aria-orientation="vertical" aria-label="Volume, deck ${name}"><i></i></div>
+      <span class="level" aria-hidden="true"><u hidden></u></span></div>`, rack)
+    const fader = ride.firstElementChild
+    own.fader.face(value => fader.style.setProperty('--is', value.toFixed(4)))
+    turnable(fader, own.fader, { travel: () => Math.max(1, fader.clientHeight - UPRIGHT), say: value => value ? percent(value) : 'Closed' })
+    const ear = app.element(`<button class="bare ear" aria-label="Headphones, deck ${name}">${icon('phones')}</button>`, rack)
+    toggle(ear, own.cue, on => { if (on) ways.need() })
+    return { ear, light: light(ride.lastElementChild) }
   })
 
   /* ---------- the top bar ---------- */
 
-  const sound = app.element('<div class="sound"></div>', document.getElementById('sound'))
-  const bar = name => app.element(`<div class="${name}"></div>`, sound)
-
-  // One sheet at a time, under its button.
-  const sheets = []
-  function sheet(openers, element, fresh = () => {}) {
-    const expanded = on => { for (const opener of openers) mark(opener, 'aria-expanded', on) }
-    const it = {
-      open: false,
-      show(on) {
-        if (on === it.open) return
-        if (on) for (const other of sheets) other.show(false)
-        if (!on && element.contains(document.activeElement)) openers.find(opener => opener.offsetParent)?.focus()
-        it.open = on
-        element.hidden = !on
-        expanded(on)
-        fresh(on)
-      },
-      has: target => [element, ...openers].some(one => one.contains(target)),
-    }
-    element.hidden = true
-    expanded(false)
-    sheets.push(it)
-    return it
-  }
-  // Before the thing under the hand gets the press. It works as well.
-  document.addEventListener('pointerdown', event => {
-    for (const it of sheets) if (it.open && !it.has(event.target)) it.show(false)
-  }, true)
-  addEventListener('keydown', event => {
-    if (event.key !== 'Escape' || !sheets.some(it => it.open)) return
-    event.preventDefault()
-    event.stopPropagation()
-    for (const it of sheets) it.show(false)
-  }, true)
-
-  const pair = (parent, name, label, act) => {
-    const box = app.element(`<div class="pair" role="group" aria-label="${label}"></div>`, parent)
-    for (const deck of [0, 1]) {
-      toggle(app.element(`<button aria-label="${label}, deck ${NAMES[deck]}">${NAMES[deck]}</button>`, box),
-        deckControls[deck][name], on => act(on, deck))
-    }
-    return box
-  }
-
-  /* Effects: a switch for each deck and how much, always there. The time of each opens with a click. */
-  const effects = bar('effects')
-  const more = app.element('<button class="more" aria-haspopup="dialog"><b>Effects</b></button>', effects)
-  const settings = document.createElement('div')
-  settings.className = 'sheet times'
-  settings.setAttribute('role', 'dialog')
-  settings.setAttribute('aria-label', 'Effects')
-  const beats = value => value >= 1 ? String(+value.toFixed(2)) : { .75: '3/4' }[value] ?? '1/' + Math.round(1 / value)
-  const seconds = value => (.4 * 20 ** value).toFixed(1) + ' s'
-
-  const openers = [more]
-  const effect = (key, title, amount, time, words, fill) => {
-    const switches = deckControls.map(own => own[key])
-    // The amount stands at nothing until a hand has turned it, and then a switch would do nothing. In the middle the
-    // effect is as loud as the song. A hand that has turned it down means it.
-    const on = pressed => { if (pressed && !amount.at && !amount.touched) amount.move(.5) }
-    for (const box of [app.element('<div class="effect"></div>', effects), app.element('<div class="effect"></div>', settings)]) {
-      switches[0].place(box)
-      if (box.parentElement === effects) {
-        const opener = app.element(`<button class="time" aria-haspopup="dialog" title="${title}: how much, and how long"><b>${title}</b><span></span></button>`, box)
-        time.face(value => {
-          text(opener.lastElementChild, words(value))
-          mark(opener, 'aria-label', `${title}, ${words(value)}`)
-        })
-        openers.push(opener)
-      } else app.element(`<h2>${title}</h2>`, box)
-      const hand = app.element('<div class="both"></div>', box)
-      pair(hand, key, title, on)
-      knob(hand, amount, title + ' amount', { say: loud, across: 1 })
-      if (box.parentElement === settings) fill(box)
-    }
-    return () => switches.some(one => one.at >= .5)
-  }
-  const busy = [
-    effect('echo', 'Echo', echoAmount, echoBeats, beats, box => {
-      const row = app.element('<div class="seg beats" role="group" aria-label="Beats between two echoes"></div>', box)
-      for (const value of [1 / 16, 1 / 8, 1 / 4, 1 / 2, 3 / 4, 1, 2, 4]) {
-        const one = app.element(`<button aria-label="An echo each ${beats(value)} beat${value > 1 ? 's' : ''}">${beats(value)}</button>`, row)
-        echoBeats.face(at => mark(one, 'aria-pressed', Math.abs(at - value) < .001))
-        button(one, () => echoBeats.move(value))
-      }
-    }),
-    effect('reverb', 'Reverb', reverbAmount, reverbLength, seconds, box => {
-      const row = app.element('<div class="long"></div>', box)
-      slider(row, reverbLength, 'Length of the reverb', seconds)
-      const words = app.element('<span></span>', row)
-      reverbLength.face(value => text(words, seconds(value)))
-    }),
-  ]
-  effects.append(settings)
-  const times = sheet(openers, settings)
-  for (const opener of openers) button(opener, () => times.show(!times.open))
-
-  /* The headphones, the room, and how late the sound was. */
-  const ears = bar('ears'), room = bar('room')
-  // Where the strips aren't on the screen, their headphones buttons are here.
-  const cues = pair(ears, 'cue', 'Headphones', (on, deck) => { if (on) ways.need(deck) })
-  cues.insertAdjacentHTML('afterbegin', PHONES)
-  function volume(parent, it, name, label) {
-    knob(parent, it, label, { say: loud, across: 1 })
-    const box = app.element(`<div class="volume"><small>${name}</small><div class="level flat" aria-hidden="true"><i></i><u hidden></u></div></div>`, parent)
-    const word = box.firstElementChild, level = light(box.lastElementChild)
+  const sound = document.getElementById('sound')
+  const way = (name, words) => {
+    const box = app.element(`<div class="way">${name ? icon(name) : ''}</div>`, sound)
+    if (!words) return { box, limited: () => {} }
+    // It stands under the slider, where it moves nothing.
+    const word = app.element(`<small class="limits" title="${words}" hidden>Limiter</small>`, box)
     let lit = -Infinity
-    return (loudness, held) => {
+    return { box, limited(held) {
       const at = now()
       if (held < .98) lit = at
-      const limited = at - lit < LIT
-      level(loudness)
-      text(word, limited ? 'Limiter' : name)
-      word.classList.toggle('limited', limited)
-      word.title = limited ? 'Too loud. The limiter holds it back. Turn a gain or this volume down.' : ''
-    }
+      show(word, at - lit < LIT)
+    } }
   }
-  const phonesLight = volume(ears, phones, 'Phones', 'Headphones volume')
-  const mix = app.element('<div class="mix"><small>Cue</small></div>', ears)
-  slider(mix, blend, 'In the headphones: from the cued decks to the room',
-    value => !value ? 'Only the cued decks' : value === 1 ? 'Only the room' : percent(value) + ' room')
-  app.element('<small>Room</small>', mix)
-  const roomLight = volume(room, main, 'Main', 'Main volume')
-  let lateSeen = null, lateAt = -Infinity
+
+  const room = way('speaker', 'Too loud. The limiter holds it back. Turn down a gain or the main volume.')
+  slider(room.box, main, 'Main volume')
+  const ears = way('phones', 'Too loud for your headphones. The limiter holds it back.')
+  const mix = way()
+  app.element('<small>Next</small>', mix.box)
+  // What the headphones hear apart from the room. While they hear only the room, both are switched off.
+  const apart = [
+    slider(ears.box, phones, 'Headphones volume'),
+    slider(mix.box, blend, 'In the headphones: the next song, or the room', { middle: true,
+      say: value => !value ? 'Only the next song' : value === 1 ? 'Only the room' : percent(value) + ' room' }),
+  ].map(element => ({ element, title: element.title }))
+  app.element('<small>Room</small>', mix.box)
+
+  /* ---------- effects ---------- */
+
+  // One button, and a line of its own below the bar. The line stays until a hand closes it.
+  const fx = button(app.element('<button class="opens" aria-controls="effects"><span class="cut">Effects</span></button>', sound), () => line(!open))
+  const drawer = app.element('<div class="drawer" id="effects" role="group" aria-label="Effects" hidden></div>', sound)
+  let open = !!window.decksEffects, there = false
+
+  function line(on) {
+    open = on
+    if (!on && drawer.contains(document.activeElement)) fx.focus()
+    // The Mac keeps it for the next start. One that doesn't know these words would take them for a screen.
+    if ('decksEffects' in window) window.webkit?.messageHandlers?.window?.postMessage(on ? 'effects' : 'no effects')
+    effects()
+  }
+  const plays = key => NAMES.filter((_, deck) => deckControls[deck][key].at >= .5).join('+')
+  function effects() {
+    show(fx, there)
+    show(drawer, there && open)
+    document.body.classList.toggle('more', there && open)
+    const on = [['Echo', plays('echo')], ['Reverb', plays('reverb')]].filter(([, decks]) => decks).map(one => one.join(' ')).join(', ')
+    // While the line is closed, the button says what is on.
+    text(fx.firstElementChild, open || !on ? 'Effects' : on)
+    mark(fx, 'aria-label', on ? 'Effects, on: ' + on : 'Effects')
+    mark(fx, 'aria-expanded', open)
+    mark(fx, 'aria-pressed', !!on && !open)
+  }
+
+  const BEATS = [1 / 16, 1 / 8, 1 / 4, 1 / 2, 3 / 4, 1, 2, 4], SIGNS = ['1/16', '⅛', '¼', '½', '¾', '1', '2', '4']
+  const beats = value => (SIGNS[BEATS.findIndex(one => Math.abs(one - value) < .001)] ?? +value.toFixed(2)) + (value > 1 ? ' beats' : ' beat')
+  const seconds = value => (.4 * 20 ** value).toFixed(1) + ' s'
+
+  function effect(key, title, amount) {
+    const box = app.element(`<div class="fx"><b>${title}</b></div>`, drawer)
+    deckControls[0][key].place(box)
+    // The amount stands at nothing until a hand has turned it, and then a switch would do nothing. In the middle the
+    // effect is as loud as the song. A hand that has turned it down means it.
+    pair(box, key, title, on => { if (on && !amount.at && !amount.touched) amount.move(.5) })
+    slider(box, amount, title + ' amount', { middle: true, word: app.element('<span>Amount</span>', box) })
+    return box
+  }
+  const echo = effect('echo', 'Echo', echoAmount)
+  const time = app.element(`<div class="set" role="group" aria-label="Time between two echoes"><button aria-label="Shorter">−</button><span role="status"></span><button aria-label="Longer">+</button></div>`, echo)
+  const [less, words, more] = time.children
+  button(less, () => echoBeats.move(BEATS.filter(one => one < echoBeats.at - .001).at(-1) ?? BEATS[0]))
+  button(more, () => echoBeats.move(BEATS.find(one => one > echoBeats.at + .001) ?? BEATS.at(-1)))
+  echoBeats.face(value => {
+    text(words, beats(value))
+    mark(less, 'aria-disabled', value <= BEATS[0])
+    mark(more, 'aria-disabled', value >= BEATS.at(-1))
+  })
+  drawer.append(app.element('<span class="split"></span>'))
+  const reverb = effect('reverb', 'Reverb', reverbAmount)
+  slider(reverb, reverbLength, 'Length of the reverb', { say: seconds, word: app.element('<span>Length</span>', reverb) })
+  button(app.element(`<button class="bare quiet close" aria-label="Close effects" title="Close. What is on stays on.">${icon('close', 'small')}</button>`, drawer), () => line(false))
+  for (const it of [...deckControls.flatMap(own => [own.echo, own.reverb])]) it.face(effects)
 
   /* ---------- where the sound goes ---------- */
 
   const ways = (() => {
-    const box = bar('way')
-    const opener = app.element('<button class="goes" aria-haspopup="dialog"><b class="cut">Sound</b><span class="line"><small class="cut"></small><span id="late" hidden></span></span></button>', box)
-    const [title, line] = opener.children, [below, late] = line.children
-    const page = app.element(`<div class="sheet out" role="dialog" aria-label="Where the sound goes">
-      <div class="news" role="alert"><p></p></div>
-      <h2>Plays on</h2><div class="places" role="group" aria-label="Output"></div>
-      <div class="plays"><h2>What it plays</h2><div role="group" aria-label="What it plays"></div></div>
-      <div class="sure" role="alertdialog" aria-label="Only your headphones?"><b>Do only your headphones play this output?</b><p></p>
-        <div><button>No, keep the room</button><button>Yes, only my headphones</button></div></div>
-      <p class="rule" role="status"></p><p class="rule" hidden></p></div>`, box)
-    const [newsBox, , places, plays, sure, rule, delays] = page.children
-    const [, risk, answers] = sure.children, [no, yes] = answers.children
+    const spot = app.element('<div class="spot"></div>', sound)
+    const opener = app.element(`<button id="output" class="opens" aria-haspopup="dialog"><span class="cut">Sound</span><em></em>${icon('down', 'small')}</button>`, spot)
+    const late = app.element('<button id="late" class="quiet" aria-haspopup="dialog" title="Sound that wasn’t ready in time. It should stay at 0." hidden></button>', sound)
+    const [title, how] = opener.children
+    const page = app.element(`<div class="pop" role="dialog" aria-label="Where the sound goes" hidden>
+      <div class="alarm news" role="alert"><div><b></b><p></p></div></div>
+      <h2>Output</h2>
+      <div class="places" role="radiogroup" aria-label="Output"></div>
+      <div class="alarm sure" role="alertdialog" aria-label="Do only your headphones play this output?"><div><b>Do only your headphones play this output?</b><p>On speakers, everyone would hear your next song.</p></div>
+        <div class="entry"><button class="main">Only my headphones</button><button>Cancel</button></div></div>
+      <div class="hears"><hr><h2>Your headphones hear</h2><div class="plays" role="radiogroup" aria-label="Your headphones hear"></div>
+        <p class="never"></p><p class="rule" role="status"></p>
+        <div class="entry cues"><span class="grow">Decks in the headphones</span></div>
+        <hr><div class="entry"><b>Late blocks</b><span class="far">0</span></div><p>Sound that wasn’t ready in time. It should stay at 0.</p></div></div>`, spot)
+    const find = name => page.querySelector(name)
+    const news = find('.news'), [newsTitle, newsMore] = news.firstElementChild.children
+    const places = find('.places'), sure = find('.sure'), [yes, no] = sure.lastElementChild.children
+    const hears = find('.hears'), never = find('.never'), rule = find('.rule'), count = find('.far')
+    // Where the strips aren't on the screen, their headphones buttons are here.
+    pair(find('.cues'), 'cue', 'Headphones', () => {})
 
     const PLAYS = [
-      ['room', 'Room', 'What everyone hears.'],
-      ['phones', 'Headphones mix', 'The decks you cue, in place of the room.'],
-      ['split', 'Split', 'Left ear: the decks you cue. Right ear: the room.'],
-      ['separate', 'Separate outputs', 'Room on 1 and 2, headphones on 3 and 4.'],
+      ['separate', 'Room and headphones apart', 'Room on outputs 1 and 2, headphones on 3 and 4'],
+      ['room', 'Room only', 'You hear what everyone hears'],
+      ['phones', 'Headphones mix', 'The decks with the headphones button on. The room is silent'],
+      ['split', 'Split', 'Left ear: headphones mix. Right ear: room'],
     ]
     // Whether the headphones mix takes the place of the room.
     const shares = to => to === 'phones' || to === 'split'
 
+    let up = false
     // What the owner wants to hear, until they have said that only headphones play this output.
     let wanted = null
     // The name of an output that is being opened, and since when. Some need seconds, and the program is silent meanwhile.
     let choosing = null, since = 0
     // What the owner must know, until their next choice.
-    let news = '', noted = null, unread = false
+    let said = '', noted = null, unread = false
     let all = [], listing = false, listed = -Infinity, known = '', drawn = ''
     // What was heard before the output was lost, and the output that was asked about headphones already.
     let before = 'room', lost = false, offered = 0, state = null
+    let lateSeen = null, lateAt = -Infinity
 
-    const it = sheet([opener], page, on => {
+    function pop(on) {
+      if (on === up) return
+      if (!on && page.contains(document.activeElement)) opener.focus()
+      up = on
+      show(page, on)
       if (on) { unread = false; list() }
-      else { wanted = null; news = '' }
+      else { wanted = null; said = '' }
       draw()
+    }
+    for (const one of [opener, late]) button(one, () => pop(!up))
+    // A press elsewhere closes this, before the thing under the hand gets it. It works as well. Only the second half of a
+    // double-click doesn't: this is lower after the first one, or closed, and a deck under it would jump to another place.
+    let last = { at: -Infinity }, second = false
+    for (const type of ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click', 'dblclick']) addEventListener(type, event => {
+      if (type === 'pointerdown') {
+        const { clientX: x, clientY: y } = event, inside = page.contains(event.target)
+        second = !inside && now() - last.at < 500 && Math.hypot(x - last.x, y - last.y) < 8
+        if (inside) last = { at: now(), x, y }
+        else if (up && !second && !opener.contains(event.target) && !late.contains(event.target)) pop(false)
+      }
+      if (!second) return
+      event.preventDefault()
+      event.stopImmediatePropagation()
+    }, true)
+    addEventListener('keydown', event => {
+      if (event.key !== 'Escape' || !up) return
+      event.preventDefault()
+      event.stopPropagation()
+      pop(false)
+    }, true)
+    // The arrows go from one choice to the next. Only Space and Enter take one: on the way there no other output may open.
+    page.addEventListener('keydown', event => {
+      const way = { ArrowDown: 1, ArrowUp: -1 }[event.key], group = event.target.closest('[role=radiogroup]')
+      if (!way || !group) return
+      event.preventDefault()
+      event.stopPropagation()
+      const rows = [...group.querySelectorAll('[role=radio]:not(:disabled)')].filter(row => !row.hidden)
+      rows[(rows.indexOf(event.target) + way + rows.length) % rows.length]?.focus()
     })
-    button(opener, () => it.show(!it.open))
 
-    const tell = words => { news = words; draw() }
-
+    const tell = words => { said = words; draw() }
+    const row = (title, words) => {
+      const one = app.element(`<button class="choice" role="radio"><b class="cut"></b><small></small>${icon('tick', 'small')}</button>`)
+      text(one.children[0], title)
+      if (words) text(one.children[1], words)
+      else one.children[1].remove()
+      return one
+    }
     const rows = PLAYS.map(([to, title, words]) => {
-      const row = app.element(`<button data-to="${to}"><b>${title}</b><small></small></button>`, plays.lastElementChild)
-      choice(row, () => { if (!row.disabled) listen(to) })
-      return { row, to, words }
+      const one = row(title, words)
+      one.dataset.to = to
+      find('.plays').append(one)
+      return { row: choice(one, () => listen(to)), to, words }
     })
 
     async function list() {
@@ -487,7 +515,7 @@ app.part('mixer', () => {
       choosing = output.name
       since = now()
       wanted = null
-      const back = lost, heard = before
+      const back = lost, heard = before, keys = page.contains(document.activeElement)
       tell('')
       let wrong = ''
       try { await app.call('mixOutput', { id: output.id }) } catch (error) { wrong = error.message }
@@ -496,19 +524,22 @@ app.part('mixer', () => {
       if (wrong) {
         // The program went back to the output before.
         tell(wrong + (state?.output ? ` The sound still goes to ${state.output.name}.` : ''))
-        if (!it.open) app.say(news)
+        if (!up) app.say(said)
       } else if (back && state?.output) {
         const next = `The room plays on ${state.output.name}. Press Play to go on.`
-        // Whoever had the next song in the headphones wants it there again, so the sheet stays.
-        if (heard === 'room') it.show(false)
-        if (it.open) tell(next)
+        // Whoever had the next song in the headphones wants it there again, so this stays open.
+        if (heard === 'room') pop(false)
+        if (up) tell(next)
         else app.say(next)
       }
+      draw()
+      // Nothing could be chosen meanwhile, and the keys were nowhere.
+      if (keys && up) places.querySelector('[aria-checked=true]')?.focus()
       list()
     }
 
     function listen(to, alone) {
-      const { output } = state
+      const { output } = state, keys = page.contains(document.activeElement)
       wanted = null
       tell('')
       // One question for each output, before the headphones mix takes the place of the room.
@@ -516,103 +547,116 @@ app.part('mixer', () => {
         wanted = { to, on: output?.opened }
         draw()
         // Enter was pressed to get here. Pressed once more, it must do no harm.
-        if (page.contains(document.activeElement)) no.focus()
+        if (keys) no.focus()
         return
       }
       app.call('mixListen', { to, alone }).catch(error => tell(error.message)).then(fresh)
     }
     choice(no, () => {
+      const keys = page.contains(document.activeElement)
       wanted = null
       draw()
-      if (page.contains(document.activeElement)) opener.focus()
+      if (keys) opener.focus()
     })
     // The answer names the output that the question was about.
     choice(yes, () => {
       if (!wanted) return
-      const keys = page.contains(document.activeElement)
-      listen(wanted.to, wanted.on)
-      if (keys) rows[0].row.focus()
+      const keys = page.contains(document.activeElement), { to, on } = wanted
+      listen(to, on)
+      if (keys) rows.find(one => one.to === to).row.focus()
     })
 
     const opening = () => choosing && now() - since < 10000
     const cued = () => [0, 1].filter(deck => deckControls[deck].cue.at >= .5)
     const names = decks => decks.length > 1 ? 'Decks A and B are' : `Deck ${NAMES[decks[0]]} is`
 
-    // What goes out, for the button and in one sentence. `loud` is for what must not be missed.
+    // What goes out: for the button, and in one sentence. `loud` is for what must not be missed.
     function words() {
-      if (opening()) return { title: choosing, small: 'Opening…', rule: '' }
-      if (!state) return { title: 'Sound', small: 'Opening…', rule: '' }
-      if (app.stale) return { title: 'No answer', small: 'This may be old', loud: true,
+      if (opening()) return { title: choosing, how: 'Opening…' }
+      if (!state) return { title: 'Sound', how: 'Opening…' }
+      if (app.stale) return { title: 'No answer', loud: true,
         rule: 'The decks don’t answer. What you see may be old. If it stays like this, quit Decks and open it again.' }
-      const { output, listen, trouble } = state
-      if (!output) return { title: 'No sound', small: 'Choose an output', loud: true,
-        rule: trouble ? '' : 'No output is open.' }
+      const { output, listen } = state
+      if (!output) return { title: 'Choose an output', loud: true }
       const title = output.name
       // The program isn't always told that a socket has switched to the speakers.
-      const plug = ' Choose Room before you unplug or plug in anything.'
+      const plug = ' Choose “Room only” before you unplug or plug in anything.'
       const silent = !blend.at && !state.decks.some((deck, n) => deck?.busy && cued().includes(n))
-      if (listen === 'phones') return { title, small: silent ? 'Phones, silent' : 'Phones, no room', loud: true,
-        rule: (silent ? 'It is silent: no deck that you cue is playing.' : 'Everyone on this output hears the headphones mix.') + plug }
-      if (listen === 'split') return { title, small: 'Split: cue, room', loud: true,
-        rule: 'Speakers on this output play both.' + plug }
-      if (listen === 'separate') return { title, small: 'Room and phones', rule: 'The room is on 1 and 2, the headphones are on 3 and 4.' }
-      return { title, small: 'Room', rule: cued().length
+      if (listen === 'phones') return { title, how: 'Headphones mix', loud: true,
+        rule: (silent ? 'It is silent: no deck with the headphones button on is playing.' : 'Everyone on this output hears the headphones mix.') + plug }
+      if (listen === 'split') return { title, how: 'Split', loud: true, rule: 'Speakers on this output play both.' + plug }
+      return { title, rule: listen === 'room' && cued().length
         ? `${names(cued())} on for the headphones, but this output plays only the room.` : '' }
     }
 
-    // Everything in the button and the sheet, only when something of it is new.
+    // Everything in the button and in what it opens, only when something of it is new.
     function draw() {
       if (wanted && (wanted.on !== state?.output?.opened || state.output.alone)) {
         // Another output plays, or the same one was opened again. A lost one has more to say.
-        if (state?.output && !state.output.alone) news ||= 'The output has changed. Choose again what it plays.'
+        if (state?.output && !state.output.alone) said ||= 'The output has changed. Choose again what your headphones hear.'
         wanted = null
       }
-      const { title: name, small, loud = false, rule: sentence } = words(), output = state?.output ?? null
-      const look = JSON.stringify([name, small, loud, sentence, output, state?.listen, state?.trouble, all, news, unread, wanted, choosing, it.open])
+      const { title: name, how: does = '', loud = false, rule: sentence = '' } = words(), output = state?.output ?? null
+      const look = JSON.stringify([name, does, loud, sentence, output, state?.listen, state?.trouble, all, said, unread, wanted, choosing, up])
       if (look === drawn) return
       drawn = look
       text(title, name)
-      text(below, small)
+      text(how, does)
+      show(how, !!does)
       opener.classList.toggle('loud', loud)
       opener.classList.toggle('unread', unread)
-      opener.title = [news, sentence].filter(Boolean).join(' ') || `The room plays on ${name}.`
-      mark(opener, 'aria-label', `Sound output: ${name}, ${small}`)
+      const plays = PLAYS.find(([to]) => to === state?.listen)?.[1]
+      opener.title = [said, sentence].filter(Boolean).join(' ') || (output ? `The sound goes to ${name}. ${plays}.` : name)
+      mark(opener, 'aria-label', `Sound output: ${[name, does || (output && plays)].filter(Boolean).join(', ')}`)
+      mark(opener, 'aria-expanded', up)
 
-      const paused = state?.decks.some(Boolean) ? ' Both decks are paused.' : ''
-      const top = news || (!output && state?.trouble ? `${state.trouble}${paused} Choose where the sound goes.` : '')
-      show(newsBox, !!top)
-      text(newsBox.firstElementChild, top)
+      const trouble = !said && !output && state?.trouble
+      show(news, !!(said || trouble))
+      text(newsTitle, said || trouble || '')
+      show(newsMore, !!trouble)
+      text(newsMore, (state?.decks.some(Boolean) ? 'Both decks are paused at their place. ' : '') + 'Choose where the sound goes. What you connect appears here.')
       const key = JSON.stringify(all)
       if (known !== key) {
         known = key
+        const had = places.contains(document.activeElement) && document.activeElement.dataset.id
         places.replaceChildren(...all.map(one => {
-          const row = app.element('<button><b class="cut"></b><small></small></button>')
-          row.dataset.id = one.id
-          text(row.firstElementChild, one.name)
-          text(row.lastElementChild, one.channels + (one.channels === 1 ? ' channel' : ' channels') + (one.default ? ', used by your Mac' : ''))
+          const words = [one.channels > 3 && `${one.channels} channels: room and headphones apart`, one.channels === 1 && '1 channel', one.default && 'Used by your Mac']
+          const element = row(one.name, words.filter(Boolean).join('. '))
+          element.dataset.id = one.id
           // The one that plays already may be chosen too: then nothing changes.
-          return choice(row, () => { if (!row.disabled) choose(one) })
+          return choice(element, () => choose(one))
         }))
         if (!all.length) places.append(app.element('<p>No output is connected. Connect one, and it appears here.</p>'))
+        // Another one was plugged in while the keys were here.
+        if (had) [...places.children].find(one => one.dataset.id === had)?.focus()
       }
-      for (const row of places.querySelectorAll('button')) {
-        mark(row, 'aria-pressed', output?.id === row.dataset.id)
-        row.disabled = !!choosing
+      for (const one of places.querySelectorAll('button')) {
+        mark(one, 'aria-checked', output?.id === one.dataset.id)
+        one.disabled = !!choosing
       }
-      show(plays, !!output && !wanted)
+      show(hears, !!output && !wanted)
+      // One reason for everything is said once. With a way of their own, the headphones don't need that of the room.
+      const reasons = rows.filter(one => one.to !== 'room').map(one => output?.never[one.to])
+      const nothing = !!reasons[0] && reasons.every(one => one === reasons[0]), four = !!output && !output.never.separate
+      show(never, nothing)
+      text(never, nothing ? reasons[0] : '')
       for (const { row, to, words } of rows) {
-        const never = output?.never[to]
-        mark(row, 'aria-pressed', !!output && state.listen === to)
-        row.disabled = !output || !!choosing || !!never
-        text(row.lastElementChild, never || words)
+        const why = output?.never[to]
+        mark(row, 'aria-checked', !!output && state.listen === to)
+        row.disabled = !output || !!choosing || !!why
+        text(row.children[1], why || words)
+        show(row, to === 'room' || !why || !(nothing || four && shares(to)))
       }
       show(sure, !!wanted)
-      if (wanted) text(risk, `If a speaker plays ${output.name} too, everyone hears your next song.`)
-      show(rule, !!sentence && !wanted)
+      show(rule, !!sentence)
       text(rule, sentence)
-      const unheard = !output || state.listen === 'room'
-      for (const { hear } of strips) hear.title = unheard ? 'Now this output plays only the room' : 'Hear this deck in the headphones'
-      for (const one of [cues, ...strips.map(strip => strip.hear)]) one.classList.toggle('unheard', unheard)
+      const alone = !!output && state.listen !== 'room'
+      for (const { element, title } of apart) {
+        mark(element, 'aria-disabled', !alone)
+        mark(element, 'tabindex', alone ? 0 : -1)
+        element.title = alone ? title : 'Your headphones hear only what everyone hears. The button with the output changes it.'
+      }
+      for (const { ear } of strips) ear.title = alone ? 'Hear this deck in the headphones' : 'For the headphones. Now this output plays only the room'
     }
 
     app.on('state', () => {
@@ -621,47 +665,49 @@ app.part('mixer', () => {
       // The window says each note for some seconds. Here it stays until the next choice. A page that starts again
       // doesn't repeat an old one.
       if (noted !== null && note.number !== noted && note.text && output) {
-        news = note.text
-        unread = !it.open
+        said = note.text
+        unread = !up
       }
       noted = note.number
       if (output) { before = listen; lost = false }
       else if (state.trouble && !lost && !choosing) {
         // Nothing else can go on before this choice.
         lost = true
-        news = ''
-        it.show(true)
+        said = ''
+        pop(true)
       }
       // While it waits for a choice, one that is plugged in appears by itself.
-      if (now() - listed > (output ? 1000 : 500) && (it.open || !output)) list()
+      if (now() - listed > (output ? 1000 : 500) && (up || !output)) list()
       draw()
+
+      // Late blocks stand there quietly. Only new ones are dark for a moment.
+      const { late: number } = state
+      if (lateSeen !== null && number > lateSeen) lateAt = now()
+      lateSeen = number
+      show(late, number > 0)
+      text(late, (number > 999 ? '999+' : number) + ' late')
+      late.classList.toggle('fresh', now() - lateAt < 3000)
+      text(count, number.toLocaleString('en'))
     })
     let stale = false
     app.on('frame', () => {
       const is = !!app.stale && !opening()
       if (stale !== is) { stale = is; draw() }
     })
+    draw()
 
     return {
-      // It stands there quietly. Only a new one is dark for a moment.
-      late(count, fresh) {
-        show(late, count > 0)
-        show(delays, count > 0)
-        if (!count) return
-        late.classList.toggle('fresh', fresh)
-        text(late, (count > 999 ? '999+' : count) + ' late')
-        text(delays, count === 1 ? 'One block of sound came too late since Decks was opened. It can be a click.'
-          : `${count.toLocaleString()} blocks of sound came too late since Decks was opened. Each one can be a click.`)
-      },
       // A deck was sent to the headphones, and they have no way out. Say so once for each output.
       need() {
         const output = state?.output
         if (!output || state.listen !== 'room' || offered === output.opened) return
         offered = output.opened
-        it.show(true)
+        pop(true)
       },
     }
   })()
+  // The line comes after everything of the bar on the way of Tab.
+  sound.append(drawer)
 
   /* ---------- what the program says ---------- */
 
@@ -671,21 +717,12 @@ app.part('mixer', () => {
     // Without an output nothing measures, and the last numbers would stay.
     const live = !!state.output
     strips.forEach((strip, deck) => strip.light(live ? meters.channels[deck] : 0))
-    phonesLight(live ? meters.phones : 0, live ? meters.phonesHeld : 1)
-    roomLight(live ? meters.room : 0, live ? meters.roomHeld : 1)
-    more.classList.toggle('busy', busy.some(on => on()))
-    show(effects, 'echo' in state.controls || 'reverb' in state.controls)
-
-    if (lateSeen !== null && state.late > lateSeen) lateAt = now()
-    lateSeen = state.late
-    ways.late(state.late, now() - lateAt < 3000)
+    room.limited(live ? meters.roomHeld : 1)
+    ears.limited(live ? meters.phonesHeld : 1)
+    const has = 'echo' in state.controls || 'reverb' in state.controls
+    if (has !== there) { there = has; effects() }
   })
-  app.on('frame', () => {
-    if (!app.stale) return
-    for (const strip of strips) strip.light(0)
-    phonesLight(0, 1)
-    roomLight(0, 1)
-  })
+  app.on('frame', () => { if (app.stale) for (const strip of strips) strip.light(0) })
 
   // A hand on something that goes away lets go of it. Nothing is sent: what plays stays as it is.
   app.on('view', letGo)
@@ -694,4 +731,5 @@ app.part('mixer', () => {
   document.addEventListener('visibilitychange', letGo)
   // A menu would swallow the moment in which the hand lets go.
   for (const element of [sound, ...document.querySelectorAll('.chan')]) element.oncontextmenu = event => event.preventDefault()
+  effects()
 })

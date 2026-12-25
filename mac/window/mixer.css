@@ -1,90 +1,48 @@
-/* The strip of each deck. Its column is 72 pixels wide, and its height comes from the decks beside it. */
-.chan { position: relative; container-type: size; min-height: 0 }
-.chan .rack { height: 100%; display: flex; flex-direction: column; align-items: center; gap: 6px }
-.chan .turns { display: grid; justify-items: center; gap: 6px }
-.dial { display: grid; justify-items: center; gap: 4px; cursor: ns-resize; touch-action: none; border-radius: 8px }
-.dial svg { width: 32px; height: 32px; grid-area: 1 / 1 } .dial circle { fill: var(--up) } .dial:is(:hover, .held) circle { fill: var(--over) }
-.dial path { fill: none; stroke: var(--ink); stroke-width: 2.4; stroke-linecap: round } .dial .arc { stroke: var(--mid); stroke-width: 1.6; stroke-linecap: butt }
-.chan .dial :is(small, em) { grid-area: 2 / 1; color: var(--faint); font-size: 11px; line-height: 1; font-style: normal }
-.chan .turns .dial em, .chan .turns .dial.turning small { visibility: hidden } .chan .turns .dial.turning em { visibility: visible; color: var(--ink) }
-/* The letter of the deck sits in its gain. */
-.chan .gain svg { width: 30px; height: 30px } .chan .gain :is(b, small) { grid-area: 1 / 1; place-self: center; line-height: 1 }
-.chan .gain b { color: var(--soft); font-weight: 650; font-size: 12px } .chan .gain small { font-size: 9.5px; color: var(--ink); visibility: hidden }
-.chan .gain:is(:hover, .turning, :focus-visible) small { visibility: visible } .chan .gain:is(:hover, .turning, :focus-visible) b { visibility: hidden }
-.chan .fader { position: relative; flex: 1; min-height: 40px; width: 34px; cursor: ns-resize; touch-action: none; border-radius: 8px }
-.chan .fader::before { content: ""; position: absolute; left: 15px; top: 4px; bottom: 4px; width: 4px; background: var(--up); border-radius: 2px }
-.chan .fader i { position: absolute; left: 4px; right: 4px; height: 16px; border-radius: 6px; background: #29292c } .chan .fader i::after { content: ""; position: absolute; left: 6px; right: 6px; top: 7px; height: 2px; background: #fff; border-radius: 1px }
-.phones { width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linejoin: round }
-.hear { width: 40px; height: 28px; padding: 0; display: grid; place-items: center; flex: none; color: var(--soft) } .hear[aria-pressed=true] { color: #fff }
-
-/* A light for a volume. What is over 0 dB is black. Both strips have theirs on the inside, side by side. */
-:is(.chan, .sound) .level { position: absolute; top: 12px; bottom: 12px; width: 5px; border-radius: 2px; background: var(--up); overflow: hidden }
-.chan.a .level { right: 0 } .one .chan .level { bottom: 0; right: -9px } .chan.b .level { left: 0 }
-:is(.chan, .sound) .level i { position: absolute; inset: 0; background: linear-gradient(to top, var(--mid) 87.5%, var(--ink) 87.5%); clip-path: inset(var(--gone, 100%) 0 0 0) }
-:is(.chan, .sound) .level u { position: absolute; left: 0; right: 0; bottom: var(--at, 0); height: 2px; margin-bottom: -2px; background: var(--ink) }
-.sound .level.flat { position: relative; top: auto; bottom: auto; width: 44px; height: 4px }
-.sound .level.flat i { background: linear-gradient(to right, var(--mid) 87.5%, var(--ink) 87.5%); clip-path: inset(0 var(--gone, 100%) 0 0) }
-.sound .level.flat u { left: var(--at, 0); right: auto; top: 0; bottom: 0; width: 2px; height: auto; margin: 0 0 0 -2px }
-
-/* The top bar */
-#sound { flex: 1; min-width: 0; container: sound / inline-size; position: relative; z-index: 7 }
-.sound { flex: 1; min-width: 0; height: 36px; display: flex; align-items: center; justify-content: flex-end; gap: 18px; color: var(--ink) }
-.sound > div { display: flex; align-items: center; gap: 8px; flex: none }
-.sound small { font-size: 11px; line-height: 1; color: var(--soft) }
-.sound .dial svg { width: 26px; height: 26px }
-.sound .pair { display: flex; align-items: center; gap: 2px } .sound .pair button { width: 26px; height: 26px; padding: 0; font-weight: 600; color: var(--soft); border-radius: 4px } .sound .pair button[aria-pressed=true] { color: #fff }
-.sound .pair button:nth-last-child(2) { border-radius: 8px 4px 4px 8px } .sound .pair button:last-child { border-radius: 4px 8px 8px 4px }
-.sound .effects { gap: 16px; margin-right: auto; position: relative } .sound .effect { display: flex; align-items: center; gap: 7px } .sound .both { display: flex; align-items: center; gap: 7px }
-.sound .time { display: flex; align-items: center; gap: 5px; padding: 0 7px; height: 26px; background: none } .sound .time:hover, .sound .time[aria-expanded=true] { background: var(--up); color: var(--ink) } .sound .time b, .sound .more b { font-weight: 600 } .sound .time span { color: var(--faint) }
-.sound .more { display: none } .sound .more.busy { background: var(--on); color: #fff }
-.sound .volume { display: grid; gap: 5px; justify-items: start; width: 46px }
-.sound .limited { background: var(--on); color: #fff; border-radius: 4px; padding: 2px 4px; margin: -2px 0 }
-.sound .mix { display: flex; align-items: center; gap: 6px }
-.sound .slide { position: relative; width: 64px; height: 26px; cursor: ew-resize; touch-action: none; border-radius: 8px }
-.sound .slide::before { content: ""; position: absolute; top: 11px; left: 2px; right: 2px; height: 4px; background: var(--up); border-radius: 2px }
-.sound .slide::after { content: ""; position: absolute; top: 9px; left: calc(50% - .5px); width: 1px; height: 8px; background: var(--faint) }
-.sound .slide i { position: absolute; z-index: 1; top: 5px; width: 12px; height: 16px; border-radius: 5px; background: #29292c }
-/* A button that is on, while nothing plays it */
-.hear.unheard[aria-pressed=true], .sound .pair.unheard button[aria-pressed=true] { background: var(--over); color: var(--ink) }
-.sound .ears .pair { margin-right: 4px } .sound .ears .pair .phones { color: var(--soft); margin-right: 5px } .two .sound .ears .pair { display: none }
-
-.sound .way { position: relative; flex: 0 1 158px; min-width: 104px }
-.sound .goes { position: relative; width: 100%; height: 36px; border-radius: 10px; padding: 0 12px; display: grid; grid-template-columns: minmax(0, 1fr); align-content: center; gap: 2px; text-align: left }
-/* Where both don't fit, the count of late blocks wraps out of sight. What the output plays is never cut for it. */
-.sound .goes .line { background: none; display: flex; flex-wrap: wrap; justify-content: space-between; column-gap: 6px; height: 14px; overflow: hidden }
-.sound .goes b { font-weight: 600; line-height: 1.2 } .sound .goes.unread b { padding-right: 6px } .sound .goes .line > * { font-size: 11px; line-height: 14px; max-width: 100% } #late { color: var(--soft) } #late.fresh { color: inherit; font-weight: 600 } .sound .goes.loud #late { color: inherit } .sound .goes.loud { background: var(--on); color: #fff } .sound .goes.loud small { color: #fffc }
-.sound .goes.unread::after { content: ""; position: absolute; right: 7px; top: 7px; width: 6px; height: 6px; border-radius: 50%; background: currentColor }
-
-.sound .sheet { position: absolute; top: 44px; right: 0; width: 344px; max-height: calc(100vh - 60px); overflow: auto; padding: 14px; background: var(--float); border: 1px solid var(--line); border-radius: 14px; box-shadow: 0 16px 40px #0003; color: var(--ink) }
-.sound .sheet h2 { font-size: 12px; font-weight: 500; color: var(--soft); margin: 0 0 6px } .sound .sheet .plays { margin-top: 14px }
-.sound .sheet :is(.places, .plays > div) { display: grid; gap: 4px }
-.sound .sheet :is(.places, .plays) button { height: auto; min-height: 44px; padding: 7px 12px; display: grid; gap: 3px; text-align: left; white-space: normal; border-radius: 10px }
-.sound .sheet :is(.places, .plays) button b { font-weight: 600 } .sound .sheet :is(.places, .plays) button small { line-height: 1.25 } .sound .sheet button[aria-pressed=true] small { color: #ffffffb8 }
-.sound .sheet .news { margin-bottom: 14px; padding: 10px 12px; border-radius: 10px; background: var(--on); color: #fff; font-weight: 600 }
-.sound .sheet .rule { margin-top: 12px; color: var(--soft) } .sound .sheet .rule + .rule { font-size: 11px }
-.sound .sheet .sure { margin-top: 14px; padding: 12px; border-radius: 10px; box-shadow: inset 0 0 0 2px var(--on) } .sound .sheet .sure p { margin: 4px 0 12px; color: var(--soft) }
-.sound .sheet .sure b { overflow-wrap: anywhere } .sound .sheet .sure > div { display: flex; gap: 6px } .sound .sheet .sure button { flex: 1; padding: 0 8px; height: 32px }
-.sound .sheet.times { left: 0; right: auto; width: 316px } .sound .sheet.times .effect { display: grid; grid-template-columns: 1fr auto; gap: 8px } .sound .sheet.times .effect + .effect { margin-top: 16px } .sound .sheet.times h2 { margin: 0; align-self: center; font-size: 13px; font-weight: 600; color: var(--ink) }
-.sound .sheet.times .both { display: none } .sound .sheet.times .beats { grid-column: 1 / 3 } .sound .sheet .beats button { flex: 1; padding: 0 }
-.sound .sheet .long { grid-column: 1 / 3; display: flex; align-items: center; gap: 12px } .sound .sheet .long .slide { flex: 1 } .sound .sheet .long span { width: 40px; text-align: right }
+/* The strip of each deck, 72 pixels wide. Its height comes from the decks beside it. */
+.chan { container-type: size; min-height: 0 }
+.chan .rack { height: 100%; display: flex; flex-direction: column; align-items: center; gap: 7px }
+.chan .turns { display: grid; justify-items: center; gap: 7px }
+.chan .knob text.told { font-size: 9px; fill: var(--ink) } .chan .knob.on text { fill: #fff } .chan .turn small.told { color: var(--ink) } .chan .turn { white-space: nowrap }
+.chan .ride { position: relative; flex: 1; min-height: 56px; width: 72px; display: flex; justify-content: center } .chan .fader { flex: none; min-height: 0 }
+/* Both levels stand on the inner side, so that the eye compares them. The line is the loudest of the last second. */
+.chan .level { position: absolute; top: 4px; bottom: 4px } .chan.a .level { right: 5px } .chan.b .level { left: 5px }
+.chan .level u { position: absolute; left: 0; right: 0; bottom: var(--at, 0); height: 2px; margin-bottom: -2px; background: var(--ink) }
+.chan .ear { width: 44px; flex: none }
 
 /* A lower window: smaller knobs, and then two beside each other, so that the volume keeps its way. */
-@container (max-height: 385px) {
-  .chan .rack, .chan .turns { gap: 5px } .chan .dial { gap: 3px } .chan .turns .dial svg { width: 26px; height: 26px }
-}
-@container (max-height: 330px) {
-  .chan .turns { grid-template-columns: 30px 30px; column-gap: 6px } .chan .turns .dial svg { width: 28px; height: 28px }
-}
+@container (max-height: 365px) { .chan .rack, .chan .turns { gap: 5px } .chan .turn { gap: 3px } .chan .turns .knob { width: 27px; height: 27px } }
+@container (max-height: 330px) { .chan .turns { grid-template-columns: 30px 30px; gap: 5px 6px } .chan .turns .knob { width: 29px; height: 29px } }
 
-/* A narrow window: first the times of the effects go, then their amounts, and then one button has all of it. Without the
-   strips, the headphones buttons need room here too. */
-@container sound (max-width: 985px) { body:not(.two) .effects .time span { display: none } }
-@container sound (max-width: 885px) { .effects .time span { display: none } }
-@container sound (max-width: 935px) { body:not(.two) .sound .effects > .effect .dial { display: none } body:not(.two) .sound .sheet.times .both { display: flex } }
-@container sound (max-width: 835px) { .sound .effects > .effect .dial { display: none } .sound .sheet.times .both { display: flex } }
-@container sound (max-width: 805px) { body:not(.two) .effects > .effect { display: none } body:not(.two) .sound .more { display: block } }
-@container sound (max-width: 705px) { .sound { gap: 14px } .effects > .effect { display: none } .sound .more { display: block } }
-@container sound (max-width: 640px) {
-  body:not(.two) .sound { gap: 12px } body:not(.two) .sound > div { gap: 6px } body:not(.two) .sound .mix small { display: none }
-  .sound .slide { width: 44px } .sound .goes { padding: 0 8px }
+/* The top bar */
+#sound { min-width: 0; color: var(--ink) }
+#sound .way { position: relative; display: flex; align-items: center; gap: 8px; flex: none; color: var(--soft) } #sound .way small { font-size: 12px }
+/* Only while the limiter works, and where it moves nothing */
+#sound .way .limits { position: absolute; right: 0; bottom: -7px; padding: 1px 4px; border-radius: 4px; background: var(--on); color: #fff; font-size: 10px; font-weight: 600; line-height: 12px }
+/* Which effects are on is worth more than the whole name of the output. */
+#sound > .opens { display: inline-flex; align-items: center; justify-content: center; flex: none; min-width: 62px; max-width: 184px } #sound > .opens > span { min-width: 0 }
+#sound .spot { position: relative; display: flex; min-width: 0 }
+#output { position: relative; min-width: 0; max-width: 270px } #output > .cut { min-width: 24px } #output em { flex: none; font-style: normal; color: var(--soft) }
+#output.loud { background: var(--on); color: #fff } #output:is(.loud, [aria-expanded=true]) em { color: #c4c4c9 }
+#output.unread::after { content: ""; position: absolute; right: 4px; top: 4px; width: 6px; height: 6px; border-radius: 3px; background: currentColor }
+#late { flex: none; padding: 0 8px; font-weight: 600 } #late.fresh { background: var(--up); color: var(--ink) }
+
+#sound .pop { left: 0; right: auto; width: 330px; max-height: calc(100vh - 60px); overflow: auto; overscroll-behavior: contain; color: var(--ink) }
+#sound .hears { display: grid; gap: 10px } #sound .hears .entry + p { margin-top: -10px }
+#sound .alarm b { overflow-wrap: anywhere }
+#sound .cues > span { font-weight: 400 } .two #sound .cues { display: none }
+
+/* The line of the effects. Closed, it leaves everything as it is. */
+#effects .fx { display: flex; align-items: center; gap: 10px } #effects .fx > span { min-width: 47px }
+#effects .set > span { display: grid; place-items: center; min-width: 62px; height: 26px; background: #fff; box-shadow: 0 0 0 1px var(--edge) inset; color: var(--ink) } #effects .set > [aria-disabled=true] { color: #b4b4ba; cursor: default }
+#effects .close { margin-left: auto; background: none; box-shadow: none } #effects .close:hover { background: var(--up) }
+
+/* Up to here, everything that can be on at once needs the shorter sliders. */
+@media (max-width: 1360px) { #sound { gap: 9px } #sound .way { gap: 6px } #sound .way .slide { width: 58px } #sound > .opens, #output { padding: 0 8px } #output { gap: 6px } }
+@media (max-width: 1280px) {
+  #effects { gap: 8px } #effects .fx { gap: 8px } #effects .slide { width: 62px } #effects .split { margin: 0 }
+}
+/* The Mac window ends at 1180. Only a small screen makes it narrower. */
+@media (max-width: 1179px) {
+  #sound .way .slide { width: 44px } #sound .way > small:not(.limits), #late { display: none } #sound > .opens { max-width: 110px }
+  #effects, #effects .fx { gap: 6px } #effects .slide { width: 40px } #effects .set > span { min-width: 56px }
 }
