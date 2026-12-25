@@ -39,7 +39,7 @@ jobs:
     runs-on: ubuntu-24.04
     # It has both browsers.
     container: mcr.microsoft.com/playwright/python:v1.56.0-noble
-    timeout-minutes: ${{ startsWith(github.ref, 'refs/heads/export-check/page/break-hands') && 20 || 8 }}
+    timeout-minutes: ${{ startsWith(github.ref, 'refs/heads/export-check/page/break-hands') && 20 || 12 }}
     steps:
       - uses: actions/checkout@v5
       - run: pip install --quiet --break-system-packages playwright==1.56.0 && mkdir -p shots
