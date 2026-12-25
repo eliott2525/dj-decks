@@ -45,6 +45,19 @@ fn the_real_program_says_what_it_must() {
     let mut boots: Vec<u16> = messages.iter().map(|(_, m)| m.boot).collect();
     boots.dedup();
     assert!(boots.len() == 2 && boots[0] != boots[1], "each start has its own number: {boots:?}");
+    // Each message has the next number. Only the pretended mixer that hears nothing from 560 to 640 ms misses some.
+    let mut missed = 0;
+    for two in messages.windows(2) {
+        let [(_, before), (at, now)] = two else { continue };
+        if now.boot == before.boot && now.number != before.number.wrapping_add(1) {
+            assert!((640_000..652_000).contains(at), "{} and then {} at {at}", before.number, now.number);
+            missed += 1;
+        }
+    }
+    assert_eq!(missed, 1);
+    // While nothing happens, it speaks every 10 ms and not more often.
+    let calm: Vec<u64> = messages.iter().map(|(at, _)| *at).filter(|at| (1_000_000..1_190_000).contains(at)).collect();
+    assert!(calm.len() >= 18 && calm.windows(2).all(|two| (9_000..=11_000).contains(&(two[1] - two[0]))), "{calm:?}");
     // A request comes back in the next message.
     for (request, ms) in [(1, 180), (2, 191), (3, 780)] {
         let back = messages.iter().find(|(_, m)| m.reply == request).unwrap().0;
