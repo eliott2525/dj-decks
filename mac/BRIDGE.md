@@ -166,34 +166,39 @@ first version of the page's side.
 
 ## Copy to a stick
 
-The page never names a place here either: a stick has a number, its id.
+The page never names a place here either: a stick has a number, its id. "As above"
+means as for the test export in the first section.
 
-- `"sticks"` returns [{id,name,format,size,free,why}], and `sticks` tells the same
-  when it changes. A stick keeps its id when it is pulled out and put in again. why
-  is null, or a sentence about why nothing can be copied to it and what to do.
-- `"exportTracks", {playlists}` as for the test export.
-- `"exportStick", {id}` looks at a stick and takes the corrections of players from
-  it. It writes nothing there. It returns {number,name,update,other,damaged,repair,
-  chosen,corrections,lost}. update is null when it has no songs of Decks, or
-  {tracks,playlists,older,all}: all says that it was written with all music. other
-  means that another library wrote it, damaged that nobody can read its list, and
-  repair that the last copy found songs that it didn't keep. chosen is what the
-  owner chose for it the last time, {all,keys}, or null.
-- `"exportChanges", {tracks,place}` with both numbers returns what it does for an
-  earlier export, and also same, free, short and shortAfter. same means that there
-  is nothing to copy. short is how many bytes must be free first. shortAfter is how
-  many are missing also when the songs that go are deleted before the new ones come.
-- `"exportStart", {tracks,place,changes,chosen,inParts,quiet}` copies. A player finds
-  what it found before until everything new is there. Only inParts deletes first, for
-  a stick without room for both. The page asks the owner before it sends that. With
-  quiet, `copying` tells how far it is, and otherwise `progress`. stage is "Getting
-  ready", "Checking", "Copying", "Removing", "Finishing", "Comparing" or "Cancelling".
-- It returns {name,stopped,corrections,lost}. When it is done, also {tracks,bytes,
-  playlists,new,went,missing,failed,unchecked}. After a cancel, the stick has what it
-  had before. In parts it can't, and there and of say how many songs are on it.
-- `"cancel", {export:true}` as for the test export. When Decks only quits, what was
-  copied waits on the stick for the next time.
-- `"stickEject", {id}` returns {name}, and then it can be pulled out.
+- `"sticks"` returns [{id,name,format,size,free,why}], the sticks, cards and outside
+  disks that are in. format is "FAT32", "exFAT" or another name, size and free are
+  bytes. why is null, or a text that says why nothing can be copied to it and what
+  to do. The program also tells it as `sticks(list)` in `decks.on` when one comes or
+  goes. A stick that comes back can have another id. During a copy to a stick this
+  list stands still. `"stickEject", {id}` takes one off, so that it can be pulled out.
+- A copy to a stick begins with `"exportTracks"`, as above. `"exportStick", {id}` takes
+  the place of `exportTo` and returns {number,name,update,other,damaged,repair,chosen,
+  corrections,lost}. It writes nothing on the stick, but it takes the corrections of
+  players into the library: corrections says how many were new, so ask for the list
+  again then. update is as above, with all: whether it has songs that are in no
+  playlist. other: another Mac wrote it. damaged: it has a list that nobody can read.
+  repair: the last copy found damaged songs on it, so this one reads all of them.
+  chosen is what `exportStart` got as chosen the last time, or null.
+  `"exportChanges"` is needed for each stick, also for a new one. For sticks and folders
+  it also has same (nothing is left to do), free, short (so many bytes are missing
+  while the old songs stay) and shortAfter (when they go first).
+  `"exportStart", {tracks,place,changes,chosen,inParts,quiet}` copies. chosen is
+  {all,keys}, which the program only keeps. With inParts the old songs go first, and
+  a copy that stops leaves only a part. Without it, a player finds what it found
+  before until everything new is there. It returns {stopped:false,name,tracks,bytes,
+  playlists,new,went,missing,failed,unchecked,corrections,lost}, or {stopped:true,name}
+  with there and of (how many songs are on it, of how many) after inParts.
+  `"cancel", {export:true}` also takes away what this copy had brought. After any other
+  end, those songs wait on the stick for the next copy.
+- With quiet, the progress of any export comes as `copying({stage,done,total,name,
+  bytes,of})` in place of `progress`. A copy to a stick has bytes and of: those of all
+  songs that are copied or read. stage is "Getting ready", "Copying", "Removing",
+  "Finishing", "Checking", "Comparing" or "Cancelling". From "Checking" on, the new
+  songs count, and a cancel only skips the rest of the check.
 - `"exportTo", {sticks:true}` returns {stick:id} when the picked folder is on a stick.
 
 ## Rust workers

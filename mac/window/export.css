@@ -14,7 +14,7 @@
 #copying .do { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 9px }
 #copying .do button { width: auto; height: 28px; padding: 0 11px; border-radius: 9px; background: var(--up); font-weight: 400 } #copying .do button:hover { background: var(--over) }
 
-/* What to copy, and where to. It lies over the songs, so the decks stay free. */
+/* What to copy, and where to. It stands on the bottom, so the upper deck stays free as long as it can. */
 #send { position: fixed; z-index: 8; left: 226px; bottom: 10px; width: 400px; max-height: calc(100vh - 66px); display: flex; flex-direction: column; background: var(--float); border: 1px solid var(--line); border-radius: 14px; box-shadow: 0 16px 40px #0003; outline: none }
 #send header { display: flex; align-items: center; justify-content: space-between; padding: 14px 12px 6px 18px } #send h2 { font-size: 15px; letter-spacing: -.01em }
 #send .x { width: 28px; padding: 0; background: none; display: grid; place-items: center } #send .x:hover { background: var(--up) }
@@ -27,7 +27,8 @@
 #send label:has(:disabled) { align-items: flex-start; background: none } #send label:has(:disabled) b { color: var(--soft) }
 #send .none { padding: 7px 6px; color: var(--soft) }
 #send .folder { margin: 4px 6px 0 }
-#send .lists { max-height: min(228px, 26vh); overflow: auto; overscroll-behavior: contain }
+/* It ends in the middle of a row, which says that more of them follow. */
+#send .lists { max-height: 240px; max-height: calc(round(down, min(224px, 26vh), 32px) + 16px); overflow: auto; overscroll-behavior: contain }
 #send em { margin-left: auto; font-style: normal; color: var(--faint) }
 #send .plan { padding: 12px 6px 0 } #send .plan > * { padding: 3px 0 }
 #send .plan:not(:empty) { margin-top: 10px; border-top: 1px solid var(--line) }
