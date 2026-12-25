@@ -1,7 +1,8 @@
 name: Decks preparation
 on:
   push:
-    # A branch export-check/window/... runs the two jobs on Linux, export-check/app/... builds the Mac app, and
+    # A branch export-check/rust/... runs only the Rust tests, which is the fastest answer. export-check/window/...
+    # runs the two jobs on Linux, export-check/app/... builds the Mac app, and
     # export-check/mac/... builds it and then starts it on a real Mac. After the first and the last, the player on
     # Linux ARM plays what the window exported. No `paths` here: a new branch with a commit that GitHub has already
     # would start nothing.
@@ -23,7 +24,7 @@ defaults:
 jobs:
   test:
     name: Library on Linux
-    if: ${{ !startsWith(github.ref, 'refs/heads/export-check/') || startsWith(github.ref, 'refs/heads/export-check/window/') }}
+    if: ${{ !startsWith(github.ref, 'refs/heads/export-check/') || startsWith(github.ref, 'refs/heads/export-check/window/') || startsWith(github.ref, 'refs/heads/export-check/rust/') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
