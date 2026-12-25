@@ -94,6 +94,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "mixer-program"
+version = "0.0.0"
+dependencies = [
+ "mixer-core",
+ "mixer-live",
+]
+
+[[package]]
 name = "num-complex"
 version = "0.4.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"

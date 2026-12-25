@@ -101,7 +101,7 @@ So these checks belong to a person. **There are no steps for them yet, so don't 
 6. **`MIX` turned while a player plays,** with both sliders closed. The room must stay silent.
 7. **The boards from HiFiBerry** (DAC8x and ADC8x). Linux opens them with eight in and eight out, and we would use the first four.
 8. **A network between two boxes,** with real clocks: how late pieces really come, and how large the reserve has to be.
-9. **Two players as programs of their own,** beside the mixer.
+9. **Two players in boxes of their own,** with real cables. As [programs of their own on one computer](../../three/README.md), they work.
 10. **A mixer that runs all night.** The longest pretend run lasts 1 minute.
 
 ## What a program around it has to do

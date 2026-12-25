@@ -1,0 +1,176 @@
+#!/usr/bin/env python3
+"""The checks must be able to fail. These tests give them recordings with one known fault each. No program is started."""
+
+import os
+import struct
+import sys
+import tempfile
+import unittest
+from array import array
+
+sys.dont_write_bytecode = True
+
+import look
+from tracks import FRAME, RATE, Track
+
+A, B = Track("Alpha one", 4), Track("Bravo one", 4)
+PIECE, BLOCK = 256, 128
+
+
+def came(track, first, count, number=0, connection=1, at=0.0):
+    """Pieces of a track as a player sends them, one every 256 frames."""
+    sound = track.sound()
+    return [
+        look.Piece(connection, number + i * PIECE, PIECE, at + (i + 1) * PIECE / RATE,
+                   sound[(first + i * PIECE) * FRAME : (first + (i + 1) * PIECE) * FRAME])
+        for i in range(count)
+    ]
+
+
+def went(count, room=(), phones=(), delay=look.DELAY, at=0.0):
+    """Blocks that play the tracks from their beginning, so many frames later. Tracks come with a volume."""
+    out = []
+    for k in range(count):
+        samples = []
+        for i in range(k * BLOCK - delay, (k + 1) * BLOCK - delay):
+            for side in (room, phones):
+                frame = [0.0, 0.0]
+                for track, volume in side:
+                    if i >= 0:
+                        l, r = struct.unpack_from("<2f", track.sound(), i * FRAME)
+                        frame = [frame[0] + l * volume, frame[1] + r * volume]
+                samples += frame
+        out.append(look.Block(k, at + k * BLOCK / RATE, BLOCK, True, struct.pack(f"<{len(samples)}f", *samples)))
+    return out
+
+
+class Tracks(unittest.TestCase):
+    def test_each_frame_knows_its_track_and_its_place(self):
+        for place in [0, 1, 32_767, 32_768, 100_000, A.frames - 1]:
+            self.assertEqual(A.place(A.sound()[place * FRAME : (place + 1) * FRAME]), place)
+        for place in [0, 5_000, 70_000]:
+            self.assertIsNone(B.piece(A.sound()[place * FRAME : (place + PIECE) * FRAME]))
+
+    def test_silence_and_a_quieter_piece_are_no_part_of_it(self):
+        self.assertIsNone(A.piece(bytes(PIECE * FRAME)))
+        quiet = struct.pack("<512f", *(x * 0.999 for x in struct.unpack("<512f", A.sound()[: PIECE * FRAME])))
+        self.assertIsNone(A.piece(quiet))
+
+
+class Rows(unittest.TestCase):
+    def test_a_whole_row_is_right(self):
+        self.assertEqual(look.in_a_row(came(A, 1000, 100), A), (None, (1000, 1000 + 100 * PIECE)))
+
+    def test_one_fault_is_found(self):
+        whole = came(A, 1000, 100)
+        changed = bytearray(whole[50].sound)
+        changed[700] ^= 1
+        faults = {
+            "missing": whole[:50] + whole[51:],
+            "twice": whole[:50] + whole[49:],
+            "changed": [*whole[:50], whole[50]._replace(sound=bytes(changed)), *whole[51:]],
+            "another connection": [*whole[:50], *(one._replace(connection=2) for one in whole[50:])],
+            "lost on the way": [*whole[:50], *(one._replace(number=one.number + PIECE) for one in whole[50:])],
+            "another track": [*whole[:50], *came(B, 1000 + 50 * PIECE, 50, 50 * PIECE)],
+            "back to the start": [*whole[:50], *came(A, 0, 50, 50 * PIECE)],
+            "nothing": [],
+        }
+        for name, one in faults.items():
+            self.assertIsNotNone(look.in_a_row(one, A)[0], name)
+
+    def test_a_deck_that_stood_still_while_nobody_listened_is_found(self):
+        before = came(A, 0, 1)[0]
+        self.assertEqual(look.went_on(before, came(A, 50_000, 1, 50_000)[0], A), (None, 50_000))
+        for later in [came(A, 49_999, 1, 50_000)[0], came(A, 0, 1, 50_000)[0], came(B, 50_000, 1, 50_000)[0]]:
+            self.assertIsNotNone(look.went_on(before, later, A)[0])
+
+
+class Outputs(unittest.TestCase):
+    def test_a_track_is_heard_at_its_place_and_another_one_isnt(self):
+        a, b = came(A, 0, 300), came(B, 0, 300)
+        out = went(400, room=[(A, 0.5), (B, 0.5)], phones=[(B, 0.5)])
+        for part, delay in look.heard(out, b, B, look.PHONES, 0.5):
+            self.assertGreater(part, 0.99)
+            self.assertAlmostEqual(delay, look.DELAY, delta=2)
+        for part, _ in look.heard(out, a, A, look.PHONES, 0.5):
+            self.assertLess(part, 0.1)
+        for came_in, track in [(a, A), (b, B)]:
+            for part, delay in look.heard(out, came_in, track, look.ROOM, 0.5):
+                self.assertGreater(part, 0.6)
+                self.assertAlmostEqual(delay, look.DELAY, delta=2)
+
+    def test_a_leak_of_16_db_less_is_found(self):
+        out = went(400, room=[(B, 0.5), (A, 0.08)])
+        for part, _ in look.heard(out, came(A, 0, 300), A, look.ROOM, 0.5):
+            self.assertGreater(part, 0.1)
+
+    def test_an_output_that_plays_from_another_place_is_found(self):
+        b = came(B, 0, 300)
+        for _, delay in look.heard(went(400, room=[(B, 0.5)], delay=look.DELAY + 200), b, B, look.ROOM, 0.5):
+            self.assertAlmostEqual(delay, look.DELAY + 200, delta=2)
+        for part, _ in look.heard(went(400, room=[(B, 0.5)], delay=look.DELAY + 2000), b, B, look.ROOM, 0.5):
+            self.assertLess(part, 0.1)
+
+    def test_a_hole_of_the_card_is_stepped_over(self):
+        out = went(400, room=[(B, 0.5)])
+        del out[190]
+        for part, delay in look.heard(out, came(B, 0, 300), B, look.ROOM, 0.5):
+            self.assertGreater(part, 0.99)
+            self.assertAlmostEqual(delay, look.DELAY, delta=2)
+        with self.assertRaises(ValueError):
+            look.heard(out[::2], came(B, 0, 300), B, look.ROOM, 0.5)
+
+    def test_one_dead_side_is_found(self):
+        out = []
+        for block in went(400, phones=[(B, 0.5)]):
+            numbers = array("f", block.sound)
+            numbers[3::4] = array("f", bytes(4 * block.count))
+            out.append(block._replace(sound=numbers.tobytes()))
+        left, right = look.heard(out, came(B, 0, 300), B, look.PHONES, 0.5)
+        self.assertGreater(left[0], 0.99)
+        self.assertEqual(right, (0.0, None))
+        self.assertEqual(look.quietest(look.during(out, 0.1, 1), look.PHONES), 0)
+
+    def test_a_deck_that_stood_still_is_late(self):
+        whole = came(B, 0, 300)
+        self.assertAlmostEqual(look.pace(whole), 0, delta=0.001)
+        later = [*whole[:100], *(one._replace(at=one.at + 0.05) for one in whole[100:])]
+        self.assertIsNone(look.in_a_row(later, B)[0])
+        self.assertAlmostEqual(look.pace(later), 0.05, delta=0.001)
+
+    def test_what_the_card_left_out_is_counted(self):
+        out = went(10)
+        self.assertEqual(look.left_out(out), [])
+        self.assertEqual(look.left_out(out[:3] + out[5:]), [(out[2].at, 2)])
+
+    def test_one_quiet_block_is_a_gap(self):
+        out = look.during(went(200, phones=[(B, 0.5)]), 0.1, 1)
+        self.assertGreater(look.quietest(out, look.PHONES), 0.8)
+        out[50] = out[50]._replace(sound=bytes(len(out[50].sound)))
+        self.assertLess(look.quietest(out, look.PHONES), 0.1)
+
+    def test_the_smallest_number_isnt_silence(self):
+        silent = look.Block(0, 0, 2, True, bytes(32))
+        self.assertTrue(look.is_silent(silent))
+        self.assertTrue(look.is_silent(silent._replace(sound=struct.pack("<8f", *[-0.0] * 8))))
+        self.assertFalse(look.is_silent(silent._replace(sound=struct.pack("<8f", 0, 0, 0, 0, 1e-38, 0, 0, 0))))
+
+
+class Files(unittest.TestCase):
+    def test_an_entry_that_a_crash_cut_is_left_out(self):
+        entry = lambda n, sound: struct.pack("<4Q", 1, n, len(sound) // FRAME, 2_000_000_000) + sound
+        with tempfile.TemporaryDirectory() as folder:
+            path = os.path.join(folder, "a")
+            whole = entry(0, bytes(16)) + entry(2, bytes(24))
+            for cut, count in [(len(whole), 2), (len(whole) - 1, 1), (32 + 16 + 5, 1), (47, 0), (0, 0)]:
+                with open(path, "wb") as file:
+                    file.write(whole[:cut])
+                found = look.pieces(path, 10.0)
+                self.assertEqual(len(found), count, cut)
+            with open(path, "wb") as file:
+                file.write(whole)
+            self.assertEqual([(one.number, one.count, one.at) for one in look.pieces(path, 10.0)], [(0, 2, 12.0), (2, 3, 12.0)])
+
+
+if __name__ == "__main__":
+    unittest.main()
