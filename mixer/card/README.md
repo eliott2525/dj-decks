@@ -156,6 +156,6 @@ Nothing here was measured on a real card.
 - A card that is in use is refused with a sentence. `snd-aloop` isn't taken in place of the real one.
 - The program itself was run with typed answers: a check that passes, one that says NO, one without the word `silent`, one with `stop` while the note plays, and one that is stopped with Ctrl-C.
 
-On GitHub, [`mixer.yml`](../../.github/workflows/mixer.yml) makes the whole table with the tests of the mixer. Its job `card` does a whole pretended run and the part with ALSA. When its machine has no `snd-aloop`, it shows a warning, and that part was built and not run.
+On GitHub, [`mixer.yml`](../../.github/workflows/mixer.yml) makes the whole table with the tests of the mixer. Its job `card` does a whole pretended run and the part with ALSA. When its machine has no `snd-aloop`, it shows a warning, and that part was built and not run. The kernel of GitHub's machines has had no such module so far, so there the job has only built this part. The five tests ran and passed on a rented machine with an ordinary Ubuntu kernel.
 
 **Not known before the real card is here:** whether three blocks of 128 run without a gap on the computer of the mixer, how loud `PHONES` is in its middle, whether `MIX` reaches the room, how quiet the inputs are, how much one input hears of the one beside it (the pretended card has none of that, so checks 7 and 8 may say NO to a good card), and how Linux shows the card after its cable was pulled.
