@@ -7,7 +7,7 @@
 
 use crate::card::{Card, Facts, Fault};
 use crate::guard::{Guard, Refused};
-use crate::measure::{Meter, PART, Sound, Table, WINDOW};
+use crate::measure::{Meters, PART, Sound, Table, WINDOW};
 use crate::tone::{Gate, LEVEL, LONGEST, Note, PATTERN, PITCHES, pattern, wave};
 use crate::{FOUR, Nanos, RATE};
 use mixer_core::{Control, Frame, SILENCE};
@@ -148,7 +148,7 @@ pub struct Worker {
     out: Vec<f32>,
     mix: Vec<f32>,
     table: Table,
-    meters: [Meter; TRACKS],
+    meters: Meters<TRACKS>,
     at: usize,
     silent_for: u64,
     steady_for: u64,
@@ -226,7 +226,7 @@ impl Worker {
             out: vec![0.0; size],
             mix: vec![0.0; size],
             table: Table::new(),
-            meters: [Meter::default(); TRACKS],
+            meters: Meters::default(),
             at: 0,
             silent_for: 0,
             steady_for: 0,
@@ -363,7 +363,7 @@ impl Worker {
             self.gone = true;
             self.last = None;
             self.shared.card_gone();
-            self.meters = [Meter::default(); TRACKS];
+            self.meters = Meters::default();
             self.at = 0;
             self.send_window(self.card.now());
         }
@@ -458,13 +458,11 @@ impl Worker {
                 }
                 self.proof.gate.close_quickly();
             }
-            for (meter, x) in self.meters.iter_mut().zip(all) {
-                meter.take(&self.table, self.at, x);
-            }
+            self.meters.take(&self.table, self.at, &all);
             self.write_down(&all);
             self.at += 1;
             if self.at.is_multiple_of(PART) {
-                self.meters.iter_mut().for_each(Meter::part);
+                self.meters.part();
             }
             if self.at == WINDOW {
                 self.at = 0;
@@ -487,10 +485,7 @@ impl Worker {
     }
 
     fn send_window(&mut self, now: Nanos) {
-        let mut sounds = [Sound::default(); TRACKS];
-        for (sound, meter) in sounds.iter_mut().zip(&mut self.meters) {
-            *sound = meter.end();
-        }
+        let sounds = self.meters.end();
         let part = |from: usize| std::array::from_fn(|i| sounds.get(from + i).copied().unwrap_or_default());
         let long = WINDOW as u64;
         // First what plays: with everything closed, our mixer sends silence too.

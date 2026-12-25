@@ -51,57 +51,82 @@ impl Default for Table {
     }
 }
 
-/// Collects one window of one socket.
+/// Collects one window of `N` sockets at once. Side by side, so that the processor can take several in one step.
 #[derive(Debug, Clone, Copy)]
-pub struct Meter {
-    sum: f64,
-    squares: f64,
-    peak: f32,
-    part: f32,
-    low: f32,
-    at: [[f64; 2]; 2],
+pub struct Meters<const N: usize> {
+    sum: [f64; N],
+    squares: [f64; N],
+    peak: [f32; N],
+    part: [f32; N],
+    low: [f32; N],
+    /// For each pitch, both halves of the wave.
+    at: [[[f64; N]; 2]; 2],
 }
 
-impl Default for Meter {
+impl<const N: usize> Default for Meters<N> {
     fn default() -> Self {
-        Self { sum: 0.0, squares: 0.0, peak: 0.0, part: 0.0, low: f32::INFINITY, at: [[0.0; 2]; 2] }
+        Self {
+            sum: [0.0; N],
+            squares: [0.0; N],
+            peak: [0.0; N],
+            part: [0.0; N],
+            low: [f32::INFINITY; N],
+            at: [[[0.0; N]; 2]; 2],
+        }
     }
 }
 
-impl Meter {
+impl<const N: usize> Meters<N> {
     /// Frame `i` of the window.
-    pub fn take(&mut self, table: &Table, i: usize, x: f32) {
-        let wide = f64::from(x);
-        self.sum += wide;
-        self.squares += wide * wide;
-        self.part = self.part.max(x.abs());
-        if let Some(row) = table.0.get(i) {
-            for (at, row) in self.at.iter_mut().zip(row) {
-                for (at, by) in at.iter_mut().zip(row) {
-                    *at += wide * f64::from(*by);
-                }
+    pub fn take(&mut self, table: &Table, i: usize, all: &[f32; N]) {
+        let wide = all.map(f64::from);
+        for (sum, x) in self.sum.iter_mut().zip(wide) {
+            *sum += x;
+        }
+        for (squares, x) in self.squares.iter_mut().zip(wide) {
+            *squares += x * x;
+        }
+        for (part, x) in self.part.iter_mut().zip(all) {
+            *part = part.max(x.abs());
+        }
+        for (at, by) in self.at.iter_mut().flatten().zip(table.0.get(i).into_iter().flatten().flatten()) {
+            let by = f64::from(*by);
+            for (at, x) in at.iter_mut().zip(wide) {
+                *at += x * by;
             }
         }
     }
 
     /// The end of a part.
     pub fn part(&mut self) {
-        let part = std::mem::take(&mut self.part);
-        self.peak = self.peak.max(part);
-        self.low = self.low.min(part);
+        for ((part, peak), low) in self.part.iter_mut().zip(&mut self.peak).zip(&mut self.low) {
+            *peak = peak.max(*part);
+            *low = low.min(*part);
+            *part = 0.0;
+        }
     }
 
     /// The end of the window.
-    pub fn end(&mut self) -> Sound {
+    pub fn end(&mut self) -> [Sound; N] {
         let it = std::mem::take(self);
         let n = WINDOW as f64;
-        let mean = it.sum / n;
-        Sound {
-            loud: (2.0 * (it.squares / n - mean * mean).max(0.0)).sqrt() as f32,
-            peak: it.peak,
-            low: if it.low.is_finite() { it.low } else { 0.0 },
-            at: it.at.map(|[a, b]| a.hypot(b) as f32),
+        let mut all = [Sound::default(); N];
+        for (sound, (sum, squares)) in all.iter_mut().zip(it.sum.iter().zip(it.squares)) {
+            let mean = sum / n;
+            sound.loud = (2.0 * (squares / n - mean * mean).max(0.0)).sqrt() as f32;
         }
+        for (sound, (peak, low)) in all.iter_mut().zip(it.peak.iter().zip(it.low)) {
+            sound.peak = *peak;
+            sound.low = if low.is_finite() { low } else { 0.0 };
+        }
+        for (pitch, [a, b]) in it.at.iter().enumerate() {
+            for (sound, (a, b)) in all.iter_mut().zip(a.iter().zip(b)) {
+                if let Some(at) = sound.at.get_mut(pitch) {
+                    *at = a.hypot(*b) as f32;
+                }
+            }
+        }
+        all
     }
 }
 
@@ -112,15 +137,15 @@ mod tests {
     use crate::tone::wave;
 
     fn measure(sound: impl Fn(u64) -> f64) -> Sound {
-        let (table, mut meter) = (Table::new(), Meter::default());
+        let (table, mut meter) = (Table::new(), Meters::<1>::default());
         for i in 0..WINDOW {
             // Not from the beginning, because a window begins anywhere.
-            meter.take(&table, i, sound(i as u64 + 12_345) as f32);
+            meter.take(&table, i, &[sound(i as u64 + 12_345) as f32]);
             if i % PART == PART - 1 {
                 meter.part();
             }
         }
-        meter.end()
+        meter.end()[0]
     }
 
     #[test]
