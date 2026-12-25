@@ -309,6 +309,39 @@ async def owner(browser, root):
         # A song that is bought into a folder that Decks knows is there at the next start, without a press.
         await expect(page.locator('#music')).to_contain_text('77', timeout=60000)
 
+        # Without the AI model, nobody knows where the bar begins. The owner answers all questions about one song.
+        id = await page.evaluate("app.doubts().find(id => app.songs.get(id).grid && !app.songs.get(id).waiting)")
+        await page.evaluate("""id => {
+          const at = document.createElement('button')
+          at.id = 'at'
+          at.textContent = 'Check'
+          at.style.cssText = 'position:absolute;left:300px;top:600px;z-index:1'
+          document.body.append(at)
+          at.onclick = () => app.question(id, at)
+        }""", id)
+        answered = []
+        while note := await page.evaluate('id => app.doubt(id)', id):
+            assert note not in answered, (note, answered)
+            answered.append(note)
+            pop = page.locator('#question')
+            if not await pop.is_visible():
+                await page.locator('#at').click()
+            sure = pop.get_by_text('It’s ')
+            if await sure.count():
+                await sure.click()
+            else:
+                # The deck does this: the owner puts the first beat of a bar under the line there.
+                await page.evaluate("id => app.change('edit', { id, field: 'grid', value: { ...app.songs.get(id).grid, bar: true } }).then(() => {})", id)
+            for _ in range(200):
+                if await page.evaluate('id => app.doubt(id)', id) != note:
+                    break
+                await page.wait_for_timeout(20)
+        await expect(page.locator('#question')).to_be_hidden()
+        assert 'Set first beat' in answered, answered
+        await page.evaluate('app.refresh()')
+        track = await page.evaluate('id => app.songs.get(id)', id)
+        assert track['grid']['bar'] and not track['issues'] and id not in await page.evaluate('app.doubts()'), track
+
     await session(browser, root, first)
     song(root / 'Records 2026', 77, 6)
     await session(browser, root, again)
