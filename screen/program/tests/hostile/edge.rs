@@ -15,7 +15,16 @@ const STARTS: f64 = 0.002;
 
 /// A paused deck at `place` seconds, on a tone of 100 Hz that shows each click.
 fn paused_at(place: f64) -> Card {
-    let mut card = Card::new(48_000, 64);
+    paused(place, 64)
+}
+
+/// With blocks of this size, in the middle of the minute.
+fn paused_with(block: usize) -> Card {
+    paused(30.0, block)
+}
+
+fn paused(place: f64, block: usize) -> Card {
+    let mut card = Card::new(48_000, block);
     card.load(tone(60));
     card.wait(200);
     card.deck.act(Act::Down(Button::Quantize), card.now);
@@ -108,10 +117,161 @@ fn cue_in_the_middle_of_a_turn_stays() {
     let status = card.deck.deck(card.now).0.status;
     let cue = status.cue as f64 / 44_100.0;
     assert!((cue - heard).abs() < 0.002, "heard at {heard}, the point is at {cue}");
-    assert!((card.place() - cue).abs() < 0.012, "{} {cue}", card.place());
+    assert_eq!(card.place(), cue);
     turn(&mut card, 0.1, 100);
     card.wait(200);
-    assert!((card.place() - cue - 0.18).abs() < 0.012, "after a rest it counts again: {}", card.place());
+    assert!((card.place() - cue - 0.18 + STARTS).abs() < 0.0001, "after a rest it counts again: {}", card.place());
+}
+
+/// When a press is made: with the last report of the edge, or before or after it. The board waits up to 5 ms before it
+/// believes a finger, and the wheel goes on telling.
+const BESIDE: [i64; 6] = [-5000, -1000, 0, 20, 300, 1000];
+
+/// The edge turns at `speed` seconds of the track in a second, and `act` comes in the middle of it, this many microseconds
+/// beside a report. Each report has its own time, also when blocks are long. Gives the deck back when all is at rest, and
+/// where it was heard when the finger pressed.
+fn pressed_in_a_turn(mut card: Card, drawn: bool, speed: f64, act: Act, beside: i64) -> (Card, f64) {
+    let every = if drawn { 16 } else { 1 };
+    let (mut heard, began) = (0.0, card.now);
+    for n in 1..=400 / every {
+        let now = began + n * every * MS;
+        while card.now < now {
+            card.wait(1);
+        }
+        let gone = speed * every as f64 / 1000.0;
+        let edge = Edge { plays: gone * NUDGE / TURN, stands: gone };
+        match drawn {
+            true => card.deck.nudge(edge, now),
+            false => card.deck.wheel_nudge(edge, now),
+        }
+        if n == 200 / every {
+            heard = card.place();
+            card.deck.act(act, now.saturating_add_signed(beside * 1000));
+        }
+    }
+    if act == Act::Down(Button::Cue) {
+        card.deck.act(Act::Up(Button::Cue), card.now);
+    }
+    card.wait(300);
+    (card, heard)
+}
+
+/// What is wrong with each kind of press in the middle of a turn, with this wheel and blocks of this size.
+fn presses_in_a_turn(drawn: bool, block: usize) -> Vec<String> {
+    let mut wrong = Vec::new();
+    let cases = [-1.5, 0.2].into_iter().flat_map(|speed| BESIDE.map(|beside| (speed, beside)));
+    for (speed, beside, slip) in cases.flat_map(|(speed, beside)| [(speed, beside, false), (speed, beside, true)]) {
+        let run = |act| {
+            let mut card = paused_with(block);
+            card.deck.set_wheel(if drawn { deck_core::Wheel::default() } else { deck_core::Wheel::JOG });
+            if slip {
+                card.deck.act(Act::Down(Button::Slip), card.now);
+            }
+            card.wait(100);
+            pressed_in_a_turn(card, drawn, speed, act, beside)
+        };
+        // A press counts two blocks and 1 ms later than it was made, the hand is heard later than it is, and it runs out in
+        // 20 ms (rules 2 and 57 of the engine).
+        let late = 0.03 + if drawn { 0.04 } else { 0.0 } + 2.0 * block as f64 / 48_000.0;
+        let near = |a: f64, b: f64| (a - b).abs() < late * speed.abs();
+        let mut must = |good: bool, what: &str, card: &Card, heard: f64| {
+            if !good {
+                let status = card.deck.deck(card.now).0.status;
+                let how = format!("drawn {drawn}, blocks of {block}, speed {speed}, {beside} us, slip {slip}");
+                wrong.push(format!("{what}: {how}: heard at {heard:.4}, now {:.4} {status:?}", card.place()));
+            }
+        };
+        let status = |card: &Card| card.deck.deck(card.now).0.status;
+
+        // Cue: a point, and the deck stands on it. Held, it plays from there.
+        let (mut card, heard) = run(Act::Down(Button::Cue));
+        let cue = status(&card).cue;
+        must(status(&card).position == cue as f64 && near(cue as f64 / 44_100.0, heard), "Cue", &card, heard);
+        card.deck.act(Act::Down(Button::Cue), card.now);
+        card.wait(200);
+        must(card.state() == State::Previewing && status(&card).cue == cue, "Cue held", &card, heard);
+
+        // A jump goes by its beats, from where the edge brought the deck.
+        for (act, far) in [(Act::Jump(4.0), 2.0), (Act::Down(Button::JumpBack), -2.0)] {
+            let (card, heard) = run(act);
+            must(near(card.place(), heard + far) && card.state() == State::Paused, "a jump", &card, heard);
+        }
+        let (card, heard) = run(Act::Place(0.75));
+        must(near(card.place(), 45.0), "a finger on the whole track", &card, heard);
+
+        // Play starts there, also with slip: it doesn't go back to where the edge began.
+        let (card, heard) = run(Act::Down(Button::Play));
+        let far = (card.place() - heard - 0.5).abs();
+        must(card.state() == State::Playing && far < late * (1.0 + speed.abs()), "Play", &card, heard);
+
+        // The start of a loop, and a whole one.
+        let (card, heard) = run(Act::Down(Button::LoopIn));
+        let mark = status(&card).mark.map_or(0.0, |mark| mark as f64 / 44_100.0);
+        must(near(mark, heard) && !status(&card).hand, "Loop in", &card, heard);
+        let (card, heard) = run(Act::LoopSize(4.0));
+        let (start, long) = status(&card).looping.map_or((0.0, 0.0), |on| (on.start as f64 / 44_100.0, on.length));
+        must(near(start, heard) && (long - 88_200.0).abs() < 0.001, "a loop", &card, heard);
+    }
+    wrong
+}
+
+/// Each press while the edge turns does what it does on a deck that stands still, with both wheels and with small and large
+/// blocks. After it, the edge moves nothing until it has rested, except under Play, where it is a nudge.
+#[test]
+fn every_press_counts_while_the_edge_turns() {
+    let all = [(false, 64), (false, 1024), (true, 64), (true, 1024)];
+    let wrong: Vec<_> = std::thread::scope(|scope| {
+        let threads = all.map(|(drawn, block)| scope.spawn(move || presses_in_a_turn(drawn, block)));
+        threads.into_iter().flat_map(|thread| thread.join().expect("no panic")).collect()
+    });
+    assert!(wrong.is_empty(), "{} are wrong:\n{}", wrong.len(), wrong.join("\n"));
+}
+
+/// The same with the buttons of the board, which waits before it believes them. A held Cue then plays from the new point.
+#[test]
+fn buttons_of_the_board_while_the_edge_turns() {
+    let mut robot = Robot::start(&["--songs", "50", "--scale", "0.1"]);
+    robot.all(&["wait 100", "board plug", "wait 150", "tap browse", "wait 400", "board tap knob", "wait 400"]);
+    robot.all(&["tap quantize", "board tap play", "wait 9000", "board tap play", "wait 500"]);
+    let (mut beside, mut silent, mut lost) = (Vec::new(), 0, 0);
+    for speed in ["0.2", "-0.2", "0.5", "-0.5"] {
+        for ms in 300..320 {
+            robot.all(&[&format!("board wheel {speed}"), &format!("wait {ms}"), "board down cue", "wait 60"]);
+            robot.all(&["board up cue", "wait 20", "board wheel 0", "wait 400"]);
+            let deck = robot.deck();
+            assert_eq!(deck.text("/deck/state"), "paused");
+            let far = deck.place() - deck.number("/deck/cue");
+            if far != 0.0 {
+                beside.push(far);
+            }
+            robot.all(&["board down cue", "wait 200"]);
+            silent += usize::from(robot.deck().text("/deck/state") != "previewing");
+            robot.all(&["board up cue", "wait 300", &format!("board wheel {speed}"), &format!("wait {ms}")]);
+            let before = robot.deck().place();
+            robot.say(if ms % 2 == 0 { "board tap jump-ahead" } else { "board tap jump-back" });
+            robot.all(&["wait 60", "board wheel 0", "wait 400"]);
+            // 4 beats are about 2 seconds.
+            lost += usize::from((robot.deck().place() - before).abs() < 1.0);
+        }
+    }
+    assert!(beside.is_empty(), "{} of 80 times beside the cue point: {beside:?}", beside.len());
+    assert_eq!((silent, lost), (0, 0), "a held Cue that was silent, and jumps that did nothing, of 80");
+}
+
+/// A turn without a rest on a song that is still being read: 4 seconds are there when it begins, and a minute soon after.
+#[test]
+fn a_long_turn_goes_on_into_what_was_read_since() {
+    let mut card = Card::new(48_000, 64);
+    let (mut writer, track) = Track::new(44_100, Some(60 * 44_100));
+    writer.push(&vec![[0.1; 2]; 4 * 44_100]).expect("room");
+    card.load(track);
+    card.wait(300);
+    turn(&mut card, 0.5, 200);
+    writer.push(&vec![[0.1; 2]; 56 * 44_100]).expect("room");
+    writer.finish();
+    turn(&mut card, 5.0, 4000);
+    card.wait(300);
+    assert!((card.place() - 5.5 * TURN + STARTS).abs() < 0.0001, "{}", card.place());
 }
 
 /// The drawn wheel tells of itself 60 times a second, and the real one 1000 times (rule B12). After the real one, the engine
@@ -168,6 +328,21 @@ fn a_throw_over_the_start_begins_the_track_soon() {
             // 2 ms of it are on purpose: nothing of the first beat is cut.
             assert!(silent < 8 * 48, "{speed} turns a second, {late}: {:.1} ms of silence", silent as f64 / 48.0);
         }
+    }
+}
+
+/// Cue ends a throw also when it comes right after the finger left the wheel. The board waits 3 ms before it believes that,
+/// and until then the hand is still on (rule B5).
+#[test]
+fn cue_right_after_a_throw_goes_to_the_cue_point() {
+    for ms in 3..=16 {
+        let mut robot = Robot::start(&["--songs", "50", "--scale", "0.1"]);
+        robot.all(&["wait 100", "board plug", "wait 150", "tap browse", "wait 400", "board tap knob", "wait 200"]);
+        robot.all(&["board tap play", "wait 5000", "board down hand", "wait 100", "board wheel -3 20", "wait 50"]);
+        robot.all(&["board up hand", &format!("wait {ms}"), "board tap cue", "wait 300"]);
+        let deck = robot.deck();
+        let seen = (deck.text("/deck/state"), deck.place(), deck.number("/deck/cue"), deck.yes("/deck/hand"));
+        assert_eq!(seen, ("paused", 0.0, 0.0, false), "{ms} ms after the throw");
     }
 }
 
@@ -399,4 +574,40 @@ fn the_drawn_wheel_does_the_same() {
     let moved = back.place() - turned.place();
     assert!((moved + TURN / 2.0 - STARTS).abs() < 0.003, "{moved}");
     assert_eq!((back.text("/deck/state"), back.yes("/deck/hand")), ("paused", false));
+}
+
+/// Slip and quantize are switches, so the edge goes on under them. Play then starts where the edge put the track, and Cue
+/// goes to the beat.
+#[test]
+fn a_switch_in_the_middle_of_a_turn_leaves_the_edge_alone() {
+    for (was, presses) in [(false, 1), (true, 1), (true, 2), (false, 2)] {
+        for rest in [0, 300] {
+            let mut card = paused_at(20.0);
+            if was {
+                card.deck.act(Act::Down(Button::Slip), card.now);
+                card.wait(100);
+            }
+            turn(&mut card, 0.5, 500);
+            for _ in 0..presses {
+                card.deck.act(Act::Down(Button::Slip), card.now);
+                turn(&mut card, 0.25, 250);
+            }
+            card.wait(rest);
+            let (place, now) = (card.place(), card.now);
+            let all = 20.0 + (0.5 + 0.25 * f64::from(presses)) * TURN - STARTS;
+            assert!((place - all).abs() < if rest == 0 { 0.03 } else { 0.0001 }, "{was} {presses}: {place}");
+            card.deck.act(Act::Down(Button::Play), card.now);
+            card.wait(1000);
+            let far = card.place() - place - (card.now - now) as f64 / SECOND as f64;
+            assert!(card.state() == State::Playing && far.abs() < 0.03, "slip {was}, {presses}, {rest}: {far}");
+        }
+    }
+    let mut card = paused_at(20.0);
+    turn(&mut card, 0.1, 200);
+    card.deck.act(Act::Down(Button::Quantize), card.now);
+    turn(&mut card, 0.1, 200);
+    card.tap(Button::Cue);
+    card.wait(300);
+    let status = card.deck.deck(card.now).0.status;
+    assert_eq!((status.cue, status.position), (20 * 44_100 + 22_050, 20.5 * 44_100.0));
 }
