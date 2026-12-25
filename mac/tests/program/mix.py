@@ -48,7 +48,10 @@ async def test_the_hands_and_words_of_the_mac(s):
     print('       ', told)
     lates = await said('lates')
     print('       ', lates)
-    assert lates['when'] == 'never' or lates['when'].count(',') >= 3
+    # gaps.py reads this line. Each gap has to stand in it.
+    gaps = [] if lates['when'] == 'never' else [gap.split(',') for gap in lates['when'].split(';')]
+    assert sum(int(count) for _, _, count, _ in gaps) == int(lates['all'])
+    assert all(0 < float(share) for share in lates['recent'].split(',')[-2:])
     assert lates['slowest'].count(',') == 5 and lates['slowest'].split(',')[1] == 'decks'
     # How many gaps there are says something only on a Mac.
     assert told['playing'] == '2' and told['ear'] == '1' and told['gaps'].isdigit() and int(told['blocks']) > 100

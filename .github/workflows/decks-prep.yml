@@ -93,6 +93,7 @@ jobs:
           "$RUNNER_TEMP/window/bin/pip" install --quiet playwright==1.56.0
           "$RUNNER_TEMP/window/bin/playwright" install --with-deps webkit chromium
           mkdir -p shots
+      - run: python3 tests/gaps.py
       # Each one also runs when another one failed. One after the other, because they measure sound as it comes.
       - run: |
           failed=()
@@ -422,7 +423,7 @@ jobs:
       # It needs the songs that the step before left in the library.
       - name: Two decks and the hands of a DJ
         if: ${{ !cancelled() && needs.package.outputs.page == 'window' }}
-        timeout-minutes: 4
+        timeout-minutes: 7
         run: tests/mix_on_a_mac.sh "$RUNNER_TEMP/app/Decks.app" "$RUNNER_TEMP/pictures"
       - name: Copy to a stick, pull it out in the middle, find and play
         if: ${{ !cancelled() && needs.package.outputs.page == 'window' }}

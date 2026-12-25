@@ -1,6 +1,7 @@
 #!/bin/bash
 # Two decks in the real app on a real Mac, for the throwaway Macs of GitHub: both play, a mouse opens a volume, turns the
-# Low and the filter, and puts a deck into the headphones. Then no block of sound may have come late. It comes after
+# Low and the filter, and puts a deck into the headphones. GitHub's Mac loses blocks of sound in every program, so two small
+# programs play silence beside the app, and it may not lose more than they do. gaps.py holds the rule. It comes after
 # window_on_a_mac.sh, which leaves its songs.
 #   mix_on_a_mac.sh DECKS.app PICTURES
 set -uo pipefail
@@ -20,6 +21,7 @@ sed -i '' 's|<script src="start.js">|<script src="report.js"></script>&|' "$app/
 grep -q report.js "$app/Contents/Resources/ui/index.html" || exit 1
 codesign --force --sign - "$app"
 swiftc -o "$work/hand" "$here/tests/hand.swift" || exit 1
+xcrun clang -O2 -Wall -Wextra -Werror -framework CoreAudio -o "$work/control" "$here/tests/control.c" || exit 1
 hand() { "$work/hand" "$@"; }
 
 result() {
@@ -35,6 +37,7 @@ end() {
     screencapture -x "$to/mix-end.png"
     [[ -n $(find ~/Library/Logs/DiagnosticReports -iname 'Decks*' -newer "$work/hand" 2> /dev/null) ]] && result "it never crashed" NO
     pkill -f "^$app/Contents/MacOS/Decks"
+    pkill -f "^$work/control"
     exit $missed
 }
 
@@ -52,6 +55,35 @@ pull() {
     read -r x y <<< "$(place "$1")"
     hand drag "$x" "$y" "$x" $((y + $2))
 }
+clock() { perl -MTime::HiRes=time -e 'printf "%.3f\n", time'; }
+at() { echo "at $1 $(clock)" >> "$round"; }
+gaps() { python3 "$here/tests/gaps.py" "$1" "$work/one.txt" "$work/two.txt" "${@:2}"; }
+# The hands for about 8 seconds, and then 20 seconds in which nothing else runs here. In run 51720535046, 7 of the 8 late
+# blocks came within about two seconds of a picture of the screen.
+measure() {
+    round=$work/round$1.txt
+    at volume; pull volume "$2"
+    at low; pull low $((0 - $2 * 9 / 10))
+    at filter; pull filter $(($2 * 9 / 10))
+    # shellcheck disable=SC2046
+    at ear; hand press $(place ear)
+    sleep 3
+    one=$(said mix)
+    at quiet
+    sleep 20
+    at end
+    two=$(said mix)
+    # The page writes once a second.
+    sleep 1.5
+    said lates | tee -a "$round"
+}
+
+"$work/control" > "$work/one.txt" &
+"$work/control" > "$work/two.txt" &
+from=$(clock)
+sleep 60
+gaps alone "$from" "$(clock)"
+if [[ $(pgrep -f "^$work/control" | wc -l) -ne 2 ]]; then result "two controls play beside the app" "NO: $(cat "$work/one.txt" "$work/two.txt")"; end; fi
 
 open "$app"
 for _ in $(seq 40); do places=$(said places) && [[ -n $places ]] && break; sleep 1; done
@@ -69,21 +101,8 @@ now=$(said mix)
 if [[ $(of playing "$now") != 2 ]]; then result "both decks play" "NO: $now"; end; fi
 result "both decks play" yes
 
-echo "The hands begin at $(date -u +%T)"
-pull volume -50
-pull low 45
-pull filter -45
-# shellcheck disable=SC2046
-hand press $(place ear)
-sleep 3
-# Until the end of the 20 seconds nothing else runs here. In run 51720535046, 7 of the 8 late blocks came within about two
-# seconds of a picture of the screen, and none in the 20 seconds after it.
-one=$(said mix)
-echo "Nothing else from $(date -u +%T)"
-sleep 20
-two=$(said mix) lates=$(said lates)
-echo "until $(date -u +%T)"
-printf '%s\n' "$one" "$two" "$lates"
+measure 1 -50
+printf '%s\n' "$one" "$two"
 if holds "$(of volume "$one") > .2 and $(of low "$one") < -.3 and $(of filter "$one") > .3 and $(of ear "$one") == 1"; then
     result "the volume, the Low, the filter and the headphones follow the mouse" yes
 else
@@ -100,12 +119,22 @@ if holds "all(abs($(of t "$two") - $(of t "$one") - x) < .3 for x in ($(of a "$t
 else
     result "both songs keep their tempo for 20 seconds" "NO: from $one to $two"
 fi
-# Not one since both decks play, also while the hands moved.
-if holds "$(of gaps "$two") == 0 and $(of blocks "$two") - $(of blocks "$one") > 1000"; then
-    result "no gap in the music" "yes, on $(of out "$two"): $(of blocks "$two") blocks, the slowest took $(of slowest "$two") of its time, $(of late "$two") late in silence"
-else
-    result "no gap in the music" "NO, $(of gaps "$one") while the hands moved and $(($(of gaps "$two") - $(of gaps "$one"))) in the 20 seconds after: $lates"
+gaps judge "$work/round1.txt"
+verdict=$?
+if [[ $verdict == 3 ]]; then
+    # The other way, so that each control moves again.
+    measure 2 50
+    printf '%s\n' "$one" "$two"
+    gaps judge "$work/round1.txt" "$work/round2.txt"
+    verdict=$?
 fi
+if [[ $verdict == 0 ]] && holds "$(of blocks "$two") - $(of blocks "$one") > 1000"; then
+    result "the app loses no more sound than the Mac takes from every program" "yes, on $(of out "$two"): $(of blocks "$two") blocks, $(of gaps "$two") gaps in the music, the slowest took $(of slowest "$two") of its time, $(of late "$two") late in all"
+else
+    result "the app loses no more sound than the Mac takes from every program" "NO, see VERDICT above: $two"
+fi
+pkill -TERM -f "^$work/control" && sleep 1
+tail -qn 1 "$work/one.txt" "$work/two.txt"
 
 # How much the pictures cost, so that a late block can be told from one of the app.
 for _ in 1 2 3; do screencapture -x "$to/mix.png"; sleep 2; done

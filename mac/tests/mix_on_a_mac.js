@@ -2,7 +2,8 @@
 
 // For mix_on_a_mac.sh, which puts it into the page of the real app: it puts the two longest songs onto the decks. Then it
 // says once a second what the program says about them, and where the controls are that a mouse can take. A page can't
-// write a file, so the names of three playlists carry the words out. The third one says when blocks came late, and why.
+// write a file, so the names of three playlists carry the words out. The third one says when blocks came late, and why, and
+// how much of its time the longest block took in each of the last 20 seconds. gaps.py reads it.
 ;(() => {
   const round = value => Math.round(value * 100) / 100
   const line = (first, all) => first + ' ' + Object.entries(all).map(([name, value]) => name + '=' + value).join(' ')
@@ -17,8 +18,15 @@
     const songs = [...app.songs.values()].sort((a, b) => b.seconds - a.seconds || a.title.localeCompare(b.title))
     const make = async name => (await app.change('playlistMake', { name, ids: [] })).made
     const said = await make('mix begins'), places = await make('places begin'), lates = await make('lates begin')
-    const news = []
+    const news = [], recent = []
     let gaps = 0
+    app.on('state', () => {
+      const { whilePlaying, last } = app.state.times
+      if (whilePlaying <= gaps) return
+      // The clock on the wall, so that it can be compared with what the script did then, and with the controls.
+      news.push([(Date.now() / 1000 - last.ago).toFixed(3), last.why, whilePlaying - gaps, round(last.ms)].join(','))
+      gaps = whilePlaying
+    })
     for (const deck of [0, 1]) await app.load(deck, songs[deck].id)
     setInterval(() => {
       const { decks, controls, late, times, blocks, slowest, meters, output } = app.state
@@ -29,15 +37,10 @@
         late, gaps: times.whilePlaying, blocks, slowest: round(slowest), out: (output?.name ?? 'none').replaceAll(' ', '_').slice(0, 30),
       })
       app.change('playlistName', { id: said, name }).catch(() => {})
-      if (times.whilePlaying > gaps) {
-        // The time of the clock on the wall, so that it can be compared with what the script did then.
-        const { why, ms } = times.last
-        news.push([new Date().toISOString().slice(11, 19), times.whilePlaying - gaps, why, round(ms) + 'ms'].join(','))
-        gaps = times.whilePlaying
-      }
+      recent.push(round(app.state.recent))
       const most = times.slowest
       app.change('playlistName', { id: lates, name: line('lates', {
-        when: news.slice(-8).join(';') || 'never',
+        all: times.whilePlaying, when: news.join(';') || 'never', recent: recent.slice(-20).join(','),
         slowest: most ? [round(most.ms), 'decks', ...most.decks.map(round), 'mixer', round(most.mixer)].join(',') : 'none',
       }) }).catch(() => {})
       if (decks.every(Boolean)) app.change('playlistName', { id: places, name: line('places', {

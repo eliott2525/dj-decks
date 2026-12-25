@@ -146,7 +146,7 @@ class Session(Program):
 
     async def quit(self):
         """As the Mac does it: the page saves what is left, and then the program ends."""
-        assert await self.page.evaluate('decksBeforeQuit()')
+        assert await self.page.evaluate('decksBeforeQuit()'), await self.page.locator('#say').inner_text()
         assert not self.errors, self.errors
         await self.end()
         await self.page.close()
