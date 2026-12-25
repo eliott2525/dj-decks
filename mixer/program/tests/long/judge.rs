@@ -3,8 +3,7 @@
 
 use crate::plan::{Failure, Kind, MS, S, Touch};
 use crate::world::{CONTROLS, World, slider};
-use board_message::mixer::{KNOBS, Key, Knob, PLACES};
-use board_mixer_watch::CUT;
+use board_message::mixer::{KNOBS, Key, Knob};
 use mixer_core::{CEILING, Channel, Control};
 use mixer_panel::Marks;
 use std::collections::VecDeque;
@@ -44,6 +43,10 @@ pub enum Rule {
     Place,
     /// A slider that is closed isn't exactly 0, or something is louder than the hand asks for.
     Louder,
+    /// A control moved faster than rule 123 lets it.
+    Faster,
+    /// The board was away, and a control that gets louder went to its knob faster than rule 126 lets it.
+    Walk,
     /// A control moved while nobody could see its knob.
     Alone,
     /// The gate opened with a place that isn't the one of the hand, or it stays closed.
@@ -55,7 +58,7 @@ pub enum Rule {
     Click,
 }
 
-fn control(knob: Knob) -> Control {
+pub fn control(knob: Knob) -> Control {
     use Channel::{A, B};
     [
         Control::Gain(A),
@@ -82,6 +85,17 @@ fn is_volume(knob: Knob) -> bool {
     !matches!(knob, Knob::FilterA | Knob::FilterB | Knob::Blend | Knob::Amount)
 }
 
+/// From end to end, a control needs at least this time (rule 123).
+fn fastest(knob: Knob) -> u64 {
+    if matches!(knob, Knob::SliderA | Knob::SliderB) { 10 * MS } else { 50 * MS }
+}
+
+/// A walk needs this time from end to end (rule 126), and a difference of this part of the way isn't walked.
+const WALK: u64 = 1_000 * MS;
+const TREMBLE: f64 = 0.01;
+/// A walk begins and is seen up to so much earlier than the block.
+const APART: u64 = 5 * MS;
+
 /// The largest numbers that were seen, for the report.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Worst {
@@ -93,6 +107,9 @@ pub struct Worst {
     pub back: u64,
     /// From the end of a standstill, with the board in reach, until the mixer may be heard.
     pub opens: u64,
+    /// The fastest move and the fastest walk, as parts of what the rules allow.
+    pub moves: f64,
+    pub walks: f64,
     /// How far a control was from what the hand did in the last [`LATE`], as a part of its way.
     pub far: f64,
 }
@@ -104,6 +121,8 @@ impl Worst {
         self.back = self.back.max(other.back);
         self.opens = self.opens.max(other.opens);
         self.far = self.far.max(other.far);
+        self.moves = self.moves.max(other.moves);
+        self.walks = self.walks.max(other.walks);
     }
 }
 
@@ -132,9 +151,15 @@ pub struct Judge {
     all: u64,
     /// The board can be reached and heard, without a break since then.
     good: Option<u64>,
+    /// When the last message that the program had read was last an old one, because others were lost after it.
+    old: u64,
     /// Nobody has been able to see the knobs for so long, while the program ran. And the numbers after that.
     blind: u64,
     held: Option<[f32; CONTROLS]>,
+    /// The board is back since then, and where each knob had its control before.
+    back: Option<(u64, [f64; KNOBS])>,
+    /// What the mixer had in the last block, if it could be heard, and when the panel had moved its controls for it.
+    had: Option<(u64, [f64; KNOBS])>,
     /// A standstill: since when the program goes on, whether the board was there all the time, and since when it is closed.
     woke: Option<(u64, bool)>,
     shut: u64,
@@ -158,8 +183,11 @@ impl Judge {
             quieter: QUIETER,
             all: ALL,
             good: None,
+            old: 0,
             blind: 0,
             held: None,
+            back: None,
+            had: None,
             woke: None,
             shut: 0,
             opened: false,
@@ -194,8 +222,17 @@ impl Judge {
         } else {
             self.good.get_or_insert(t);
             if age > OLDEST {
+                self.old = t;
                 (self.quieter, self.all) = (self.quieter.max(t + LATE), self.all.max(t + LATE));
             }
+        }
+        if !world.frozen
+            && reached
+            && silent <= 95 * MS
+            && self.held.is_some()
+            && let Some((_, had)) = self.had
+        {
+            self.back = Some((t, had));
         }
         if world.frozen || reached && silent <= 95 * MS {
             (self.blind, self.held) = (0, None);
@@ -210,7 +247,7 @@ impl Judge {
             *there &= world.alive && world.wired && world.sees && world.open && silent < 95 * MS;
         }
         for channel in 0..2 {
-            let shut = self.place(world, slider(channel)) <= 190.0;
+            let shut = place(world, slider(channel)) <= 190.0;
             let closing = &mut self.closing[channel];
             if !shut {
                 *closing = None;
@@ -218,16 +255,23 @@ impl Judge {
                 *closing = Some((t, t < self.quieter));
             }
         }
+        // A hand can turn round between two blocks.
+        for (i, part) in &world.corners {
+            let mut places = Knob::ALL.map(|knob| place(world, knob));
+            places[*i] = world.place(Knob::ALL[*i], *part);
+            self.sees(t, places);
+        }
         // While the reader finds out what is true, a press isn't done (rule R5 of the board).
         let hears = self.good.is_some_and(|since| t - since > QUIETER);
         self.fingers(world, hears && age <= OLDEST);
     }
 
-    fn place(&self, world: &World, knob: Knob) -> f64 {
-        let [low, high] = world.plan.ends[usize::from(knob.number())];
-        let (end, cut) = (f64::from(PLACES), f64::from(CUT));
-        let code = low + world.hand(knob) * (end - low - high);
-        ((code - cut) * end / (end - 2.0 * cut)).clamp(0.0, end)
+    fn sees(&mut self, t: u64, places: [f64; KNOBS]) {
+        let mut values = places;
+        for (value, knob) in values.iter_mut().zip(Knob::ALL) {
+            *value = self.marks.value(knob, value.round() as u16);
+        }
+        self.seen.push_back(Seen { t, places, values });
     }
 
     fn fingers(&mut self, world: &World, good: bool) {
@@ -288,8 +332,7 @@ impl Judge {
     /// After every block that the card got.
     pub fn block(&mut self, world: &World) {
         let t = world.t;
-        let values = Knob::ALL.map(|knob| self.marks.value(knob, self.place(world, knob).round() as u16));
-        self.seen.push_back(Seen { t, places: Knob::ALL.map(|knob| self.place(world, knob)), values });
+        self.sees(t, Knob::ALL.map(|knob| place(world, knob)));
         while self.seen.get(1).is_some_and(|next| next.t + LATE < t) {
             self.seen.pop_front();
         }
@@ -303,6 +346,11 @@ impl Judge {
             if world.plan.kind == Kind::Shut && *x != 0.0 {
                 self.find(Rule::Silence, t, || format!("{x} comes out, and both sliders were never open"));
             }
+        }
+        if !world.made.open || world.made.first {
+            // Nobody heard where the controls went.
+            self.had = None;
+            self.back = None;
         }
         if !world.made.open {
             if self.opened && t - self.shut > 4_300 * MS && self.good.is_some_and(|since| t - since > QUIETER) {
@@ -321,18 +369,60 @@ impl Judge {
             self.worst.opens = self.worst.opens.max(t - since);
         }
         self.knobs(world, first, healthy.is_some());
+        self.speeds(world);
         self.pressed(world);
         for channel in 0..2 {
             if world.shut[channel].is_some_and(|(since, _)| since == t)
                 && let Some((since, back)) = self.closing[channel].filter(|(since, _)| *since < t)
             {
-                let perfect = world.plan.lost == 0.0 && world.plan.late <= MS;
+                let perfect = world.plan.lost == 0.0 && world.plan.late <= MS && self.old < since;
                 let worst = match (back, perfect) {
                     (true, _) => &mut self.worst.back,
                     (_, true) => &mut self.worst.closes,
                     _ => &mut self.worst.closes_late,
                 };
                 *worst = (*worst).max(t - since);
+            }
+        }
+    }
+
+    /// Rules 123 and 126: nothing jumps, whatever the board says and however late.
+    fn speeds(&mut self, world: &World) {
+        let t = world.t;
+        let now = Knob::ALL.map(|knob| f64::from(world.at(control(knob))));
+        let whole = |knob: Knob| {
+            let (low, _, high) = control(knob).range();
+            f64::from(high - low)
+        };
+        if let Some((at, had)) = self.had.replace((world.used, now)) {
+            for (i, knob) in Knob::ALL.into_iter().enumerate() {
+                let way = (now[i] - had[i]).abs() / whole(knob);
+                let most = (world.used - at) as f64 / fastest(knob) as f64;
+                if way > 1e-6 {
+                    self.worst.moves = self.worst.moves.max(way / (most + 1e-6));
+                }
+                if way > most + 1e-6 {
+                    let (was, is, ms) = (had[i], now[i], (world.used - at) as f64 / 1e3);
+                    self.find(Rule::Faster, t, || format!("{:?} went from {was} to {is} in {ms} ms", control(knob)));
+                }
+            }
+        }
+        let Some((back, had)) = self.back.filter(|(at, _)| t < at + WALK) else { return };
+        for (i, knob) in Knob::ALL.into_iter().enumerate() {
+            // A hand that moves a knob takes its control with it. So only hands that rest can show the walk.
+            let last = world.plan.moves[i].iter().take_while(|m| m.at <= t).last();
+            if last.is_some_and(|m| m.trembles > 0.0 || m.at + m.long + LATE > back) {
+                continue;
+            }
+            let way = (now[i] - had[i]) / whole(knob);
+            let way = if is_volume(knob) { way } else { way.abs() };
+            let most = (t - back + APART) as f64 / WALK as f64 + TREMBLE + NEAR + NOISE * world.plan.noise;
+            self.worst.walks = self.worst.walks.max(way / most);
+            if way > most {
+                let (was, is, ms) = (had[i], now[i], (t - back) / MS);
+                self.find(Rule::Walk, t, || {
+                    format!("{:?} went from {was} to {is}, and the board is back since {ms} ms", control(knob))
+                });
             }
         }
     }
@@ -435,6 +525,11 @@ impl Judge {
             }
         }
     }
+}
+
+/// Where a knob stands now, from 0 to `PLACES`.
+fn place(world: &World, knob: Knob) -> f64 {
+    world.place(knob, world.hand(knob))
 }
 
 /// Everything that failed around this moment, for the message.

@@ -38,8 +38,13 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 use world::{RATE, World, Wrong};
 
-/// What is louder than this above 3 kHz is a click ("How we measure").
+/// What is louder than this above 3 kHz is a click ("How we measure"), for a channel that plays one track at full volume. Gain
+/// and Low can make it 15 dB louder than that, and then the sound that a control changes is louder by as much, and so is what
+/// the change adds. Then the limit is so far below the sound of the channel.
 const CLICK: f64 = -80.0;
+/// Clicks are looked for in pieces of so many frames, and a bit more at both ends. Each piece has its own limit.
+const PIECE: usize = RATE as usize / 10;
+const MORE: usize = RATE as usize / 50;
 
 #[derive(Debug, Clone, Copy, Default)]
 struct Sums {
@@ -48,10 +53,14 @@ struct Sums {
     time: u64,
     /// The same, with each of the runs that go side by side.
     runs: u64,
-    /// So long one of the channels had another sound, and so long other hands were on the headphones side.
+    /// So long one of the channels had another sound while the room was compared, and while the headphones were. And so long
+    /// other hands were on the headphones side.
     others: u64,
+    phones: u64,
     hands: u64,
-    /// Opened before both runs were the same again.
+    /// Twin evenings, and those in which a slider opened before both runs were the same again. The rest of these isn't
+    /// compared, and doesn't count above.
+    twins: u64,
     early: u64,
     stops: u64,
     outs: u64,
@@ -60,11 +69,13 @@ struct Sums {
     /// The fewest frames from a slider at 0 until the other sound was in its channel.
     soonest: u64,
     click: f64,
+    /// The same against the limit, which is higher where the channel plays louder than one track.
+    over: f64,
 }
 
 impl Sums {
     fn new() -> Sums {
-        Sums { soonest: u64::MAX, click: f64::NEG_INFINITY, ..Sums::default() }
+        Sums { soonest: u64::MAX, click: f64::NEG_INFINITY, over: f64::NEG_INFINITY, ..Sums::default() }
     }
 
     fn join(&mut self, other: &Sums) {
@@ -72,6 +83,8 @@ impl Sums {
         self.time += other.time;
         self.runs += other.runs;
         self.others += other.others;
+        self.phones += other.phones;
+        self.twins += other.twins;
         self.hands += other.hands;
         self.early += other.early;
         self.stops += other.stops;
@@ -80,6 +93,7 @@ impl Sums {
         self.worst.join(&other.worst);
         self.soonest = self.soonest.min(other.soonest);
         self.click = self.click.max(other.click);
+        self.over = self.over.max(other.over);
     }
 
     fn tell(&self, real: Duration) {
@@ -94,27 +108,34 @@ impl Sums {
             self.runs as f64 / 1e6 / real.as_secs_f64().max(0.001)
         );
         println!(
-            "{} standstills, {} times without the board, {} messages. A closed channel had another sound for {:.2} hours, \
-             other hands were on the headphones side for {:.2} hours. {} evenings were compared only in part",
+            "{} standstills, {} times without the board, {} messages. A closed channel had another sound for {:.2} hours while \
+             the room was compared, and for {:.2} hours while the headphones were. Other hands were on the headphones side \
+             for {:.2} hours. {} of {} twin evenings were compared only in part",
             self.stops,
             self.outs,
             self.messages,
             hours(self.others),
+            hours(self.phones),
             hours(self.hands),
-            self.early
+            self.early,
+            self.twins
         );
         println!(
             "Worst: a slider at its end is 0 in the mixer after {:.1} ms, or {:.1} ms when messages are late or lost, and after a \
              failure {:.1} ms after the first message. The \
              other sound came at the soonest {:.1} ms after that 0. After a standstill it opens within {:.1} ms. A control is \
-             {:.2}% beside the hand. The loudest click {:.1} dB",
+             {:.2}% beside the hand. The fastest move is {:.2} of rule 123, and the fastest walk {:.2} of rule 126. The loudest \
+             click {:.1} dB, or {:.1} dB against its limit",
             ms(self.worst.closes),
             ms(self.worst.closes_late),
             ms(self.worst.back),
             if self.soonest == u64::MAX { 0.0 } else { self.soonest as f64 * 1e3 / f64::from(RATE) },
             ms(self.worst.opens),
             self.worst.far * 100.0,
-            self.click
+            self.worst.moves,
+            self.worst.walks,
+            self.click,
+            self.over
         );
     }
 }
@@ -168,6 +189,10 @@ fn evening(seed: u64, kind: Kind, wrong: Wrong, until: Option<Rule>) -> (Sums, F
     // A channel is open again after it had another sound.
     let mut again = false;
     let mut heard: [Vec<Frame>; 2] = Default::default();
+    // For each block, how much louder than one track the note was.
+    let mut loud = Vec::new();
+    // The last frame at which each Cue was on. It fades out as the slider does (rule 6).
+    let mut cued = [None::<u64>; 2];
     let broken =
         |judges: &[Judge]| until.is_some_and(|rule| judges.iter().any(|j| j.found.iter().any(|(r, ..)| *r == rule)));
     while worlds[0].t < long && !broken(&judges) {
@@ -186,6 +211,7 @@ fn evening(seed: u64, kind: Kind, wrong: Wrong, until: Option<Rule>) -> (Sums, F
         assert_eq!(made, worlds.len(), "the runs have the same card");
         let (t, block) = (worlds[0].t, worlds[0].plan.block as u64);
         if kind == Kind::Notes {
+            loud.push(louder(&worlds[0]));
             for (phones, heard) in heard.iter_mut().enumerate() {
                 // 0 dB is one track at full volume, so what comes out is doubled.
                 heard.extend(
@@ -195,7 +221,11 @@ fn evening(seed: u64, kind: Kind, wrong: Wrong, until: Option<Rule>) -> (Sums, F
         }
         let [one, two, three] = &worlds[..] else { continue };
         assert_eq!((one.t, one.made), (two.t, two.made), "both runs have the same hands");
+        let mut other = false;
         for channel in 0..2 {
+            if one.made.open && one.at(mixer_core::Control::Cue(mixer_core::Channel::ALL[channel])) != 0.0 {
+                cued[channel] = Some(one.frames);
+            }
             let [a, b] = [one, two].map(|w| w.desk.mixer.channels()[channel]);
             let differs =
                 a.iter().zip(b).take(block as usize).position(|(a, b)| a.map(f32::to_bits) != b.map(f32::to_bits));
@@ -217,8 +247,9 @@ fn evening(seed: u64, kind: Kind, wrong: Wrong, until: Option<Rule>) -> (Sums, F
                 sums.soonest = sums.soonest.min(one.frames - block - since + first as u64);
             }
             (same[channel], differed[channel]) = (0, t);
-            sums.others += block * S / u64::from(RATE);
-            if one.at(mixer_core::Control::Cue(mixer_core::Channel::ALL[channel])) != 0.0 {
+            other = true;
+            // The headphones heard it, and their limiter remembers that for up to 2.5 s (rule 73).
+            if cued[channel].is_some_and(|last| one.frames <= last + world::FOLLOWS + block) {
                 uncued = one.frames + 3 * u64::from(RATE);
             }
         }
@@ -227,6 +258,10 @@ fn evening(seed: u64, kind: Kind, wrong: Wrong, until: Option<Rule>) -> (Sums, F
             if *same < World::quiet_frames() && one.at(mixer_core::Control::Cue(channel)) != 0.0 {
                 uncued = one.frames + 3 * u64::from(RATE);
             }
+        }
+        if other && compared {
+            sums.others += block * S / u64::from(RATE);
+            sums.phones += if one.frames > uncued { block * S / u64::from(RATE) } else { 0 };
         }
         if compared && !are_same(&one.out, &two.out, false, again) {
             judges[0].find(Rule::Room, t, || format!("{:?} are closed", one.shut.map(|s| s.is_some())));
@@ -245,17 +280,19 @@ fn evening(seed: u64, kind: Kind, wrong: Wrong, until: Option<Rule>) -> (Sums, F
     if kind == Kind::Notes {
         for heard in &heard {
             // The first moments belong to the start, where the outputs rise from silence and Cue is pressed.
-            let from = heard.len().min(RATE as usize * 3 / 2);
-            let measured = click(&heard[from..], RATE);
-            sums.click = sums.click.max(measured.db);
-            if measured.db > CLICK {
-                let at = (from + measured.frame) as u64 * S / u64::from(RATE);
-                judges[0].find(Rule::Click, at, || format!("{:.1} dB. {}", measured.db, worlds[0].plan.tell(at)));
+            let (over, db, frame) = loudest(heard, &loud, worlds[0].plan.block);
+            (sums.click, sums.over) = (sums.click.max(db), sums.over.max(over));
+            if over > 0.0 {
+                let at = frame as u64 * S / u64::from(RATE);
+                judges[0].find(Rule::Click, at, || {
+                    format!("{db:.1} dB, {over:.1} over its limit. {}", worlds[0].plan.tell(at))
+                });
             }
         }
     }
     sums.time = long;
     sums.runs = long * worlds.len() as u64;
+    sums.twins = u64::from(kind == Kind::Everything);
     sums.early = u64::from(!compared);
     sums.messages = worlds.iter().map(|w| w.messages).sum();
     let mut found = Vec::new();
@@ -268,6 +305,35 @@ fn evening(seed: u64, kind: Kind, wrong: Wrong, until: Option<Rule>) -> (Sums, F
     }
     found.sort_by_key(|(_, t, _)| *t);
     (sums, found)
+}
+
+/// How many dB the note in this channel is louder than one track, after Gain and the EQ, as rules 11 and 22 have it. The note
+/// lies below 200 Hz, so only Low counts. Never below 0.
+fn louder(world: &World) -> f64 {
+    let channel = mixer_core::Channel::ALL[world.plan.note.0];
+    let way = |control| {
+        let place = f64::from(world.at(control));
+        ((place.abs() - 0.02) / 0.97).clamp(0.0, 1.0).copysign(place)
+    };
+    let [gain, low] = [mixer_core::Control::Gain(channel), mixer_core::Control::Low(channel)].map(way);
+    let db = |way: f64, most: f64, least: f64| if way > 0.0 { way * most } else { way * -least };
+    (db(gain, 9.0, -26.0) + db(low, 6.0, -24.0)).max(0.0)
+}
+
+/// The loudest click against its limit: how far it is over it, how loud it is, and its frame.
+fn loudest(heard: &[Frame], louder: &[f64], block: usize) -> (f64, f64, usize) {
+    let from = RATE as usize * 3 / 2;
+    let mut worst = (f64::NEG_INFINITY, f64::NEG_INFINITY, 0);
+    for piece in (from..heard.len()).step_by(PIECE) {
+        let (first, last) = (piece.max(from + MORE) - MORE, (piece + PIECE + MORE).min(heard.len()));
+        let found = click(&heard[first..last], RATE);
+        let allowed = louder[first / block..last.div_ceil(block)].iter().fold(0.0, |a: f64, b| a.max(*b));
+        let over = found.db - CLICK - allowed;
+        if over > worst.0 {
+            worst = (over, found.db, first + found.frame);
+        }
+    }
+    worst
 }
 
 fn number(name: &str) -> Option<u64> {
@@ -312,7 +378,14 @@ fn random_hands_and_failures_keep_every_rule() {
         return;
     }
     let sums = many(number("LONG_FROM").unwrap_or(0), number("LONG_EVENINGS").unwrap_or(24), number("LONG_MINUTES"));
-    assert!(sums.others > 10 * S && sums.hands > 10 * S, "the twins had something to hear");
+    // A few evenings that somebody asked for prove less, and don't need to.
+    if sums.twins >= 10 {
+        let each = |time: u64| time as f64 / 1e6 / sums.twins as f64;
+        assert!(each(sums.others) > 6.0, "the room was compared with another sound for {:.1} s", each(sums.others));
+        assert!(each(sums.phones) > 1.0, "the headphones were compared for {:.1} s", each(sums.phones));
+        assert!(each(sums.hands) > 4.0, "other hands were there for {:.1} s", each(sums.hands));
+        assert!(sums.early * 20 <= sums.twins, "{} of {} twins stopped comparing", sums.early, sums.twins);
+    }
     assert!(sums.soonest >= world::FOLLOWS, "the other sound came before the slider had closed, so the test is wrong");
 }
 
@@ -336,6 +409,8 @@ fn every_fault_on_purpose_is_found() {
         (Wrong::Broken, Rule::Number, Kind::Everything),
         (Wrong::Hole, Rule::Click, Kind::Notes),
         (Wrong::Light, Rule::Light, Kind::Everything),
+        (Wrong::Leaps, Rule::Faster, Kind::Everything),
+        (Wrong::NoWalk, Rule::Walk, Kind::Everything),
     ];
     let next = AtomicU64::new(0);
     std::thread::scope(|s| {
