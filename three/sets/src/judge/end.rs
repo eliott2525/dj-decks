@@ -417,6 +417,7 @@ impl Judge {
             gap,
             lost: 0.0,
             delay: self.delay_moved(failure, player),
+            other: player.map(|c| self.other_lost(failure, if c == Channel::A { Channel::B } else { Channel::A })),
         }
     }
 
@@ -509,6 +510,17 @@ impl Judge {
             }
         }
         found.check(check::SAID, format!("{named} failures, each one within {SAID} s"))
+    }
+
+    /// How many seconds of its sound the other player lost around this failure without a reason of its own.
+    fn other_lost(&self, failure: &Failure, other: Channel) -> f64 {
+        let (at, ends) = (failure.at - BEFORE, failure.at + failure.lasts + AFTER);
+        let near = |from: Nanos, to: Nanos| seconds(to) >= at && seconds(from) <= ends;
+        let gaps = self.gaps.iter().filter(|gap| gap.channel == Some(other) && near(gap.from, gap.to));
+        let silent = gaps.filter(|gap| self.without_reason(gap).is_some()).map(|gap| self.long(gap)).sum::<f64>();
+        let jumps = self.jumps.iter().filter(|jump| jump.channel == Some(other) && near(jump.from, jump.now));
+        let jumps = jumps.filter(|jump| !self.is_explained(jump.from, jump.now, Of::Loss(other)));
+        silent + jumps.map(|jump| jump.size.abs()).sum::<f64>() / f64::from(self.rate)
     }
 
     /// Whether this player was heard by the mixer in the second before.
@@ -627,6 +639,22 @@ mod tests {
         assert!(named(0.3, &[(1.0, State::Playing)]) && named(3.0, &[(1.0, State::Stopped)]));
         // Nobody looked at what the mixer says.
         assert!(named(3.0, &[]));
+    }
+
+    /// What the other player lost is measured beside each failure, but not what a failure of its own takes away.
+    #[test]
+    fn what_the_other_player_lost_is_measured() {
+        let lost = |own: bool| {
+            let mut judge = Judge::new(48_000, Blocks { piece: 256, card: 128, late: 480 });
+            judge.end = 100 * S;
+            judge.failure(&Failure { what: What::Cable(Channel::B), ..cable(20.0, 3.0) });
+            if own {
+                judge.failure(&cable(21.0, 1.0));
+            }
+            silent(21 * S, 21 * S + S / 2)(&mut judge);
+            judge.finish().failures[0].other
+        };
+        assert_eq!((lost(false), lost(true)), (Some(0.5), Some(0.0)));
     }
 
     /// The players end with the set. One that ends before has stopped too early.

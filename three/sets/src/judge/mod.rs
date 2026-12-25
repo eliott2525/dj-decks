@@ -81,6 +81,8 @@ pub struct Recovery {
     pub lost: f64,
     /// How much longer a sound waits afterwards than before, in frames.
     pub delay: Option<f64>,
+    /// What the other player lost when one failed: its missing pieces, and its silence. Not what another failure explains.
+    pub other: Option<f64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -102,7 +104,7 @@ impl Verdict {
     /// One line for each failure.
     pub fn table(&self) -> String {
         let mut text = String::from(
-            "when          lasts  what                     said after  back after  room silent    room lost  delay moved\n",
+            "when          lasts  what                     said after  back after  room silent    room lost  delay moved   other lost\n",
         );
         let ms = |time: Option<f64>| time.map_or("-".into(), |time| format!("{:.0} ms", time * 1000.0));
         for one in &self.failures {
@@ -110,13 +112,14 @@ impl Verdict {
             let delay = one.delay.map_or("-".into(), |frames| format!("{frames:+.1} frames"));
             let _ = writeln!(
                 text,
-                "{when} {:7.3}  {:23}  {:>10}  {:>10}  {:>11}  {:>11}  {delay:>11}",
+                "{when} {:7.3}  {:23}  {:>10}  {:>10}  {:>11}  {:>11}  {delay:>11}  {:>11}",
                 one.failure.lasts,
                 format!("{:?}", one.failure.what),
                 ms(one.said),
                 ms(one.back),
                 ms(Some(one.gap)),
                 ms(Some(one.lost)),
+                ms(one.other),
             );
         }
         text

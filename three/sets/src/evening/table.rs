@@ -14,6 +14,8 @@ struct Kind {
     gap: Vec<f64>,
     lost: f64,
     moved: f64,
+    /// What the other player lost at most.
+    other: Option<f64>,
 }
 
 /// What many sets have in common.
@@ -80,7 +82,10 @@ impl Table {
         let what = words.next()?;
         let [said, back, gap, lost, moved] =
             [number(&mut words)?, number(&mut words)?, number(&mut words)?, number(&mut words)?, number(&mut words)?];
+        // Older sets didn't say it.
+        let other = number(&mut words).flatten();
         let kind = self.kinds.entry(kind(what)).or_default();
+        kind.other = other.map_or(kind.other, |other| Some(kind.other.unwrap_or(0.0).max(other)));
         kind.count += 1;
         kind.lasts.push(lasts * 1000.0);
         kind.said.extend(said);
@@ -103,20 +108,29 @@ impl Table {
         let _ = writeln!(
             text,
             "In milliseconds: the one in the middle / the worst one. 'back' counts from the end of the failure.\n\
-             {:22}{:>6}{:>16}{:>12}{:>12}{:>18}{:>16}{:>14}",
-            "failure", "times", "lasts", "said", "back", "room silent", "room lost, s", "delay moved"
+             {:22}{:>6}{:>16}{:>12}{:>12}{:>18}{:>16}{:>14}{:>18}",
+            "failure",
+            "times",
+            "lasts",
+            "said",
+            "back",
+            "room silent",
+            "room lost, s",
+            "delay moved",
+            "other lost, most"
         );
         for (name, kind) in &mut self.kinds {
             let _ = writeln!(
                 text,
-                "{name:22}{:>6}{:>16}{:>12}{:>12}{:>18}{:>16.1}{:>14.1}",
+                "{name:22}{:>6}{:>16}{:>12}{:>12}{:>18}{:>16.1}{:>14.1}{:>18}",
                 kind.count,
                 middle_and_most(&mut kind.lasts),
                 middle_and_most(&mut kind.said),
                 middle_and_most(&mut kind.back),
                 middle_and_most(&mut kind.gap),
                 kind.lost / 1000.0,
-                kind.moved
+                kind.moved,
+                kind.other.map_or("-".into(), |other| format!("{other:.0}"))
             );
         }
         text
@@ -153,6 +167,7 @@ mod tests {
             gap,
             lost: gap,
             delay: said.map(|_| -0.5),
+            other: Some(0.004),
         };
         let failures =
             vec![one(Channel::A, Some(0.05), 2.6), one(Channel::B, None, 0.4), one(Channel::B, Some(0.07), 0.0)];
@@ -161,7 +176,7 @@ mod tests {
         assert!(table.is_right());
         let kind = &table.kinds["Crash of a player"];
         assert_eq!((kind.count, kind.said.len(), kind.back.len(), kind.gap.len()), (3, 2, 3, 3));
-        assert!((kind.lost - 3000.0).abs() < 1.0 && kind.moved == 0.5, "{kind:?}");
+        assert!((kind.lost - 3000.0).abs() < 1.0 && kind.moved == 0.5 && kind.other == Some(4.0), "{kind:?}");
         table.read("seed 6: WRONG, 9 times as fast");
         assert!(!table.is_right());
         assert!(table.text().starts_with("2 sets, 1 of them wrong"));
