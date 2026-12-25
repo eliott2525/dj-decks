@@ -166,6 +166,9 @@ pub struct World {
     pub read: u64,
     looked: u64,
     ran: u64,
+    /// When the panel last moved its controls, and when it had moved them for the last block.
+    ticked: u64,
+    pub used: u64,
     link: Link,
     known: Arc<Known>,
     shared: Arc<Shared>,
@@ -260,6 +263,8 @@ impl World {
             read: 0,
             looked: 0,
             ran: 0,
+            ticked: 0,
+            used: 0,
             link,
             known,
             desk: Desk::new(mixer, t * 1_000),
@@ -561,9 +566,11 @@ impl World {
                 }
             }
             self.link.quiet(now);
+            self.ticked = t;
         } else if !self.wired {
             self.open = false;
             self.link.closed(now);
+            self.ticked = t;
         } else {
             while let Some((made, bytes)) = self.linux.pop_front() {
                 self.link.message(now, &bytes);
@@ -571,6 +578,7 @@ impl World {
                 self.messages += 1;
             }
             self.link.quiet(now);
+            self.ticked = t;
             if let Some(mut orders) = self.link.orders(now)
                 && self.failing(|w| w == What::Lost).is_none()
                 && self.cable.unit() >= self.plan.lost
@@ -598,6 +606,7 @@ impl World {
         // As a real card: what it had no time for is left out.
         let period = self.plan.block as u64 * 1_000_000_000 / u64::from(RATE);
         self.next_block = (self.next_block + period).max(now.saturating_sub(period));
+        self.used = self.ticked;
         self.made = self.desk.block(&mut self.out, now, self.known.at(), || after * 1_000);
         self.question = self.desk.asks();
         for (channel, name) in Channel::ALL.into_iter().enumerate() {

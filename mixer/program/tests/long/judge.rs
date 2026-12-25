@@ -93,10 +93,8 @@ fn fastest(knob: Knob) -> u64 {
 /// A walk needs this time from end to end (rule 126), and a difference of this part of the way isn't walked.
 const WALK: u64 = 1_000 * MS;
 const TREMBLE: f64 = 0.01;
-/// The panel moves a control up to so long after a block or before it, and it counts at most this time at once.
+/// A walk begins and is seen up to so much earlier than the block.
 const APART: u64 = 5 * MS;
-/// So far back a control is compared with itself. In one block alone, a small one, much too fast can still look right.
-const BACK: u64 = 20 * MS;
 
 /// The largest numbers that were seen, for the report.
 #[derive(Debug, Clone, Copy, Default)]
@@ -158,8 +156,8 @@ pub struct Judge {
     held: Option<[f32; CONTROLS]>,
     /// The board is back since then, and where each knob had its control before.
     back: Option<(u64, [f64; KNOBS])>,
-    /// What the mixer had in the last blocks, since it can be heard.
-    had: VecDeque<(u64, [f64; KNOBS])>,
+    /// What the mixer had in the last block, if it could be heard, and when the panel had moved its controls for it.
+    had: Option<(u64, [f64; KNOBS])>,
     /// A standstill: since when the program goes on, whether the board was there all the time, and since when it is closed.
     woke: Option<(u64, bool)>,
     shut: u64,
@@ -186,7 +184,7 @@ impl Judge {
             blind: 0,
             held: None,
             back: None,
-            had: VecDeque::new(),
+            had: None,
             woke: None,
             shut: 0,
             opened: false,
@@ -228,9 +226,9 @@ impl Judge {
             && reached
             && silent <= 95 * MS
             && self.held.is_some()
-            && let Some((_, had)) = self.had.back()
+            && let Some((_, had)) = self.had
         {
-            self.back = Some((t, *had));
+            self.back = Some((t, had));
         }
         if world.frozen || reached && silent <= 95 * MS {
             (self.blind, self.held) = (0, None);
@@ -347,7 +345,7 @@ impl Judge {
         }
         if !world.made.open || world.made.first {
             // Nobody heard where the controls went.
-            self.had.clear();
+            self.had = None;
             self.back = None;
         }
         if !world.made.open {
@@ -388,26 +386,23 @@ impl Judge {
     fn speeds(&mut self, world: &World) {
         let t = world.t;
         let now = Knob::ALL.map(|knob| f64::from(world.at(control(knob))));
-        while self.had.get(1).is_some_and(|(at, _)| at + BACK <= t) {
-            self.had.pop_front();
-        }
         let whole = |knob: Knob| {
             let (low, _, high) = control(knob).range();
             f64::from(high - low)
         };
-        let ago = [self.had.front().copied(), self.had.back().copied()];
-        for (at, had) in ago.into_iter().flatten() {
+        if let Some((at, had)) = self.had.replace((world.used, now)) {
             for (i, knob) in Knob::ALL.into_iter().enumerate() {
                 let way = (now[i] - had[i]).abs() / whole(knob);
-                let most = (t - at + APART) as f64 / fastest(knob) as f64;
-                self.worst.moves = self.worst.moves.max(way / most);
+                let most = (world.used - at) as f64 / fastest(knob) as f64;
+                if way > 1e-6 {
+                    self.worst.moves = self.worst.moves.max(way / (most + 1e-6));
+                }
                 if way > most + 1e-6 {
-                    let (was, is, ms) = (had[i], now[i], (t - at) as f64 / 1e3);
+                    let (was, is, ms) = (had[i], now[i], (world.used - at) as f64 / 1e3);
                     self.find(Rule::Faster, t, || format!("{:?} went from {was} to {is} in {ms} ms", control(knob)));
                 }
             }
         }
-        self.had.push_back((t, now));
         let Some((back, had)) = self.back.filter(|(at, _)| t < at + WALK) else { return };
         for (i, knob) in Knob::ALL.into_iter().enumerate() {
             // A hand that moves a knob takes its control with it. So only hands that rest can show the walk.
