@@ -1,0 +1,587 @@
+//! The board of the knobs, the program that reads it and the mixer behind its gate, in calculated time. The board, Linux and
+//! the card are pretended. The two threads of the program take turns in any order, and all of it can stand still at any moment.
+//!
+//! Player A plays a tone all the time. So whatever can be heard while slider A is closed is a fault.
+#![cfg(unix)]
+
+mod pretend;
+
+use board_message::mixer::{Key, Knob};
+use mixer_core::{Channel, Control};
+use mixer_live::{Blocks, LiveMixer, Nanos, Source, input};
+use mixer_panel::{HAND_MS, Marks, Panel};
+use mixer_program::OUTS;
+use mixer_program::desk::Desk;
+use mixer_program::knobs::{Link, Listens, NO_BOARD};
+use mixer_program::known::Known;
+use mixer_program::receive::Receiver;
+use pretend::{Board, Dice, MS};
+use std::collections::VecDeque;
+use std::sync::Arc;
+
+const RATE: u32 = 48_000;
+const BLOCK: usize = 128;
+/// How long a block lasts.
+const PERIOD: Nanos = BLOCK as u64 * 1_000_000_000 / RATE as u64;
+/// So many messages wait in Linux for a program that is slow. It drops the newest when there are more.
+const LINUX: usize = 63;
+/// The program looks this often for a board.
+const LOOK: Nanos = 250 * MS;
+/// The world moves on in steps of this length.
+const STEP: Nanos = 250_000;
+
+struct World {
+    now: Nanos,
+    dice: Dice,
+    board: Board,
+    /// The cable is in.
+    plugged: bool,
+    /// Linux has the board since this moment, and the program can find it.
+    linux: VecDeque<[u8; 64]>,
+    /// The program has it open.
+    open: bool,
+    looked: Nanos,
+    link: Link,
+    ran: Nanos,
+    known: Arc<Known>,
+    desk: Desk,
+    next_block: Nanos,
+    /// The card has a question that it hasn't asked yet.
+    question: Option<Nanos>,
+    player: Receiver,
+    frames: u64,
+    out: Vec<f32>,
+    /// Of the last block: the loudest number of the room, and whether the gate was open.
+    peak: f32,
+    heard: bool,
+    told: Vec<f32>,
+    /// The largest step of a control from one block to the next while it could be heard, as a part of what the fastest hand
+    /// does in that time. That hand needs 50 ms from end to end. The knobs are read up to 5 ms after or before a block.
+    step: f32,
+    last_block: Nanos,
+    said: Vec<String>,
+}
+
+fn is_smooth(control: Control) -> bool {
+    use Control::*;
+    matches!(control, Gain(_) | Low(_) | Mid(_) | High(_) | Filter(_) | Slider(_) | Blend | Phones | Main | EchoAmount)
+}
+
+impl World {
+    fn new(seed: u64) -> World {
+        let blocks = Blocks { piece: BLOCK, card: BLOCK, late: 480 };
+        let [(a, from_a), (_, from_b)] = [input(RATE, blocks), input(RATE, blocks)];
+        let mixer = LiveMixer::new(RATE, [Source::Own(Box::new(from_a)), Source::Own(Box::new(from_b))]);
+        let known = Arc::new(Known::default());
+        let link = Link::new(Panel::new(Marks::default()), mixer.shared(), Arc::clone(&known));
+        let mut player = Receiver::new(a);
+        player.begin(RATE).unwrap();
+        // The clock of the program has run for a bit when the first thread starts.
+        let now = 5 * MS;
+        World {
+            now,
+            dice: Dice(seed),
+            board: Board::new(now, 7),
+            plugged: false,
+            linux: VecDeque::new(),
+            open: false,
+            looked: 0,
+            link,
+            ran: 0,
+            known,
+            desk: Desk::new(mixer, now),
+            next_block: now,
+            question: None,
+            player,
+            frames: 0,
+            out: vec![0.0; BLOCK * OUTS],
+            peak: 0.0,
+            heard: false,
+            told: Vec::new(),
+            step: 0.0,
+            last_block: now,
+            said: Vec::new(),
+        }
+    }
+
+    /// With a board that has been there for a second.
+    fn playing(seed: u64) -> World {
+        let mut world = World::new(seed);
+        world.plug();
+        world.run(1500);
+        assert!(world.peak > 0.1, "the tone is heard: {}", world.peak);
+        world
+    }
+
+    fn plug(&mut self) {
+        if !self.plugged {
+            self.plugged = true;
+            self.board.starts(self.now);
+        }
+    }
+
+    fn pull(&mut self) {
+        self.plugged = false;
+        self.linux.clear();
+    }
+
+    /// The cable, the board and the player go on, whatever the program does.
+    fn outside(&mut self) {
+        self.now += STEP;
+        if self.plugged
+            && let Some(message) = self.board.says(self.now)
+            && self.linux.len() < LINUX
+        {
+            self.linux.push_back(message);
+        }
+    }
+
+    /// The thread of the knobs, when it wakes up.
+    fn knobs(&mut self) {
+        let waited = self.now - self.ran >= Nanos::from(self.link.may_wait()) * MS;
+        if self.open {
+            if self.linux.is_empty() && self.plugged && !waited {
+                return;
+            }
+            self.ran = self.now;
+            if !self.plugged {
+                self.open = false;
+                self.link.closed(self.now);
+            } else {
+                while let Some(message) = self.linux.pop_front() {
+                    self.link.message(self.now, &message);
+                }
+                self.link.quiet(self.now);
+            }
+        } else if waited {
+            self.ran = self.now;
+            if self.now - self.looked >= LOOK {
+                self.looked = self.now;
+                if self.plugged {
+                    self.open = true;
+                    // Linux keeps messages only for whoever has it open.
+                    self.linux.clear();
+                    self.link.opened(self.now);
+                    return;
+                }
+            }
+            self.link.quiet(self.now);
+        }
+        let _ = self.link.orders(self.now);
+        while let Some(line) = self.link.says() {
+            self.said.push(line);
+        }
+    }
+
+    /// The thread of the card, up to its question. Other threads can run before it asks.
+    fn card(&mut self) {
+        if let Some(woke) = self.question.take() {
+            self.known.ask(woke);
+        }
+        if self.now < self.next_block {
+            return;
+        }
+        // As a real card: what it had no time for is left out.
+        self.next_block = self.now.max(self.next_block + PERIOD);
+        let sound: Vec<_> = (0..BLOCK as u64)
+            .map(|i| {
+                let x = ((self.frames + i) as f32 * 1000.0 * std::f32::consts::TAU / RATE as f32).sin() * 0.5;
+                [x, x]
+            })
+            .collect();
+        self.player.piece(self.frames, &sound, self.now);
+        self.frames += BLOCK as u64;
+        let now = self.now;
+        let made = self.desk.block(&mut self.out, now, self.known.at(), || now);
+        self.question = self.desk.asks();
+        self.peak = self.out.chunks(OUTS).flat_map(|frame| &frame[..2]).fold(0.0, |most, x| most.max(x.abs()));
+        let told: Vec<f32> = self.desk.mixer.told().map(|(_, value)| value).collect();
+        let hand = (now - std::mem::replace(&mut self.last_block, now) + 5 * MS) as f32 / (HAND_MS as f32 * MS as f32);
+        if made.open && !made.first && self.heard {
+            for ((control, new), old) in self.desk.mixer.told().zip(&self.told).filter(|((c, _), _)| is_smooth(*c)) {
+                let (low, _, high) = control.range();
+                self.step = self.step.max((new - old).abs() / (high - low) / hand);
+            }
+        }
+        (self.heard, self.told) = (made.open, told);
+    }
+
+    /// One step of everything. The two threads run in any order, and now and then one of them doesn't get to run.
+    fn go(&mut self) {
+        self.outside();
+        let order = self.dice.from(0, 9);
+        if order < 9 {
+            if order % 2 == 0 {
+                self.knobs();
+                self.card();
+            } else {
+                self.card();
+                self.knobs();
+            }
+        }
+    }
+
+    fn run(&mut self, ms: u64) {
+        let end = self.now + ms * MS;
+        while self.now < end {
+            self.go();
+        }
+    }
+
+    /// Runs, and the tone must not be heard at any moment.
+    fn is_silent(&mut self, ms: u64, why: &str) {
+        let (start, end) = (self.now, self.now + ms * MS);
+        while self.now < end {
+            self.go();
+            assert_eq!(self.peak, 0.0, "{why}: heard {} ms after it began", (self.now - start) / MS);
+        }
+    }
+
+    /// Runs, and the tone must be there in every block, as loud as at least this.
+    fn is_heard(&mut self, ms: u64, least: f32, why: &str) {
+        let (start, end) = (self.now, self.now + ms * MS);
+        while self.now < end {
+            self.go();
+            assert!(self.peak >= least, "{why}: {} after {} ms", self.peak, (self.now - start) / MS);
+        }
+    }
+
+    /// The program is frozen, or the computer has no time for it.
+    fn freeze(&mut self, ms: u64) {
+        let end = self.now + ms * MS;
+        while self.now < end {
+            self.outside();
+        }
+        // Nothing of the old block is heard now.
+        self.peak = 0.0;
+    }
+
+    /// Runs until the tone is heard, and says after how many ms.
+    fn until_heard(&mut self, most: u64) -> u64 {
+        let start = self.now;
+        while self.peak == 0.0 {
+            self.go();
+            assert!(self.now - start < most * MS, "it isn't heard within {most} ms");
+        }
+        (self.now - start) / MS
+    }
+
+    fn at(&self, control: Control) -> f32 {
+        self.desk.mixer.told().find(|(one, _)| *one == control).unwrap().1
+    }
+}
+
+const SLIDER: Control = Control::Slider(Channel::A);
+const CUE: Control = Control::Cue(Channel::A);
+
+/// The orders of the threads that every case is tried with.
+const SEEDS: std::ops::Range<u64> = 0..12;
+
+#[test]
+fn without_a_board_nothing_is_heard_and_one_that_comes_later_is_found() {
+    for seed in SEEDS {
+        let mut world = World::new(seed);
+        world.is_silent(3000, "no board");
+        world.plug();
+        let after = world.until_heard(1000);
+        assert!(after <= 400, "{after} ms");
+        world.run(500);
+        assert_eq!(world.at(SLIDER), 1.0);
+        assert_eq!(world.said, ["The knobs are there, but only pretended"]);
+        assert_eq!(world.step, 0.0, "nothing walks: it was closed until everything was in its place");
+    }
+}
+
+#[test]
+fn while_the_cable_is_out_the_music_goes_on_and_nothing_jumps() {
+    for seed in SEEDS {
+        for out in [1, 50, 1000, 10_000] {
+            let mut world = World::playing(seed);
+            let loud = world.peak * 0.98;
+            world.pull();
+            world.is_heard(out, loud, "the cable is out");
+            world.plug();
+            world.is_heard(1500, loud, "the cable is in again");
+            assert_eq!(world.step, 0.0, "nobody moved anything");
+        }
+    }
+}
+
+#[test]
+fn a_slider_that_was_closed_while_the_cable_was_out_closes() {
+    for seed in SEEDS {
+        for out in [1, 50, 1000, 10_000] {
+            let mut world = World::playing(seed);
+            world.pull();
+            world.board.turn(Knob::SliderA, 0);
+            world.run(out);
+            world.plug();
+            world.run(500);
+            world.is_silent(2000, "the slider was closed while the cable was out");
+            assert!(world.step < 1.001, "it closed as fast as a hand, and no faster: {}", world.step);
+        }
+    }
+}
+
+#[test]
+fn a_slider_that_was_opened_while_the_cable_was_out_opens_slowly() {
+    for seed in SEEDS {
+        let mut world = World::playing(seed);
+        world.board.turn(Knob::SliderA, 0);
+        world.run(300);
+        world.is_silent(100, "it is closed");
+        world.pull();
+        world.board.turn(Knob::SliderA, 4_095);
+        world.run(1000);
+        world.plug();
+        world.run(500);
+        assert!(world.at(SLIDER) < 0.5, "half a second later it is still on its way: {}", world.at(SLIDER));
+        world.run(1000);
+        assert_eq!(world.at(SLIDER), 1.0);
+        assert!(world.said.last().unwrap().ends_with("slider A goes to where its knob stands"), "{:?}", world.said);
+        assert!(world.step < 1.001);
+    }
+}
+
+#[test]
+fn a_slider_that_was_closed_while_the_program_was_frozen_is_never_heard() {
+    for seed in SEEDS {
+        for frozen in [150, 400, 700, 3000, 30_000] {
+            for closes in [0, 50, 90, 100] {
+                let mut world = World::playing(seed);
+                world.freeze(frozen * closes / 100);
+                world.board.turn(Knob::SliderA, 0);
+                world.freeze(frozen - frozen * closes / 100);
+                world.is_silent(1500, "the slider was closed while the program was frozen");
+                assert!(world.heard, "the mixer knows the hands, and only the slider keeps it silent");
+                // And it isn't stuck.
+                world.board.turn(Knob::SliderA, 4_095);
+                world.until_heard(100);
+            }
+        }
+    }
+}
+
+#[test]
+fn after_a_freeze_the_music_is_soon_back() {
+    for seed in SEEDS {
+        let mut world = World::playing(seed);
+        world.freeze(3000);
+        // The next message, a new reserve for the player, and the 30 ms that the mixer stays closed.
+        let after = world.until_heard(1000);
+        assert!(after <= 150, "{after} ms");
+        world.run(200);
+        assert_eq!(world.at(SLIDER), 1.0);
+    }
+}
+
+#[test]
+fn a_program_that_was_frozen_without_a_board_waits_a_second_for_it() {
+    for seed in SEEDS {
+        let mut world = World::playing(seed);
+        world.pull();
+        world.run(5000);
+        world.freeze(2000);
+        world.is_silent(NO_BOARD / MS - 10, "perhaps the board says something");
+        world.until_heard(300);
+        world.run(200);
+        world.is_heard(2000, 0.1, "the music goes on with the last places");
+
+        // Somebody closed the slider and plugged the cable in while it was frozen.
+        world.freeze(1000);
+        world.board.turn(Knob::SliderA, 0);
+        world.plug();
+        world.freeze(1000);
+        world.is_silent(4000, "the slider was closed while the program was frozen");
+    }
+}
+
+#[test]
+fn a_loose_cable_doesnt_keep_the_music_away() {
+    for seed in SEEDS {
+        let mut world = World::playing(seed);
+        world.pull();
+        world.freeze(500);
+        let start = world.now;
+        while world.peak == 0.0 {
+            world.plug();
+            world.run(30);
+            world.pull();
+            world.run(300);
+            assert!(world.now - start < 4000 * MS, "still silent");
+        }
+        assert!(world.now - start > 900 * MS);
+    }
+}
+
+#[test]
+fn a_board_that_hangs_stops_nothing_and_comes_back() {
+    for seed in SEEDS {
+        let mut world = World::playing(seed);
+        world.board.hangs = true;
+        world.is_heard(3000, 0.1, "the board hangs");
+        assert_eq!(world.said.last().unwrap(), "The board of the knobs says nothing. The music goes on as it was");
+        world.board.turn(Knob::SliderA, 0);
+        world.board.starts(world.now);
+        world.run(300);
+        world.is_silent(1000, "it started again, and its slider is closed");
+    }
+}
+
+#[test]
+fn without_its_converter_the_board_doesnt_open_the_mixer() {
+    for seed in SEEDS {
+        let mut world = World::new(seed);
+        world.board.converter(false);
+        world.plug();
+        world.board.converter(false);
+        world.is_silent(3000, "nobody knows where the slider is");
+        world.board.converter(true);
+        world.until_heard(200);
+        world.run(500);
+
+        // It is lost while the music plays, and the slider closes meanwhile. Nobody can see that.
+        world.board.converter(false);
+        world.is_heard(500, 0.1, "the converter is lost");
+        world.board.turn(Knob::SliderA, 0);
+        world.freeze(500);
+        // The board speaks, and what it says about the knobs is old.
+        world.is_silent(NO_BOARD / MS - 10, "nobody knows where the slider is");
+        world.board.converter(true);
+        world.run(20);
+        world.is_silent(2000, "the slider is closed");
+    }
+}
+
+#[test]
+fn a_press_is_done_once_whatever_is_repeated() {
+    for seed in SEEDS {
+        let mut world = World::playing(seed);
+        for presses in 1..=5 {
+            let now = world.now;
+            world.board.tap(Key::CueA, now);
+            // Every message goes twice.
+            for _ in 0..100 {
+                world.go();
+                if let Some(last) = world.linux.back().copied() {
+                    world.linux.push_back(last);
+                }
+            }
+            assert_eq!(world.at(CUE), (presses % 2) as f32, "after {presses} presses");
+        }
+        // Six changes in one gap are all there.
+        world.freeze(60);
+        for _ in 0..3 {
+            let now = world.now;
+            world.board.tap(Key::CueA, now);
+        }
+        world.run(100);
+        assert_eq!(world.at(CUE), 0.0);
+    }
+}
+
+/// A script on its socket and the board turn the same controls. The last word counts, but only the board opens the mixer.
+#[test]
+fn a_script_and_the_board_can_both_be_used() {
+    for seed in SEEDS {
+        let mut world = World::new(seed);
+        let shared = world.desk.mixer.shared();
+        world.run(500);
+        shared.turn(SLIDER, 0.6);
+        shared.turn(Control::Main, 0.7);
+        world.known.set(world.now);
+        world.until_heard(200);
+        world.run(200);
+        world.is_heard(300, 0.01, "without a board the script is enough");
+
+        world.plug();
+        world.run(1000);
+        assert_eq!(world.at(SLIDER), 1.0, "the board came last");
+        shared.turn(SLIDER, 0.3);
+        world.run(100);
+        assert_eq!(world.at(SLIDER), 0.3, "then the script");
+        world.board.turn(Knob::SliderA, 2_048);
+        world.run(100);
+        assert!((world.at(SLIDER) - 0.5).abs() < 0.001, "then the hand: {}", world.at(SLIDER));
+
+        // The script answers at once after a freeze, and can't know that the slider was closed.
+        world.board.turn(Knob::SliderA, 0);
+        world.freeze(500);
+        world.known.set(world.now + 5 * MS);
+        world.is_silent(1000, "only the board knows its slider");
+    }
+}
+
+/// Many evenings in which everything happens at any moment.
+#[test]
+fn random_evenings() {
+    let evenings = std::env::var("KNOBS_EVENINGS").ok().and_then(|n| n.parse().ok()).unwrap_or(150);
+    let (mut blocks, mut silent, mut freezes, mut pulls, mut most) = (0u64, 0u64, 0, 0, 0.0f32);
+    for seed in 0..evenings {
+        let mut world = World::new(1_000_000 + seed);
+        world.plug();
+        // The slider has been closed since then. The board has been in reach, with its converter, since then.
+        let (mut closed, mut sees) = (None::<Nanos>, Some(world.now));
+        // It was closed when the program woke up with a board that could be seen, and it still is.
+        let mut asleep = false;
+        while world.now < 20_000 * MS {
+            match world.dice.from(0, 4000) {
+                0..=20 => {
+                    let place = [0, 0, world.dice.from(0, 4_095), 4_095][world.dice.from(0, 3) as usize] as u16;
+                    world.board.turn(Knob::SliderA, place);
+                }
+                21..=60 => {
+                    let knob = Knob::ALL[world.dice.from(0, 15) as usize];
+                    if knob != Knob::SliderA {
+                        let place = world.dice.from(0, 4_095) as u16;
+                        world.board.turn(knob, place);
+                    }
+                }
+                61 | 62 => {
+                    world.pull();
+                    pulls += 1;
+                }
+                63..=68 => world.plug(),
+                69 => world.board.converter(false),
+                70..=74 if !world.board.has_converter() => world.board.converter(true),
+                75 | 76 => {
+                    let long = [30, 90, 110, 500, 3000][world.dice.from(0, 4) as usize];
+                    let when = world.dice.from(0, long);
+                    let what = world.dice.from(0, 4);
+                    world.freeze(when);
+                    match what {
+                        0 | 1 => world.board.turn(Knob::SliderA, 0),
+                        2 => world.plug(),
+                        _ => {}
+                    }
+                    world.freeze(long - when);
+                    freezes += 1;
+                    let reached = world.plugged && world.board.has_converter();
+                    asleep = long > 100 && reached && world.board.place(Knob::SliderA) == 0;
+                }
+                _ => {}
+            }
+            let shut = world.board.place(Knob::SliderA) == 0;
+            closed = shut.then(|| closed.unwrap_or(world.now));
+            let reached = world.plugged && world.board.has_converter();
+            sees = reached.then(|| sees.unwrap_or(world.now));
+            asleep &= shut && reached;
+            world.go();
+            blocks += u64::from(world.now >= world.next_block);
+            // Closed for 150 ms, and the board could be found and say so. Or closed when the program woke up.
+            let is_shut = closed.is_some_and(|at| world.now - at > 150 * MS);
+            if asleep || is_shut && sees.is_some_and(|at| world.now - at > 500 * MS) {
+                silent += 1;
+                assert_eq!(world.peak, 0.0, "evening {seed}, at {} ms: a closed slider plays", world.now / MS);
+            }
+        }
+        most = most.max(world.step);
+        assert!(world.step < 1.001, "evening {seed}: a control went {} times as fast as the fastest hand", world.step);
+    }
+    println!(
+        "{evenings} evenings of 20 s, {freezes} freezes, {pulls} cables pulled. {silent} looks at a closed slider, all \
+         silent. The fastest control: {:.0}% of the fastest hand",
+        most * 100.0
+    );
+    assert!(blocks > 0 && silent > evenings * 1000);
+}

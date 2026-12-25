@@ -71,6 +71,31 @@ One change: bits 0 to 3 are the number of the button, bit 4 is 1 for down, and t
 
 The board only shows this. It never decides anything.
 
+## Reading the messages
+
+`Reader` in [`message/src/mixer/`](message/src/mixer/reader.rs) does this. The rules [R1 to R9 and R12](SPEC.md#reading-the-messages) hold here word for word, and they are the same code for both boards. The mixer stands where the player stands there. Only two things differ:
+
+- In R3 and R4 the limit is six changes, not eight.
+- A press has a time that is up to 32 µs too late, because the ages go in steps of 32.
+
+| Changes since the last message | What the mixer does (R4) |
+|---|---|
+| 0 | Nothing |
+| 1 to 6 | Each one, once, the oldest first |
+| 7 or more | It shows an error and presses nothing. A button that is up now is let go. One that is down now does nothing until it came up |
+
+R10 and R11 are about the tempo slider, and this board has none. It has rules of its own:
+
+- **K1.** When the board is there, first or again, the mixer is told at once where all 16 knobs and sliders and both switches stand, from the newest message. What the mixer does with a knob that was moved in the meantime is not decided here.
+- **K2.** After that, a knob is told when it stands somewhere else than was told last, and never twice. The board leaves out what only trembles, so the smallest step counts. In one message, the buttons come first, then `TIME`, the switches and the knobs. A lost message loses no place: the next one holds it.
+- **K3.** When the converter doesn't answer, the places in the message mean nothing. It shows once, no place is told, and the buttons go on. When it answers, all 16 are told, also those that stand where they stood: the mixer may have stopped a control on its way there.
+- **K4.** `TIME` is told as clicks since the last message, also over a gap. What was turned while the board was gone is not done.
+- **K5.** A switch that stands between two places is not known for a moment. Then nothing is told, and the old place holds. Each switch is on its own.
+
+**After the mixer stood still**, for example because its program was frozen, up to 63 old messages come first. They say where a slider was, not where it is. `true_at` gives the time at which the last message was made, on the mixer's clock. Only when that is later than the moment at which the mixer woke up may it believe the knobs, and let anything be heard (rule 117 of [the mixer](../mixer/SPEC.md)).
+
+`cargo run -p board-tapes --bin replay` reads a tape of either board: the first byte of its messages says which one it is.
+
 ## What the board does with a knob
 
 The code is [`mixer-watch/`](mixer-watch/src/board.rs). It looks at everything every 0.1 ms, as the button board does. In each look every converter measures two of its eight ways, so each knob is measured every 0.4 ms.

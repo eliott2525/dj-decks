@@ -5,7 +5,7 @@ on:
   push:
     branches: [main, "mixer-check/**"]
   pull_request:
-    paths: [mixer/**, .github/workflows/mixer.yml]
+    paths: [mixer/**, board/message/**, board/cable/**, .github/workflows/mixer.yml]
 permissions:
   contents: read
 concurrency:
@@ -69,6 +69,33 @@ jobs:
       - name: Same bits in the page
         if: ${{ !cancelled() }}
         run: listen/build.sh && bun listen/check.js
+
+  knobs:
+    name: Real knobs, on a pretend USB
+    if: ${{ !startsWith(github.ref_name, 'mixer-check/random/') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+      - *rust
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: mixer
+          key: knobs
+          save-if: ${{ !startsWith(github.ref, 'refs/heads/mixer-check/') }}
+      - name: Random evenings
+        run: KNOBS_EVENINGS=2000 cargo test --locked -p mixer-program --test evenings random -- --nocapture
+      # A board that exists only in the kernel, with a real hidraw that the programs find and read.
+      - name: The programs with a board in the kernel
+        if: ${{ !cancelled() }}
+        run: |
+          sudo modprobe uhid || { sudo apt-get install -qy "linux-modules-extra-$(uname -r)" && sudo modprobe uhid; } || true
+          if [ ! -e /sys/devices/virtual/misc/uhid ]; then
+            echo "::warning::The knobs weren't tested: this machine has no uhid"
+            exit 0
+          fi
+          test=$(cargo test --locked -p mixer-program --test kernel --no-run --message-format=json | jq -r 'select(.executable != null and .target.name == "kernel") | .executable')
+          sudo "$test" --ignored --nocapture
 
   random:
     name: Random hands ${{ matrix.part }}
