@@ -12,6 +12,8 @@ const RING: usize = 65_536;
 const HALF: usize = 24;
 /// Between how many blocks the sound itself is compared.
 const EVERY: u64 = 7;
+/// What is quieter than -40 dB makes no click that anybody hears when it stops.
+const CLICK: f32 = 0.01;
 /// After this time a sound that begins has risen (rule 106: 10 ms).
 const RISEN: Nanos = 13_000_000;
 
@@ -55,6 +57,8 @@ pub(super) struct Player {
     begun: Option<Nanos>,
     blocks: u64,
     sound: Vec<Frame>,
+    /// The last frame of the block before.
+    last: Frame,
     pub compared: u64,
     wrong: Option<Wrong>,
 }
@@ -110,6 +114,7 @@ impl Player {
             begun: None,
             blocks: 0,
             sound: Vec::new(),
+            last: SILENCE,
             compared: 0,
             wrong,
         }
@@ -155,7 +160,7 @@ impl Player {
     /// The card was away, and what is in the reserve is old.
     pub fn rest(&mut self) {
         self.inlet.rest();
-        self.begun = None;
+        (self.begun, self.last) = (None, SILENCE);
     }
 
     /// How many frames of this player exist now, counted between two pieces as well.
@@ -185,6 +190,18 @@ impl Player {
         } else if self.begun.is_none() || ended {
             self.begun = Some(now);
         }
+        if ended || playing != was {
+            // A sound that begins or ends does it so quietly that nothing clicks (rule 106).
+            let mut before = self.last;
+            for frame in got {
+                let loud = |x: Frame| x[0].abs().max(x[1].abs());
+                if (*frame == SILENCE) != (before == SILENCE) && loud(*frame).max(loud(before)) > CLICK {
+                    place.add(at, || format!("from {before:?} to {frame:?} at once"));
+                }
+                before = *frame;
+            }
+        }
+        self.last = got.last().copied().unwrap_or(SILENCE);
         let mut seen = Seen { playing, ended, ..Seen::default() };
         if !playing {
             seen.missing = got.iter().rev().take_while(|frame| **frame == SILENCE).count();
