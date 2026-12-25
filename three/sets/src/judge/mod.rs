@@ -320,6 +320,8 @@ pub struct Judge {
     looked: Option<Nanos>,
     unseen: Vec<(Nanos, Nanos)>,
     delays: [Vec<Second>; 2],
+    /// Each block that was too far from its line, and how far. A second only knows the worst one.
+    strays: [Vec<(Nanos, f32)>; 2],
     memory: Vec<(Nanos, u64)>,
     memory_moves: u64,
     alone: Found,
@@ -408,6 +410,7 @@ impl Judge {
             looked: None,
             unseen: Vec::new(),
             delays: Default::default(),
+            strays: Default::default(),
             memory: Vec::new(),
             memory_moves: 10_000_000,
             alone: Found::default(),
@@ -708,6 +711,9 @@ impl Judge {
                 }
                 if let Some(far) = seen.far {
                     life.far[i] = far;
+                    if (far as f32).abs() > end::FAR {
+                        remember(&mut self.strays[i], (now, far as f32));
+                    }
                     let second = (now / 1_000_000_000) as usize;
                     let all = &mut self.delays[i];
                     if all.len() <= second && second < MOST {

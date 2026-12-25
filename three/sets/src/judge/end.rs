@@ -18,7 +18,7 @@ const LEARNS: usize = 30;
 const NEAR: f64 = 2.0;
 const SETTLES: f64 = 10.0;
 /// How far the delay may be from its line, in frames: in one block, and on average over a minute of the set.
-const FAR: f32 = 240.0;
+pub(super) const FAR: f32 = 240.0;
 const MEAN: f64 = 3.0;
 /// In a set of so many seconds there must have been something to look at.
 const LONG_SET: f64 = 1800.0;
@@ -417,9 +417,10 @@ impl Judge {
         let behind = self.waits.iter().filter(|event| event.channel == Some(c));
         let mut lost: Vec<_> = left_out.chain(behind.map(|event| (event.from, event.now, event.size))).collect();
         lost.sort_by_key(|(_, now, _)| *now);
-        // The delay comes back by a thousandth, 48 frames in a second. What is lost meanwhile has to wait for that. After more
-        // than the reserve holds, about 20 ms, the sound starts again with the right delay.
-        let needs = |frames: f64| frames * 1000.0 / f64::from(self.rate);
+        // The delay comes back by a thousandth, 48 frames in a second. The clocks may be 300 millionths apart (rule 102), and then
+        // it can be 34. What is lost meanwhile has to wait for that. After more than the reserve holds, about 20 ms, the sound
+        // starts again with the right delay.
+        let needs = |frames: f64| frames * 1000.0 / 0.7 / f64::from(self.rate);
         let mut back = 0.0_f64;
         let mut until = |now: f64, frames: f64| {
             back = (back.max(now) + needs(frames)).min(now + needs(1000.0));
@@ -464,10 +465,10 @@ impl Judge {
                         blocks += u64::from(second.blocks);
                     }
                     worst = worst.max(second.worst.abs());
-                    if second.worst.abs() > FAR {
+                    for (now, frames) in self.strays_of(c, place, second) {
                         // By how much, as a time: a standstill that is shorter explains nothing.
-                        let more = f64::from(second.worst.abs() - FAR) / f64::from(self.rate);
-                        far.add_long(second.at, more, || format!("{c:?} {:.0} frames", second.worst));
+                        let more = f64::from(frames.abs() - FAR) / f64::from(self.rate);
+                        far.add_long(now, more, || format!("{c:?} {frames:.0} frames"));
                     }
                 }
                 // Half a minute of blocks. In less, the clock of a player may just have changed.
@@ -489,14 +490,35 @@ impl Judge {
             ),
             far.check(check::RESERVE, format!("{worst:.0} frames away at most in one block")),
         ];
-        // In a short set with many failures there may be no calm half minute. A long one that has none says nothing.
+        // In a short set with many failures there may be no calm half minute. A long one that has none says nothing, unless it is
+        // the card that misses blocks again and again. Another check asks for the reason of each of them.
         if minutes == 0 {
+            let because = !self.left_out.is_empty() && Channel::ALL.into_iter().any(|c| self.has_a_calm_minute(c));
             for check in checks.iter_mut().filter(|check| check.right) {
                 check.measured = "NOT LOOKED AT, because it was never calm for half a minute".into();
-                check.right = seconds(self.end) < LONG_SET;
+                check.right = because || seconds(self.end) < LONG_SET;
             }
         }
         checks
+    }
+
+    /// Whether the delay of this player would have been calm for half a minute if the card had missed no block.
+    fn has_a_calm_minute(&self, c: Channel) -> bool {
+        self.delays[index(c)].chunks(60).enumerate().any(|(minute, all)| {
+            let calm = all.iter().enumerate().filter(|(i, _)| self.is_calm(c, minute * 60 + i, &[], SETTLES));
+            calm.map(|(_, second)| u64::from(second.blocks)).sum::<u64>() * 128 >= 30 * u64::from(self.rate)
+        })
+    }
+
+    /// The blocks of this second that were too far away. There is only room for so many. After that, each second tells its
+    /// worst one.
+    fn strays_of(&self, c: Channel, place: usize, second: &Second) -> Vec<(Nanos, f32)> {
+        let all = &self.strays[index(c)];
+        let from = |place: usize| all.partition_point(|(now, _)| ((now / 1_000_000_000) as usize) < place);
+        match &all[from(place)..from(place + 1)] {
+            [] if second.worst.abs() > FAR => vec![(second.at, second.worst)],
+            some => some.to_vec(),
+        }
     }
 
     fn look_at_memory(&self) -> Option<Check> {
@@ -781,6 +803,56 @@ mod tests {
         assert_eq!(is_right(&LOST, 300.0), [false, false]);
         assert_eq!(is_right(&LOST[..1], 0.0), [true, false]);
         assert_eq!(is_right(&[], 0.0), [false, false]);
+    }
+
+    /// Two blocks of the same second were made late. A reason for one of them says nothing about the other one.
+    #[test]
+    fn each_block_that_was_late_is_told() {
+        let mut judge = Judge::new(48_000, Blocks { piece: 256, card: 128, late: 480 });
+        judge.delays[0] = vec![Second { blocks: 375, ..Second::default() }; 60];
+        judge.delays[0][40].worst = -576.0;
+        judge.strays[0] = vec![(40 * S + S / 10, -576.0), (40 * S + S / 2, -384.0), (41 * S, 241.0)];
+        let [_, clocks] = judge.look_at_delays();
+        assert_eq!((clocks.at, clocks.lasts), (vec![40.1, 40.5, 41.0], vec![0.007, 0.003, 1.0 / 48_000.0]));
+        // When the list was full before, the worst one is still told.
+        judge.strays[0].clear();
+        judge.delays[0][40].at = 40 * S + S / 10;
+        assert_eq!(judge.look_at_delays()[1].at, [40.1]);
+    }
+
+    /// The card misses a block every 20 s, for two hours. Then nobody can say anything about the delay, and that is no mistake
+    /// of the clocks. When nothing was lost, a long set has to be calm at some time.
+    #[test]
+    fn a_card_that_misses_blocks_all_the_time_leaves_nothing_to_look_at() {
+        let looked = |every: Option<u64>, blocks: u16| {
+            let mut judge = Judge::new(48_000, Blocks { piece: 256, card: 128, late: 480 });
+            judge.end = 7200 * S;
+            judge.left_out =
+                every.map_or(Vec::new(), |every| (1..7200 / every).map(|i| (i * every * S, 128)).collect());
+            judge.delays[0] = vec![Second { blocks, ..Second::default() }; 7200];
+            judge.look_at_delays().map(|check| (check.right, check.measured.starts_with("NOT")))
+        };
+        assert_eq!(looked(Some(20), 375), [(true, true); 2]);
+        assert_eq!(looked(Some(20), 1), [(false, true); 2]);
+        assert_eq!(looked(None, 1), [(false, true); 2]);
+        assert_eq!(looked(None, 375), [(true, false); 2]);
+    }
+
+    /// The clock of the player is 300 millionths faster than the one of the card. Then only 34 frames of the 128 come back in a
+    /// second, and the rest of them have to wait.
+    #[test]
+    fn a_delay_comes_back_more_slowly_when_the_clocks_are_far_apart() {
+        let right = |after: usize| {
+            let mut judge = Judge::new(48_000, Blocks { piece: 256, card: 128, late: 480 });
+            // Twelve blocks, 2.7 s apart. The last one is lost at 90 s.
+            judge.left_out =
+                (0..12).map(|i| ((60.3 + 2.7 * f64::from(i)) * 1e9) as Nanos).map(|now| (now, 128)).collect();
+            judge.delays[0] = vec![Second { blocks: 375, ..Second::default() }; 240];
+            judge.delays[0][60..90 + after].iter_mut().for_each(|second| second.worst = 316.0);
+            judge.look_at_delays()[1].right
+        };
+        assert!(right(12));
+        assert!(!right(60));
     }
 
     /// A mixer whose card never asks again looks as if the set were over, when only blocks are counted that came.
