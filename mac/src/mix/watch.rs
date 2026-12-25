@@ -130,6 +130,8 @@ pub struct Lates {
     news: Vec<LateEvent>,
     /// How many of each kind, in the order of [`KINDS`].
     counts: [u64; 3],
+    /// How many of them came while a deck played. The others are gaps in silence.
+    playing: u64,
     /// The last one, and how many decks played then.
     last: Option<(LateEvent, usize)>,
 }
@@ -141,7 +143,7 @@ const KINDS: [(LateKind, &str); 3] =
 pub fn watch(rate: u32) -> (Lates, Watch) {
     let (remote, player) = deck_live::connect(Nothing::default(), rate);
     let watch = Watch { player, nothing: vec![SILENCE; LONGEST], slowest: 0.0, second: (0, 0.0, 0.0) };
-    (Lates { remote, news: Vec::new(), counts: [0; 3], last: None }, watch)
+    (Lates { remote, news: Vec::new(), counts: [0; 3], playing: 0, last: None }, watch)
 }
 
 impl Watch {
@@ -184,6 +186,9 @@ impl Lates {
             if let Some(at) = KINDS.iter().position(|(kind, _)| *kind == event.kind) {
                 self.counts[at] += event.count;
             }
+            if playing > 0 {
+                self.playing += event.count;
+            }
             self.last = Some((event, playing));
         }
     }
@@ -213,7 +218,7 @@ impl Lates {
         });
         let [long, ready, out] = self.counts;
         json!({
-            "slowest": slowest, "last": last, "tookTooLong": long, "readyTooLate": ready, "leftOut": out,
+            "slowest": slowest, "last": last, "whilePlaying": self.playing, "tookTooLong": long, "readyTooLate": ready, "leftOut": out,
             "silent": times.silent.load(Ordering::Relaxed),
         })
     }

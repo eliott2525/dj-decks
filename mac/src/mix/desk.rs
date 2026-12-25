@@ -833,6 +833,8 @@ impl Desk {
             }
             "mixPress" => {
                 let at = args["deck"].as_u64().filter(|n| *n < 2).ok_or("Choose a deck.")? as usize;
+                // What was late before it belongs to the time before it.
+                self.look();
                 self.press(at, args, when)?;
                 Ok(Value::Null)
             }

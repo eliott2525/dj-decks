@@ -322,7 +322,9 @@ sounds.
   many seconds ago, and how many milliseconds of it each deck, the song in the
   headphones and the mixer took. last is null or
   {why,count,ms,frames,ago,playing}, about the last late one, with the number of
-  decks that played. The kinds are counted too. tookTooLong: the program needed
+  decks that played. whilePlaying is how many of the late ones came while a deck
+  played. Only those can be gaps in the music: the others were in silence. The
+  kinds are counted too. tookTooLong: the program needed
   more time than the block lasts. readyTooLate: it was fast enough, but the Mac
   called it too late. leftOut: the card went on without a block. silent: nobody
   could make it, because the output was being changed.
