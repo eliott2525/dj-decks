@@ -11,10 +11,12 @@ fn main() -> ExitCode {
         "stick" => stick::word(rest).map(|()| true),
         "same" => same::word(rest),
         "evening" => evening::word::run(rest),
-        _ => Err(format!("sets plan [seed=7] [minutes=120] [trouble=random:6] [json]\n\
+        _ => Err(format!(
+            "sets plan [seed=7] [minutes=120] [trouble=random:6] [json]\n\
              sets stick [seed=7] [minutes=120] [trouble=random:6] FOLDER-A FOLDER-B\n\
              sets same FOLDER [player=PROGRAM] [to=nowhere] [seed=1] [lives=10] [seconds=60]\n\n{}",
-            evening::word::HELP)),
+            evening::word::HELP
+        )),
     };
     match done {
         Ok(true) => ExitCode::SUCCESS,

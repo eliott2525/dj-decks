@@ -1,12 +1,13 @@
 //! `sets evening`: plays sets in calculated time and prints what the judge says.
 
 use super::chaos::{self, How};
-use super::{Hum, Night, play};
+use super::{Hum, Night, Sound, play};
 use crate::RATE;
 use crate::deck::{Deck, Shelf};
 use crate::faults::Fault;
 use crate::plan::{Life, Plan, Trouble, What, Who};
-use mixer_core::Channel;
+use mixer_core::{Channel, Frame};
+use mixer_live::Nanos;
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -41,15 +42,36 @@ fn what(text: &str) -> Option<What> {
 /// One set of chaos.
 pub fn one(seed: u64, seconds: f64, how: How, fault: Option<Fault>) -> Night {
     let plan = chaos::plan(seed, seconds, how);
-    let sound = |name: u64| move |life: &Life| Hum::new(seed ^ name ^ life.at.to_bits(), 0.8);
+    let sound = |name: u64| move |life: &Life| Hum::new(seed ^ name ^ life.at.to_bits(), 0.95);
     play(&plan, seed, fault, [sound(1), sound(2 << 32)])
+}
+
+/// A deck whose stick is out at some times.
+struct Player {
+    deck: Deck,
+    /// When the program started, and when the stick is out, in seconds of the set.
+    at: f64,
+    out: Vec<(f64, f64)>,
+}
+
+impl Sound for Player {
+    fn piece(&mut self, now: Nanos, out: &mut [Frame]) {
+        let set = self.at + now as f64 / 1e9;
+        self.deck.stick_is_out(self.out.iter().any(|(from, to)| (*from..*to).contains(&set)));
+        self.deck.piece(now, out);
+    }
 }
 
 /// The set of a DJ, with the engine of the players.
 pub fn dj(plan: &Plan, fault: Option<Fault>) -> Night {
     let shelf = Shelf::new(&plan.songs);
-    let deck = |shelf: Arc<Shelf>| move |life: &Life| Deck::new(life, Arc::clone(&shelf)).expect("a plan that a deck can play");
-    play(plan, plan.seed, fault, [deck(Arc::clone(&shelf)), deck(shelf)])
+    let player = |c: Channel| {
+        let shelf = Arc::clone(&shelf);
+        let out = plan.failures.iter().filter(|failure| failure.what == What::Stick(c));
+        let out: Vec<_> = out.map(|failure| (failure.at, failure.at + failure.lasts)).collect();
+        move |life: &Life| Player { deck: Deck::new(life, Arc::clone(&shelf)), at: life.at, out: out.clone() }
+    };
+    play(plan, plan.seed, fault, [player(Channel::A), player(Channel::B)])
 }
 
 pub fn run(args: &[String]) -> Result<bool, String> {

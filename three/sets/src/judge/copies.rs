@@ -529,8 +529,8 @@ impl Desk {
             if held < 1.0 {
                 found.held[i] += head.frames as u64;
             }
-            // The light falls slowly, so it is never below what the limiter has just seen.
-            if light * HEADROOM > CEILING {
+            // The light falls by less than a hundredth in a block, so it still shows what the limiter has just seen.
+            if light * HEADROOM > CEILING * 0.99 {
                 self.under[i] = frame;
             } else if held < 1.0 && frame > self.under[i] + LIMITER_RESTS_MS * u64::from(self.rate) / 1000 {
                 found.limiter.add(head.now, || format!("{held} left, and the light is at {light}"));

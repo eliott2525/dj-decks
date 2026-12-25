@@ -147,6 +147,7 @@ struct Evening<'a> {
     wrong: Option<Wrong>,
     wrong_moments: [Option<Wrong>; 2],
     held: [Option<Piece>; 2],
+    first: [Option<Piece>; 2],
     glued: [u64; 2],
     kept: Vec<Vec<u8>>,
 }
@@ -165,6 +166,9 @@ pub fn play<S: Sound>(
     for failure in &plan.failures {
         judge.failure(failure);
     }
+    // Two songs are on the decks, and two more may be on their way.
+    let longest = plan.songs.iter().map(|song| song.seconds).fold(0.0, f64::max);
+    judge.memory_may_move(2_000_000 + 4 * (longest * f64::from(RATE)) as u64 * 8);
     let mut evening = Evening {
         plan,
         seed,
@@ -192,6 +196,7 @@ pub fn play<S: Sound>(
         wrong,
         wrong_moments: [None, None],
         held: [None, None],
+        first: [None, None],
         glued: [0; 2],
         kept: Vec::new(),
     };
@@ -453,9 +458,9 @@ impl Evening<'_> {
         let mixer_gets = |number, sound: &[_], receiver: &mut Receiver| receiver.piece(number, sound, told);
         match self.fault {
             // The mixer changes two pieces over and doesn't notice.
-            Some(Fault::SwappedInside) if k == 5_000 => self.held[c] = Some(piece.clone()),
+            Some(Fault::SwappedInside) if k == 5_000 => self.first[c] = Some(piece.clone()),
             Some(Fault::SwappedInside) if k == 5_001 => {
-                let old = self.held[c].take().unwrap_or_else(|| piece.clone());
+                let old = self.first[c].take().unwrap_or_else(|| piece.clone());
                 mixer_gets(old.number, &piece.sound, &mut mixer.receivers[c]);
                 mixer_gets(piece.number, &old.sound, &mut mixer.receivers[c]);
             }
@@ -522,7 +527,7 @@ impl Evening<'_> {
             (Some(Fault::OneBit), 20_000) => self.out[77] = f32::from_bits(self.out[77].to_bits() ^ 1),
             (Some(Fault::Gap), 20_000) => self.out.fill(0.0),
             (Some(Fault::Gap), 20_001) => self.out[..16 * OUTS].fill(0.0),
-            (Some(Fault::MemoryGrows), _) => self.kept.push(vec![1; 200]),
+            (Some(Fault::MemoryGrows), _) => self.kept.push(vec![1; 250]),
             _ => (),
         }
         self.judge.block(mixer.number, mixer.begun, made, &mixer.desk.mixer, &self.out);

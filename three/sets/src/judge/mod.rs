@@ -244,6 +244,7 @@ pub struct Judge {
     says: Vec<(Nanos, Card, [State; 2])>,
     delays: [Vec<Second>; 2],
     memory: Vec<(Nanos, u64)>,
+    memory_moves: u64,
     alone: Found,
     place: Found,
     unheard: Found,
@@ -299,6 +300,7 @@ impl Judge {
             says: Vec::new(),
             delays: Default::default(),
             memory: Vec::new(),
+            memory_moves: 2_000_000,
             alone: Found::default(),
             place: Found::default(),
             unheard: Found::default(),
@@ -600,6 +602,11 @@ impl Judge {
         if self.says.last().is_none_or(|(_, card, before)| (*card, *before) != (view.card, states)) {
             remember(&mut self.says, (now, view.card, states));
         }
+    }
+
+    /// The memory may move by this much without growing, for example because songs come and go. Otherwise it is 2 MB.
+    pub fn memory_may_move(&mut self, bytes: u64) {
+        self.memory_moves = bytes;
     }
 
     /// How many bytes the program that is tested holds now.

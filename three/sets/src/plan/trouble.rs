@@ -236,7 +236,9 @@ impl Fate {
         }
         // A failure of one deck only fits to a moment of that deck.
         let on = match what {
-            What::Crash(Who::Player(on)) | What::Freeze(Who::Player(on)) | What::Cable(on) | What::Stick(on) => Some(on),
+            What::Crash(Who::Player(on)) | What::Freeze(Who::Player(on)) | What::Cable(on) | What::Stick(on) => {
+                Some(on)
+            }
             _ => None,
         };
         let mut moments: Vec<_> = chunk.moments.iter().filter(|m| on.is_none_or(|on| on == m.2)).copied().collect();

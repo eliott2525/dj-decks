@@ -248,19 +248,23 @@ impl Judge {
 
     fn look_at_memory(&self) -> Option<Check> {
         let (first, last) = (self.memory.first()?.0, self.memory.last()?.0);
+        // The least of each part: the judge itself needs more for a moment whenever it makes a twin.
         let part = |from: u64| {
             let quarter = |k: u64| first + (last - first) * k / 4;
             let inside = self.memory.iter().filter(|(now, _)| (quarter(from)..=quarter(from + 1)).contains(now));
-            inside.map(|(_, bytes)| *bytes).max().unwrap_or(0)
+            inside.map(|(_, bytes)| *bytes).min().unwrap_or(0)
         };
         // The first quarter still reserves things.
         let (second, last) = (part(1), part(3));
         let mb = |bytes: u64| bytes as f64 / 1e6;
         Some(Check {
             what: check::MEMORY,
-            // What a list of single events may need, and a page here and there.
-            right: last <= second + 2_000_000,
-            measured: format!("{:.1} MB at most in the second quarter, {:.1} MB in the last one", mb(second), mb(last)),
+            right: last <= second + self.memory_moves,
+            measured: format!(
+                "{:.1} MB at least in the second quarter, {:.1} MB in the last one",
+                mb(second),
+                mb(last)
+            ),
         })
     }
 

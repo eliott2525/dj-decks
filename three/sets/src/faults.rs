@@ -38,7 +38,7 @@ impl Fault {
         ("two pieces changed over", Fault::Swapped, check::PIECES),
         ("two pieces changed over by the mixer", Fault::SwappedInside, check::ALONE),
         ("old sound after a return", Fault::OldSound, check::ALONE),
-        ("a mixer that opens without asking the hands", Fault::OpensWithoutAsking, check::HANDS),
+        ("a mixer that opens without asking the hands", Fault::OpensWithoutAsking, check::GATE),
         ("a player that waits for the mixer", Fault::WaitsForMixer, check::WAITS),
         ("one changed bit", Fault::OneBit, check::BITS),
         ("a gap of 3 ms", Fault::Gap, check::BITS),
