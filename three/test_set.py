@@ -298,6 +298,35 @@ class Verdicts(unittest.TestCase):
                 event["look"]["players"][0][count] += more
             self.assertEqual(self.GAP not in wrong(plan, events), right, (kind, who, count, more))
 
+    def test_a_block_that_is_lost_once_on_a_restless_computer(self):
+        plan = small.plan(SONGS, 60)
+        # The card misses blocks at these moments. The computer was seen standing still at the first `seen` of them.
+        def restless(moments, seen, count="left_out", more=1):
+            events = evening(plan)
+            for number, at in enumerate(moments):
+                if number < seen:
+                    events.append({"at": at, "what": "stands", "cpu": 0, "late": 0.006})
+                for event in self.seen(events, at, 61):
+                    event["look"][count] += 1 if number < seen else more
+            return sorted(events, key=lambda event: event["at"])
+
+        moments = [2.01 + 2 * number for number in range(verdict.ONE_OF + 1)]
+        for count in ("left_out", "late"):
+            found = self.assertWrong(self.GAP, restless(moments, verdict.ONE_OF, count), None, plan)
+            # What nobody can explain is told first.
+            self.assertTrue(found.startswith("0:42.0 "), found)
+            self.assertIn("stood still all the time", found.split(";")[0])
+        found = self.assertWrong(self.GAP, restless(moments[1:], verdict.ONE_OF - 1), False, plan)
+        self.assertTrue(found.startswith("0:42.0 ") and "still" not in found.split(";")[0], found)
+        # On a quiet computer, one is enough. Three at once are no short standstill.
+        self.assertWrong(self.GAP, restless(moments[:1], 0), False, plan)
+        self.assertWrong(self.GAP, restless(moments, verdict.ONE_OF, more=3), False, plan)
+        # The judge hears the same block, and only one: 128 frames are 2.7 ms.
+        for seen, lasts, right in [(verdict.ONE_OF, 0.0027, None), (verdict.ONE_OF, 0.0054, False), (verdict.ONE_OF - 1, 0.0027, False)]:
+            judge = {"what": verdict.BLOCKS, "right": False, "measured": "", "at": [moments[-1]], "lasts": [lasts]}
+            found = {"lives": [{"folder": "mixer-1", "right": True, "blocks": 1, "different": 0, "odd": 0}], "judge": {"later": 60.0, "checks": [judge]}, "players": []}
+            self.assertIs(verdict.replayed(found, verdict.Evening(plan, restless(moments, seen)))[-1].right, right, (seen, lasts))
+
     def test_a_computer_that_was_busy(self):
         plan = small.plan(SONGS, 20, small.failure(10, "busy", None, 2))
         for used, right in [(20.0, True), (0.1, False)]:

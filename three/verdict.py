@@ -51,6 +51,11 @@ ADDS = {
 }
 A_FROZEN_MIXER_ADDS = {"stops": 2, "jumps": 1}
 
+# The small processes that watch the computer sleep in between, so they miss some standstills. When the card missed a block
+# without a reason once, and this many times with one, then nobody can say whether the programs did it. Measured on two
+# computers that stood still all the time: 5 of 161, and 1 of 74.
+ONE_OF = 20
+
 # What is missing when no player is: the card itself, and the outputs that the mixer keeps closed.
 CARD = "card"
 
@@ -164,6 +169,7 @@ class Evening:
         # The same for the threads of one player, which excuses nobody else.
         self.waits = {who: sorted((one["at"], one["late"]) for one in of("waits") if one["who"] == who) for who in "AB"}
         self.end = max((event["at"] for event in events), default=0.0)
+        self._blocks = None
         self.whole = any(event["whole"] for event in of("end"))
         self.times = [one["at"] for one in self.seen]
         # From when to when each player ran, for all of its lives.
@@ -323,6 +329,22 @@ class Evening:
         since = min([at - JUST_BEFORE, *away])
         return self.planned(at, CARD, since) or ("busy" if self.stood(since, at + JUST_AFTER) >= STOOD_BLOCK else None)
 
+    def blocks(self):
+        """Every time that the card got no block or a late one without a plan: when, what, and why: `busy`, `unseen` or None."""
+        if self._blocks is None:
+            found = []
+            for before, after in zip(self.seen, self.seen[1:]):
+                for count, text in [("left_out", "the card got no block"), ("late", "a block came too late")]:
+                    more = after["look"][count] - before["look"][count]
+                    if before["life"] == after["life"] and more > 0 and (reason := self.lost_a_block(after["at"])) != "planned":
+                        found.append((after["at"], text, reason, more))
+            busy = sum(reason == "busy" for *_, reason, _ in found)
+            # Many blocks at once are no standstill that was too short to be seen.
+            unseen = [one for one in found if one[2] is None]
+            few = len(unseen) * ONE_OF <= busy and all(more == 1 for *_, more in unseen)
+            self._blocks = [(at, text, reason or ("unseen" if few else None)) for at, text, reason, _ in found]
+        return self._blocks
+
     def reason(self, at, what, since=None):
         """Why this can be missing at this moment, or since that one: `planned`, `busy` when the computer had no time, or None.
         `what` is `A`, `B`, or CARD for what the players have nothing to do with."""
@@ -480,12 +502,9 @@ def _surprises(evening):
                     reason, text = "busy" if evening.late_pieces(since, until) else None, f"{text}, {more} times"
                 if reason != "planned":
                     found.append((until, f"player {who} {text}", reason))
-        for count, text in [("losses", "the card was gone"), ("left_out", "the card got no block"), ("late", "a block came too late")]:
-            if after["look"][count] > before["look"][count]:
-                reason = evening.lost_a_block(after["at"])
-                if reason != "planned":
-                    found.append((after["at"], text, reason))
-    return sorted(found, key=lambda one: one[0])
+        if after["look"]["losses"] > before["look"]["losses"] and (reason := evening.lost_a_block(after["at"])) != "planned":
+            found.append((after["at"], "the card was gone", reason))
+    return sorted(found + evening.blocks(), key=lambda one: one[0])
 
 
 def _worst(found):
@@ -494,8 +513,13 @@ def _worst(found):
     return False if None in reasons else None if reasons else True
 
 
+WHY = {None: "", "busy": ", when the computer stood still", "unseen": ", and the computer stood still all the time"}
+
+
 def _some(found):
-    lines = [f"{clock(at)} {text}{', when the computer stood still' if reason else ''}" for at, text, reason in found]
+    # What has no reason comes first, because only that makes it a no.
+    found = sorted(found, key=lambda one: list(WHY).index(one[2] if one[2] != "unseen" else None))
+    lines = [f"{clock(at)} {text}{WHY[reason]}" for at, text, reason in found]
     return "; ".join(lines[:5]) + (f"; and {len(lines) - 5} more" if len(lines) > 5 else "") or "nothing"
 
 
@@ -655,12 +679,17 @@ def _moments(check, later):
     return found if times and found and int(times[1]) == len(found) else None
 
 
+def _lost_a_block(evening, at, lasts):
+    unseen = any(reason == "unseen" and abs(moment - at) <= JUST_BEFORE for moment, _, reason in evening.blocks())
+    return evening.lost_a_block(at) == "busy" or unseen and lasts < 0.003
+
+
 def _excused(evening, check, later):
     """Whether the computer stood still at each moment of this check. One standstill excuses its own moment, and nothing else."""
     if check["what"] not in NEEDS_TIME or not (moments := _moments(check, later)):
         return False
     return all(
-        (evening.late_pieces(at, at + max(0.0, lasts - AROUND)) or check["what"] == BLOCKS and evening.lost_a_block(at) == "busy")
+        (evening.late_pieces(at, at + max(0.0, lasts - AROUND)) or check["what"] == BLOCKS and _lost_a_block(evening, at, lasts))
         and lasts <= NEEDS_TIME[check["what"]] + evening.still(at - AROUND, at + max(AROUND, lasts))
         for at, lasts in moments
     )
