@@ -46,7 +46,9 @@ setInterval(() => {
   for (const one of document.querySelectorAll('#screens button, #lists .item')) at[one.textContent.replace(/[\d,]+$/, '')] = middle(one)
   const row = document.querySelector('.row')
   if (row) at.song = middle(row)
-  out.postMessage(JSON.stringify({ view: app.view, open: app.open, size: [innerWidth, innerHeight], presses, at, rate,
+  const effects = document.querySelector('[aria-controls=effects]')
+  if (effects) at.Effects = middle(effects)
+  out.postMessage(JSON.stringify({ view: app.view, open: app.open, size: [innerWidth, innerHeight], presses, at, rate, effects: document.body.classList.contains('more'),
     playing: [0, 1].filter(n => app.moving(n)).length,
     lists: app.playlists.map(one => [one.name, one.ids.length]), carrying: document.body.classList.contains('carrying'),
     typing: document.activeElement.matches('input'), shell: pretend.shell }))
@@ -219,9 +221,19 @@ sleep 1.5
 echo "A double click: from $before to $(bounds)"
 if [[ $before != "$(bounds)" ]]; then result "a double click on the top edge zooms" yes; else result "a double click on the top edge zooms" NO; fi
 shot zoomed
+hand click $(at Effects)
+check "Effects opens a line of its own" "s['effects']"
 if quit; then result "it quits" yes; else result "it quits" NO; fi
 start
 check "after a restart the same screen is there" "s['view'] == 'one'"
+check "after a restart the line of the effects is still open" "s['effects']"
+shot effects
+hand click $(at Effects)
+check "a click closes it" "not s['effects']"
+check "and the same screen is still there" "s['view'] == 'one'"
+quit
+start
+check "after a restart it is still closed" "not s['effects'] and s['view'] == 'one'"
 echo "Window after the restart: $(bounds)"
 quit
 exit $missed
