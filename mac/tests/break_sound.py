@@ -150,12 +150,12 @@ def load_then_play(p, ids, loud):
     """A song is chosen and Play is pressed right after it, as somebody does who is late. Only that song may start.
 
     The library reads songs in full that were written just before it saw them. That is why they need so long here."""
-    times, stolen = [], 0
+    times = []
     for turn, (old, new) in enumerate([('one', 'five'), ('five', 'long'), ('two', 'long'), ('one', 'three')] * 3):
         p.ask('mixLoad', deck=0, id=ids[old])
         time.sleep(.1)
         p.ask('mixTest')
-        # The last four choose a wrong row first. Open: that one can take the Play (b7 in break_songs.rs).
+        # The last four choose a wrong row first (b7 in break_songs.rs).
         slip = 'two' if new == 'three' else 'three'
         wrong = p.send('mixLoad', deck=0, id=ids[slip]) if turn > 7 else None
         sent = time.monotonic()
@@ -166,17 +166,14 @@ def load_then_play(p, ids, loud):
         there, answer = p.reply(load)
         times.append((there - sent) * 1000)
         p.reply(play)
-        if wrong and p.reply(wrong)[1].get('result') is True:
-            stolen += 1
-            new = slip
-        else:
-            assert answer.get('result') is True, f'turn {turn}: {answer}'
+        assert answer.get('result') is True, f'turn {turn}: {answer}'
+        assert wrong is None or p.reply(wrong)[1].get('result') is False, f'turn {turn}: the wrong row came too'
         name, on = which(p.heard()[0], loud), p.deck(0)
         assert (name, on['id'], on['state']) == (new, ids[new], 'playing'), f'turn {turn}: {old}, {new}, {name}, {on}'
         p.ask('mixPress', deck=0, press='play')
         time.sleep(.15)
-    print(f'load, then Play: the file is open after {statistics.median(times):.0f} ms, {max(times):.0f} at most, and 8 of 8',
-          f'times the new song starts. Open: after a wrong row and the right one, {stolen} of 4 times the wrong one starts')
+    print(f'load, then Play: the file is open after {statistics.median(times):.0f} ms, {max(times):.0f} at most,',
+          f'and {len(times)} of {len(times)} times the new song starts, 4 of them after a wrong row')
 
 
 def a_disk_that_sleeps(p, ids, loud):
@@ -212,7 +209,8 @@ def a_disk_that_sleeps(p, ids, loud):
         got = soon, which(levels[0], loud)
         assert which(levels[2], loud) == 'two', f'{name}: deck B has {levels}'
         assert max(waits) < 100, f'{name}: a knob waits {max(waits):.0f} ms'
-        told[name] = 'right' if got == expected else f'{got} is heard, not {expected}'
+        assert got == expected, f'{name}: {got} is heard, not {expected}'
+        told[name] = 'right'
         if p.deck(0)['state'] == 'playing':
             p.ask('mixPress', deck=0, press='play')
         p.asleep.unlink()
@@ -221,7 +219,7 @@ def a_disk_that_sleeps(p, ids, loud):
     # What the room hears in the second after the last hand, and when the disk is awake.
     case('Play, and the disk needs 0.6 s', 600, [(0, 'mixLoad', 'slow'), (.1, 'mixPress', None)], ('slow', 'slow'))
     case('Play again after 1.3 s (b8)', 1700,
-         [(0, 'mixLoad', 'slow'), (.1, 'mixPress', None), (1.3, 'mixPress', None)], (None, 'slow'))
+         [(0, 'mixLoad', 'slow'), (.1, 'mixPress', None), (1.3, 'mixPress', None)], ('slow', 'slow'))
     case('a sleeping wrong row, then the right one and Play (b9)', 1500,
          [(0, 'mixLoad', 'slow'), (.2, 'mixLoad', 'five'), (.4, 'mixPress', None)], ('five', 'five'))
     print(f'a disk that sleeps: {told}. {p.ask("mixState")["late"] - late} late blocks')
@@ -229,6 +227,67 @@ def a_disk_that_sleeps(p, ids, loud):
     p.ask('mixListen', to=before['listen'])
     for control in ['cue', 'fader']:
         p.ask('mixTurn', control=control, deck=1, value=float(before['controls'][control][1]))
+
+
+def rows_from_a_sleeping_disk(p, ids, loud, dice, rounds=3):
+    """Two or three rows in a row on both decks, some from a disk that wakes up, and Play once behind each of them."""
+    p.ask('mixListen', to='separate')
+    before = p.ask('mixState')['controls']
+    for control, value in [('cue', 1), ('phones', 1), ('fader', 0)]:
+        p.ask('mixTurn', control=control, deck=1, value=value)
+    others = [name for name in loud if name not in ('slow', 'one', 'long')]
+    # Both decks were paused just now, and their sound still falls.
+    time.sleep(.1)
+    told = {'starts': 0, 'too late to start': 0}
+    for turn in range(rounds):
+        for deck in range(2):
+            p.ask('mixLoad', deck=deck, id=ids['one'])
+        wake = dice.choice([300, 700, 1500])
+        p.asleep.write_text(str(wake))
+        p.ask('mixTest')
+        # What each deck gets, and when: some rows, and then Play.
+        hands = []
+        for deck in range(2):
+            rows = [dice.choice(['slow', *others]) for _ in range(dice.randrange(1, 3))] + [dice.choice(['slow', *others])]
+            if turn % 2 == deck:
+                rows[0] = 'slow'
+            at = 0
+            for row in rows:
+                at += dice.choice([.002, .03, .1])
+                hands.append((at, deck, row))
+            hands.append((at + dice.choice([.002, .05, .1]), deck, None))
+        loads, start, newest = [], time.monotonic(), {}
+        for at, deck, row in sorted(hands):
+            time.sleep(max(0, start + at - time.monotonic()))
+            if row:
+                loads.append(p.send('mixLoad', deck=deck, id=ids[row]))
+                newest[deck] = row
+            else:
+                levels = p.ask('mixTest')
+                assert not any(levels[2 * deck:2 * deck + 2]), \
+                    f'turn {turn}, deck {deck}, the disk needs {wake} ms: {levels} before Play. {hands}'
+                p.ask('mixPress', deck=deck, press='play')
+        for number in loads:
+            p.reply(number)
+        levels = p.heard()
+        for deck in range(2):
+            starts = newest[deck] != 'slow' or wake < 1000
+            told['starts' if starts else 'too late to start'] += 1
+            name, on = which(levels[2 * deck], loud), p.deck(deck)
+            assert name == (newest[deck] if starts else None) and on['id'] == ids[newest[deck]], \
+                f'turn {turn}, deck {deck}, the disk needs {wake} ms: {name} is heard, {on["id"]} is there. {hands}'
+            # A deck that waits takes a hand at once.
+            p.ask('mixPress', deck=deck, press='play')
+            now = which(p.heard(.3)[2 * deck], loud)
+            assert now == (None if starts else newest[deck]), f'turn {turn}, deck {deck}, Play again: {now}. {hands}'
+            if not starts:
+                p.ask('mixPress', deck=deck, press='play')
+        p.asleep.unlink()
+        time.sleep(.1)
+    for control in ['cue', 'fader']:
+        p.ask('mixTurn', control=control, deck=1, value=float(before[control][1]))
+    p.ask('mixListen', to='room')
+    print(f'rows from a sleeping disk, on both decks: {rounds} rounds, {told}')
 
 
 def files_that_change(p, source, ids, loud):
@@ -294,6 +353,9 @@ def cables(p, ids, dice):
             p.tries('mixOutput', id=dice.choice(['', 'ears', 'speakers', 'interface', 'call']))
         elif what == 5:
             p.tries('mixListen', to=dice.choice(['separate', 'room', 'phones']))
+        elif what == 6:
+            p.tries('mixOutput', id='interface')
+            p.tries('mixListen', to='separate')
         state = p.ask('mixState')
         if state['output'] and state['decks'][1]['state'] != 'playing':
             p.tries('mixPress', deck=1, press='play')
@@ -352,6 +414,113 @@ def down_the_list(p, ids, loud, dice):
     print(f'down the list: 120 songs, the last one opened after {statistics.median(waits):.0f} ms, {max(waits):.0f} at most.',
           f'{p.ask("mixState")["late"] - late} late blocks. Memory {sizes} MB')
     p.ask('mixHush')
+
+
+def beside_two_decks(p, ids, loud, dice, rounds=10):
+    """Both decks play, a loud song of the list is in the headphones, and echo, reverb and filter go on and off while the
+    next song comes onto a deck. With both faders closed, and then with the main volume at 0, outputs 1 and 2 have not one
+    number. With all of it open, the songs of the decks are far quieter than the one in the headphones."""
+    both = {'echo': 0, 'reverb': 0, 'filter': 0, 'cue': 1}
+    ends = {'main': 1, 'phones': 1, 'echoAmount': .5, 'reverbAmount': .5, 'reverbLength': .5, 'echoBeats': .5}
+
+    def turn(control, value, deck=0):
+        p.ask('mixTurn', control=control, deck=deck, value=value)
+
+    def fresh(faders, main):
+        """A new card, so that nothing rings from before, and both decks play."""
+        quiet(p)
+        for control, value in [*both.items(), ('fader', faders)]:
+            turn(control, value, 0)
+            turn(control, value, 1)
+        for control, value in {**ends, 'main': main}.items():
+            turn(control, value)
+        p.ask('mixOutput', id='speakers')
+        p.ask('mixOutput', id='interface')
+        p.ask('mixListen', to='separate')
+        for deck, name in enumerate(['one', 'two']):
+            p.ask('mixLoad', deck=deck, id=ids[name])
+            p.ask('mixPress', deck=deck, press='play')
+        assert p.ask('mixHear', id=ids['long'], start=5) is True
+        time.sleep(.2)
+        p.ask('mixTest')
+
+    told, turns = {}, 0
+    for phase, faders, main in [('faders closed', 0, 1), ('main at 0', 1, 0), ('all open', 1, 1)]:
+        fresh(faders, main)
+        most, least = 0, 1
+        for number in range(rounds):
+            deck, name = number % 2, dice.choice(['one', 'two'])
+            p.ask('mixPress', deck=deck, press='play')
+            time.sleep(.05)
+            hands = ['load'] + dice.choices([*ends][2:] + ['echo', 'reverb', 'filter'], k=9)
+            dice.shuffle(hands)
+            hands.insert(dice.randrange(hands.index('load') + 1, len(hands) + 1), 'play')
+            if number % 3 == 2:
+                hands.insert(dice.randrange(len(hands)), 'hear')
+            asked = []
+            for what in hands:
+                value = dice.random()
+                if what == 'load':
+                    asked.append(p.send('mixLoad', deck=deck, id=ids[name]))
+                elif what == 'play':
+                    p.send('mixPress', deck=deck, press='play')
+                elif what == 'hear':
+                    asked.append(p.send('mixHear', id=ids['long'], start=value * 300))
+                else:
+                    value = {'echo': round(value), 'reverb': round(value), 'filter': value * 2 - 1}.get(what, value)
+                    p.send('mixTurn', control=what, deck=dice.randrange(2), value=value)
+                    turns += 1
+                time.sleep(dice.choice([0, .002, .02]))
+            where = f'{phase}, round {number}, {hands}'
+            for answer in [p.reply(number)[1] for number in asked]:
+                assert answer.get('result') is True, f'{where}: {answer}'
+            # First what was heard under the hands, and then a whole beat after them.
+            under = p.ask('mixTest')
+            if phase == 'all open':
+                # An effect can take the whole note away. Without them the room must have the two decks.
+                for control in ['echo', 'reverb', 'filter']:
+                    turn(control, 0, 0)
+                    turn(control, 0, 1)
+            levels = p.heard(wait=.1)
+            state = p.ask('mixState')
+            on = state['decks'][deck]
+            assert (on['id'], on['state']) == (ids[name], 'playing'), f'{where}: {on}'
+            assert state['decks'][1 - deck]['state'] == 'playing' and state['hear']['id'] == ids['long'], where
+            if phase == 'all open':
+                assert levels[0] > .01, f'{where}: the room is silent: {levels}'
+            else:
+                assert under[:2] == levels[:2] == [0, 0], f'{where}: the headphones are on 1 and 2: {under}, {levels}'
+            most = max(most, *under[:2])
+            most, least = max(most, *levels[:2]), min(least, *levels[2:])
+        told[phase] = round(most, 3), round(least, 3)
+    # The loudest that the decks were with their echoes, and the song in the headphones all the time.
+    assert told['all open'][0] < .3 < min(least for _, least in told.values()), told
+
+    # Two outputs are shared with the room. No song of the list gets in, and with the word of the owner this sees the cue.
+    fresh(0, 1)
+    p.ask('mixOutput', id='ears')
+    why = p.tries('mixHear', id=ids['long'])
+    assert isinstance(why, str) and '3 and 4' in why, why
+    for deck in range(2):
+        if p.deck(deck)['state'] != 'playing':
+            p.ask('mixPress', deck=deck, press='play')
+    p.ask('mixTest')
+    levels = p.heard()
+    assert not any(levels), f'the headphones are on the output of the room: {levels}'
+    p.ask('mixListen', to='phones', alone=p.ask('mixState')['output']['opened'])
+    seen = p.heard()[:2]
+    assert min(seen) > .01, f'this would not see the headphones on 1 and 2: {seen}'
+    p.ask('mixListen', to='room')
+    p.ask('mixOutput', id='interface')
+    for control, value in {**both, 'cue': 0}.items():
+        turn(control, value, 0)
+        turn(control, value, 1)
+    for control, value in ends.items():
+        turn(control, value)
+    turn('fader', 1, 0)
+    turn('fader', 0, 1)
+    print(f'a song in the headphones beside two decks: {3 * rounds} loads, {turns} turns of the effects. The most on 1 and 2,',
+          f'and the least on 3 and 4: {told}')
 
 
 def hurry(p, ids, dice):
@@ -490,9 +659,11 @@ def main():
             load_then_play(p, ids, loud)
             if p.asleep.with_suffix('.so').exists():
                 a_disk_that_sleeps(p, ids, loud)
+                rows_from_a_sleeping_disk(p, ids, loud, dice)
             files_that_change(p, source, ids, loud)
             cables(p, ids, dice)
             down_the_list(p, ids, loud, dice)
+            beside_two_decks(p, ids, loud, dice)
             hurry(p, ids, dice)
             busy_machine(p, source, ids, dice)
             memory(p, ids)
