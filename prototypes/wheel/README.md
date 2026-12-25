@@ -47,9 +47,9 @@ All other metal must be joined to the ground of the touch board with one wire, o
 
 So no wire goes to the wheel, and nothing wears out. The edge is plastic, so a push there turns the wheel and is not a touch.
 
-The button board gets the angle on six wires and the touch on four.
+The button board gets the angle on six wires and the touch on three. Which wire goes where stands in [PARTS.md](PARTS.md#the-two-cables).
 
-Before each measurement, the output of the touch chip lets go for 15 millionths of a second, also while a hand is on the wheel (its datasheet, 3.9.2). The button board must not read that as "no hand". A capacitor of 100 nF from that wire to ground is enough, by calculation.
+Before each measurement, the output of the touch chip lets go for 15 millionths of a second, also while a hand is on the wheel (its datasheet, 3.9.2). The button board must not read that as "no hand". A capacitor of 100 nF from that wire to ground is enough, by calculation. The plan of the button board has it now.
 
 ## How to take it off
 
@@ -68,15 +68,17 @@ To take out the rest, open the box, unplug the two cables, and undo the four scr
 1. Push the upper bearing (A2) on the axle (A1), then both into the housing (B1) from above.
 2. From below: the wave spring (B2), the lower bearing (A3), the circlip (A4). Press the bearing up while you set the circlip.
 3. Turn the axle. It must turn without a tight place. If there is one, stop here: the seats don't line up.
-4. Glue the magnet (A5) into the axle.
-5. Solder six wires to the sensor board (S2) from below. Cut what stands out on the side of the chip to less than 0.8 mm.
+4. Glue the magnet (A5) into the axle, level with its end.
+5. Label both ends of every wire first, they are all black ([the two cables](PARTS.md#the-two-cables)). Solder the six wires of the angle cable to the sensor board (S2) from below, by the names on the board. Cut what stands out on the side of the chip to less than 0.8 mm.
 6. Screw the sensor board to its holder (S1). This comes first, because the axle covers these screws later. The screws fill the holes of the board, so they also put the chip in the middle.
 7. Stick the copper on the touch ring (T1). Fold a tab, 5 wide, around the inner edge, and solder the wire to it from below. On top there is no room for solder: the wheel turns 1.5 mm above it.
-8. Screw the housing, the touch ring, the touch board (T4) and the holder to the base plate (B3). Lead the wire of the copper through its hole.
-9. Put a ring terminal under one screw of the housing (B4), and join it to the ground of the touch board. If the metal was coated, scratch it bare there.
-10. Hang the base plate under the front sheet with four spacers (M1) and screws (M2).
-11. Put the wheel on, tighten its screw, push in the cap.
-12. Set the brake, then tighten its nut (B6).
+8. Open the solder bridge "LED EN" on the touch board (T4). Solder its three wires to GND, OUT and VDD.
+9. Screw the housing, the touch ring and the touch board to the base plate (B3). Lead the wire of the copper through its hole in the plate, and solder it to PAD.
+10. [Measure from the magnet to the chip](PARTS.md#from-the-magnet-to-the-chip). It must be 1.2 to 2.1 mm. Only then screw the holder on.
+11. Put a ring terminal under one screw of the housing (B4), and join it to the ground of the touch board. If the metal was coated, scratch it bare there.
+12. Hang the base plate under the front sheet with four spacers (M1) and screws (M2).
+13. Put the wheel on, tighten its screw, push in the cap.
+14. Set the brake, then tighten its nut (B6).
 
 ## Build it, or take one from a used player?
 
