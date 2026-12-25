@@ -159,6 +159,23 @@ class Verdicts(unittest.TestCase):
         self.assertEqual(wrong(self.PLAN, evening(self.PLAN), reports=late), {})
 
 
+    def test_what_the_replay_has_found(self):
+        life = {"folder": "mixer-1", "right": True, "blocks": 1000, "different": 0, "odd": 0}
+        judge = lambda what, right: {"checks": [{"what": what, "right": right, "measured": "at 0:01:03 it was so"}]}
+        found = lambda lives, judged, busy=False: [check.right for check in verdict.replayed({"lives": lives, "judge": judged}, busy)]
+        gap, bits = "no piece is missing or in the wrong place without a reason", "nothing is louder than the ceiling"
+        self.assertEqual(found([life], judge(gap, True)), [True, True])
+        self.assertEqual(found([{**life, "right": False, "different": 1}], None, busy=True), [False])
+        self.assertEqual(found([], None), [False])
+        self.assertEqual(found([life], judge(gap, False)), [True, False])
+        # A computer without time makes gaps, but no wrong numbers.
+        self.assertEqual(found([life], judge(gap, False), busy=True), [True, None])
+        self.assertEqual(found([life], judge(bits, False), busy=True), [True, False])
+        with open(os.path.join(os.path.dirname(SETS), "../../src/judge/mod.rs")) as file:
+            text = file.read()
+        self.assertEqual([name for name in verdict.NEEDS_TIME if f'"{name}"' not in text], [], "the judge says something else now")
+
+
 class Growth(unittest.TestCase):
     def some(self, change, count=1000):
         return [{"private": 50_000_000 + change(at), "threads": 7, "files": 12} for at in range(count)]

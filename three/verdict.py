@@ -313,6 +313,26 @@ def judge(plan, events, samples=(), reports=None):
     return evening.failures, checks
 
 
+# What the judge finds when a computer has no time for the programs, too. Everything else must be right even then. The names are
+# the ones in `three/sets/src/judge/mod.rs`.
+NEEDS_TIME = {
+    "no piece is missing or in the wrong place without a reason", "no sound ends without a reason", "the room isn't silent without a reason",
+    "a player whose slider is up is heard", "the delay stays the same", "the clocks are corrected", "everything is back soon after a failure",
+}
+
+
+def replayed(found, busy):
+    """The checks of `sets replay ... --json`. It has heard the same evening, and calculated every number again."""
+    checks, lives = [], found["lives"]
+    odd = [f"{life['folder']}: {life['different']} blocks are different, {life['odd']} times its files don't fit together" for life in lives if not life["right"]]
+    blocks = f"{sum(life['blocks'] for life in lives):,} blocks of {len(lives)} mixers"
+    checks.append(Check("Played again, the mixer gives the same numbers", bool(lives) and not odd, "; ".join(odd) or blocks))
+    for one in (found["judge"] or {"checks": []})["checks"]:
+        right = None if busy and one["right"] is False and one["what"] in NEEDS_TIME else one["right"]
+        checks.append(Check(f"The judge: {one['what']}", right, one["measured"]))
+    return checks
+
+
 def table(failures):
     """Each failure in plain words."""
     lines = []
