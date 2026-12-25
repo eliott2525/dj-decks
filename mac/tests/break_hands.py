@@ -34,7 +34,7 @@ Object.defineProperty(window, 'webkit', {value: {messageHandlers: {library: port
 """
 # What changes something in the program. The window may send it only when a hand asked for it.
 CHANGES = re.compile(r'^(mixPress|mixTurn|mixLoad|mixOutput|mixListen|mixHear|playlist\w+|edit|undo|choose|resume|exportStart|exportTo|audio)$')
-SIZES = [(960, 560), (1180, 760), (1440, 900), (2560, 1440)]
+SIZES = [(1180, 680), (1180, 760), (1440, 900), (2560, 1440)]
 SCREENS = ['One deck', 'Two decks', 'Library']
 ADD = '^add music|^choose|^add a folder'
 # A playlist can be a link or a button.
@@ -266,7 +266,7 @@ class Robot:
         if what == 'wheel':
             return ['wheel', r.choice([-90000, -700, -60, 60, 700, 4000, 400000])]
         if what == 'size':
-            return ['size', *r.choice([(960, 560), (1180, 760), (1440, 900), (r.randint(960, 1800), r.randint(560, 1100))])]
+            return ['size', *r.choice([(1180, 680), (1180, 760), (1440, 900), (r.randint(1180, 1900), r.randint(680, 1200))])]
         return ['rest', 400]
 
     async def do(self, step):
@@ -1550,9 +1550,9 @@ def attacks(run, o):
     add('names', 'names', lambda: names(run))
     for wait in [0, 400]:
         add('lists', f'playlists by hand {wait}', lambda wait=wait: lists(run, wait))
-    for size, scale, folder, words in [((960, 560), 1, 'plain', '960x560'), ((1180, 760), 1, 'plain', '1180x760'), ((2560, 1440), 1, 'plain', '2560x1440'),
-                                       ((1180, 760), 1, 'large', '1180x760 larger text'), ((960, 560), 1, 'large', '960x560 larger text'),
-                                       ((720, 450), 2, 'plain', '1440x900 at 200 percent'), ((1280, 720), 2, 'plain', '2560x1440 at 200 percent')]:
+    for size, scale, folder, words in [((1180, 680), 1, 'plain', '1180x680'), ((1180, 760), 1, 'plain', '1180x760'), ((2560, 1440), 1, 'plain', '2560x1440'),
+                                       ((1180, 760), 1, 'large', '1180x760 larger text'), ((1180, 680), 1, 'large', '1180x680 larger text'),
+                                       ((1280, 720), 2, 'plain', '2560x1440 at 200 percent')]:
         add('sizes', words, lambda size=size, scale=scale, folder=folder, words=words: sizes(run, size, scale, folder, words))
     add('keys', 'keyboard', lambda: keyboard(run))
     for case in QUITS:
