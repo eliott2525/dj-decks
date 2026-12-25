@@ -601,6 +601,34 @@ fn cue_and_a_touch_that_are_late_together_stay_in_their_order() {
     assert_eq!((rig.status().state, rig.status().position), (State::Paused, cue));
 }
 
+/// Rule 55. At one frame the deck does presses first, and a jump under a hand does nothing. A hand lets go, and right after
+/// that comes a jump: it counts, also when both come so late that they fall on the same frame. A jump from before the
+/// release is still under the hand, and a hand that comes back after the jump doesn't take it away.
+#[test]
+fn a_press_after_a_release_stays_after_it_also_when_both_are_late() {
+    let place = |late: u64, block: usize, jumps: u64, back: Option<u64>| {
+        let mut rig = Rig::new(block, false);
+        let mut events = vec![
+            (TOUCH, Event::Hand(2, 0.0, true)),
+            (LETS_GO + 10, Event::Hand(2, 0.0, false)),
+            (LETS_GO + jumps, Event::Press(Press::Jump(4.0))),
+        ];
+        events.extend(back.map(|at| (LETS_GO + at, Event::Hand(3, 0.0, true))));
+        events.sort_by_key(|(at, _)| *at);
+        rig.run_late(events, LETS_GO + 24_000, late);
+        rig.status().position / f64::from(RATE) - START
+    };
+    for block in [64, 256, 1_000] {
+        for late in [0, 1_000, 1_100, 4_800] {
+            for jumps in [11, 12, 60] {
+                assert_eq!(place(late, block, jumps, None), 2.0, "blocks of {block}, {late} late, {jumps}");
+                assert_eq!(place(late, block, jumps, Some(jumps + 1)), 2.0, "touched again: {block}, {late}, {jumps}");
+            }
+            assert_eq!(place(late, block, 5, None), 0.0, "under the hand: blocks of {block}, {late} late");
+        }
+    }
+}
+
 #[test]
 fn no_disc_turns_for_ever() {
     std::thread::scope(|scope| {
