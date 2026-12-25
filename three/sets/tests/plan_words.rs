@@ -12,6 +12,9 @@ fn seeds(many: u64) -> std::ops::Range<u64> {
     first..first + many
 }
 
+const FEW: Trouble = Trouble::Random { per_hour: 6.0 };
+const MANY: Trouble = Trouble::Random { per_hour: 60.0 };
+
 /// The moments that a failure can be said to have, and a part of the words for each of them.
 const WORDS: [&str; 13] = [
     "blend",
@@ -119,6 +122,8 @@ fn a_failure_comes_when_its_words_say() {
     let mut wrong = 0;
     for (name, trouble) in [
         ("worst", Trouble::Worst),
+        ("random:6", FEW),
+        ("random:60", MANY),
         ("only the mixer", Trouble::Only(What::Crash(Who::Mixer))),
         ("only player A", Trouble::Only(What::Freeze(Who::Player(Channel::A)))),
     ] {

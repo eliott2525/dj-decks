@@ -194,6 +194,7 @@ impl Dj {
                     // Until then the DJ goes on, or waits when there was nothing more to do.
                     until = if struck { until.min(noticed) } else { noticed };
                     struck = true;
+                    self.fate.lost_its_moments();
                 }
             } else if let Some((at, act)) = acts.next() {
                 // What the DJ thinks is wrong from then on.

@@ -48,7 +48,29 @@ impl Moment {
             Moment::OnlySong => "while it is the only song in the room",
             Moment::EchoTail => "during the tail of the echo",
             Moment::InTheHeadphones => "while a song is only in the headphones",
-            Moment::Any => "while nothing special happens",
+            Moment::Any => "at any moment",
+        }
+    }
+
+    /// The same, for a failure that came by chance in the second after it.
+    pub fn near(self) -> &'static str {
+        match self {
+            Moment::FirstSeconds => Moment::FirstSeconds.words(),
+            Moment::LastSeconds => Moment::LastSeconds.words(),
+            Moment::Blend => "less than 1 s after the middle of a blend",
+            Moment::BassSwap => "less than 1 s after a bass swap",
+            Moment::SliderClosed => "less than 1 s after a slider has reached 0",
+            Moment::SliderMoves => "less than 1 s after a slider has moved",
+            Moment::Loading => "less than 1 s after a song began to load",
+            Moment::FirstSecond => "less than 1 s after a moment in the first second of a song",
+            Moment::Loop => "less than 1 s after a loop",
+            Moment::LastOfSong => "less than 1 s after a moment near the end of a song",
+            Moment::TinyLoop => "less than 1 s after a loop below 1/8 of a beat",
+            Moment::Scratch => "less than 1 s after a scratch",
+            Moment::OnlySong => "less than 1 s after a moment with only one song in the room",
+            Moment::EchoTail => "less than 1 s after the tail of an echo",
+            Moment::InTheHeadphones => "less than 1 s after a moment with a song only in the headphones",
+            Moment::Any => Moment::Any.words(),
         }
     }
 }
