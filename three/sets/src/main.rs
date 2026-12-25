@@ -15,6 +15,7 @@ fn main() -> ExitCode {
         "table" => evening::table::run(rest),
         _ => Err(format!(
             "sets plan [seed=7] [minutes=120] [trouble=random:6] [json]\n\
+             sets plan [seed=1] [minutes=120] [trouble=worst] count=100\n\
              sets stick [seed=7] [minutes=120] [trouble=random:6] FOLDER-A FOLDER-B\n\
              sets same FOLDER [player=PROGRAM] [to=nowhere] [seed=1] [lives=10] [seconds=60]\n\n\
              {}\n\n{}",
@@ -33,17 +34,23 @@ fn main() -> ExitCode {
     }
 }
 
-/// The diary of a plan for a person, or all of it with `json`.
+/// The diary of a plan for a person, or all of it with `json`. With `count`, how often each thing fails at each moment in so
+/// many plans.
 fn show_plan(words: &[String]) -> Result<(), String> {
     use std::io::Write;
-    let (plan, others) = plan::read(words)?;
-    let text = match others.iter().map(String::as_str).collect::<Vec<_>>()[..] {
-        [] => plan.text(),
-        ["json"] => {
-            let mut value = plan.json()?;
+    let (seed, minutes, trouble, others) = plan::choose(words)?;
+    let plan = |seed| plan::Plan::make(seed, minutes, trouble);
+    let text = match others.iter().map(|word| word.split_once('=').unwrap_or((word, ""))).collect::<Vec<_>>()[..] {
+        [] => plan(seed).text(),
+        [("json", "")] => {
+            let mut value = plan(seed).json()?;
             // With them, whoever has only the plan can make it again.
             value["words"] = words.iter().filter(|word| *word != "json").cloned().collect();
             value.to_string() + "\n"
+        }
+        [("count", many)] => {
+            let many = many.parse().map_err(|_| "'count' needs a number, such as 'count=100'")?;
+            plan::count::count(many, |number| plan(seed + number)).text()
         }
         _ => return Err(format!("'plan' doesn't know '{}'", others.join(" "))),
     };

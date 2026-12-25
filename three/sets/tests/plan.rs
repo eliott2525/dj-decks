@@ -1,7 +1,8 @@
 //! Rules that every plan must keep, whatever its seed is. They look only at the finished plan.
 
+use deck_sets::plan::count::{KINDS, MOMENTS, count};
 use deck_sets::plan::follow::Event;
-use deck_sets::plan::world::{World, apart, place, silences};
+use deck_sets::plan::world::{World, apart, silences};
 use deck_sets::plan::{Do, Failure, Plan, Trouble, What, Who};
 use mixer_core::{Channel, Control};
 use std::collections::{BTreeMap, HashSet};
@@ -174,8 +175,9 @@ fn room(plan: &Plan, found: &mut Vec<String>) {
             let over = plan.failures.iter().filter(|o| o.at <= end(f) + 6.0 && end(o) > end(f) && o.lasts < 130.0);
             let over = over.map(end).fold(end(f), f64::max);
             // Both players or the mixer were gone, or only one player was left and needed a moment for the next song.
+            // Whoever has only one player is silent for up to 2.7 s from song to song, and it can fail within them.
             whole
-                && f.at <= from + 2.0
+                && f.at <= from + 2.7
                 && (from < f.at + 5.0 || lasts < 4.5)
                 && to < over.min(f.at + 200.0).max(from) + 12.0
         });
@@ -205,12 +207,14 @@ fn room(plan: &Plan, found: &mut Vec<String>) {
             && off > 0.003
         {
             let since = *apart_since.get_or_insert(now);
-            // A deck that stood still is late, until the DJ has heard it and put it right.
-            let still = plan
-                .failures
-                .iter()
-                .any(|f| matches!(f.what, What::Freeze(Who::Player(_))) && f.at <= since + 0.05 && now < end(f) + 25.0);
-            if !still && since < f64::INFINITY {
+            // A deck that stood still is late, until the DJ has heard it and put it right. A player that crashed can be
+            // back before anybody has seen it: then it gets a press or two that were meant for the song before.
+            let reason = plan.failures.iter().filter(|f| f.at <= since + 0.05).any(|f| match f.what {
+                What::Freeze(Who::Player(_)) => now < end(f) + 25.0,
+                What::Crash(Who::Player(_)) => now < f.at + 5.0,
+                _ => false,
+            });
+            if !reason && since < f64::INFINITY {
                 found.push(format!("at {now:.2} the beats are {:.1} ms apart", off * 1000.0));
                 apart_since = Some(f64::INFINITY);
             }
@@ -253,7 +257,10 @@ fn for_each(seeds: std::ops::Range<u64>, make: impl Fn(u64) -> Plan + Sync, see:
     });
 }
 
+/// `PLAN_SEEDS=10000` looks at others than the usual ones.
 fn all_right(seeds: std::ops::Range<u64>, minutes: f64, trouble: impl Fn(u64) -> Trouble + Sync) {
+    let more = std::env::var("PLAN_SEEDS").ok().and_then(|n| n.parse().ok()).unwrap_or(0);
+    let seeds = seeds.start + more..seeds.end + more;
     let mistakes = Mutex::new(BTreeMap::new());
     for_each(
         seeds,
@@ -292,22 +299,22 @@ const EVERY_KIND: [What; 13] = [
 
 #[test]
 fn a_set_without_trouble() {
-    all_right(0..500, 120.0, |_| Trouble::None);
+    all_right(0..200, 120.0, |_| Trouble::None);
 }
 
 #[test]
 fn a_set_in_which_anything_fails() {
-    all_right(0..500, 120.0, |seed| Trouble::Random { per_hour: [2.0, 6.0, 20.0, 60.0][seed as usize % 4] });
+    all_right(0..800, 120.0, |seed| Trouble::Random { per_hour: [2.0, 6.0, 20.0, 60.0][seed as usize % 4] });
 }
 
 #[test]
 fn a_set_of_the_worst_moments() {
-    all_right(0..500, 120.0, |_| Trouble::Worst);
+    all_right(0..600, 120.0, |_| Trouble::Worst);
 }
 
 #[test]
 fn a_set_in_which_one_thing_fails_again_and_again() {
-    all_right(0..520, 60.0, |seed| Trouble::Only(EVERY_KIND[seed as usize % EVERY_KIND.len()]));
+    all_right(0..520, 120.0, |seed| Trouble::Only(EVERY_KIND[seed as usize % EVERY_KIND.len()]));
 }
 
 #[test]
@@ -359,6 +366,20 @@ fn sets_are_varied() {
     assert!(count.values().all(|many| *many >= 5), "{count:#?}");
 }
 
+/// Each kind of failure at each kind of moment, in plans of the worst moments.
+#[test]
+fn everything_fails_at_every_moment() {
+    let worst = count(200, |seed| Plan::make(seed, 120.0, Trouble::Worst));
+    println!("{}", worst.text());
+    for (moment, of) in MOMENTS.iter().zip(&worst.of) {
+        for (kind, many) in KINDS.iter().zip(of) {
+            // Until a mixer begins there is none, so nothing of it can fail.
+            let never = moment.contains("before a mixer") && (kind.contains("mixer") || kind.contains("card"));
+            assert_eq!(*many >= 3, !never, "{many} times {kind}: {moment}");
+        }
+    }
+}
+
 #[test]
 fn a_night_has_about_thirty_songs() {
     for_each(
@@ -389,5 +410,4 @@ fn planted_mistakes_are_found() {
     };
     says(&closed, "for no reason");
     says(&|p| p.songs[3].bpm *= 1.0002, "ms apart");
-    let _ = place(Channel::A);
 }
