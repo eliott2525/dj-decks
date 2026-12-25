@@ -21,7 +21,7 @@
 #have .back { margin-left: -10px }
 #have .body { overflow: auto; overscroll-behavior: contain; min-height: 0; padding: 0 12px 14px }
 #have section + section { margin-top: 18px; padding-top: 14px; border-top: 1px solid var(--line) }
-#have h3 { margin: 0 6px 4px; font-size: 13px; font-weight: 650 } #have .about { margin: 0 6px 6px; color: var(--soft) }
+#have h3 { margin: 0 6px 4px; font-size: 13px; font-weight: 650 } #have .about { margin: 0 6px 6px; color: var(--soft) } #have h3:empty { display: none }
 #have .have { display: flex; align-items: center; gap: 12px; min-height: 40px; padding: 5px 6px } #have .have > div { flex: 1; min-width: 0 }
 #have .have b { display: block; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap } #have .have small { display: block; font-size: 12px; color: var(--soft); white-space: pre-line; overflow-wrap: anywhere } #have small:empty { display: none }
 #have .have p { display: flex; flex: none; gap: 6px }

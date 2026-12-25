@@ -466,7 +466,7 @@ app.part('folders', () => {
     function row(name, more, actions = [], path = '') {
       const element = app.element('<div class="have"><div><b></b><small></small></div><p></p></div>')
       element.querySelector('b').textContent = name
-      element.querySelector('small').textContent = more
+      element.querySelector('small').textContent = more.trim() // a song may have no artist
       if (path) element.firstElementChild.title = path
       element.lastElementChild.append(...actions)
       return element
@@ -580,7 +580,9 @@ app.part('folders', () => {
         top.classList.add('group')
         return [top, ...some('lost ' + place, group, lost)]
       })
-      return [part(`${songs(all.length)} without a file`, 'They stay in your playlists, with all corrections. When you put a file back or find it, the song plays again.', rows)]
+      return [part(`${songs(all.length)} without a file`, all.length === 1
+        ? 'It stays in your playlists, with all corrections. When you put the file back or find it, the song plays again.'
+        : 'They stay in your playlists, with all corrections. When you put a file back or find it, the song plays again.', rows)]
     }
 
     /* songs to check */
@@ -657,7 +659,7 @@ app.part('folders', () => {
       if (alone.length) parts.push(part(`${songs(alone.length)} added one by one`, '', some('alone', alone, single)))
       parts.push(...missing())
       if (doubts.length) {
-        parts.push(part(`${songs(doubts.length)} to check`, 'Decks isn’t sure about these. They play all the same.', some('doubts', doubts.filter(id => app.songs.has(id)), check)))
+        parts.push(part(`${songs(doubts.length)} to check`, doubts.length === 1 ? 'Decks isn’t sure about this one. It plays all the same.' : 'Decks isn’t sure about these. They play all the same.', some('doubts', doubts.filter(id => app.songs.has(id)), check)))
       }
       if (faults.length) {
         parts.push(part(`${songs(faults.length)} with a fault in the file`, 'Another copy of the file may be whole.', some('faults', faults.filter(id => app.songs.has(id)),
