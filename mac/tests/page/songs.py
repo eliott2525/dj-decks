@@ -154,12 +154,13 @@ def test_the_songs_to_check(page):
 
 def test_each_row_has_the_bars_of_its_own_song(page):
     page.locator('#screens button', has_text='Library').click()
-    drawn = '''() => { for (const cell of document.querySelectorAll('.row:not([hidden])')) {
+    # All canvases are drawn together, at the end of the task that asked for it.
+    drawn = '''async () => { for (const cell of document.querySelectorAll('.row:not([hidden])')) {
           const song = app.songs.get(cell.cell.id), wave = app.waves.get(cell.cell.id)
           if (song.waiting === 'analysis') continue
           if (!wave?.data || cell.cell.canvas.style.visibility) return false
           const own = document.createElement('canvas'); own.style.cssText = `width:${cell.cell.canvas.clientWidth}px;height:28px;position:fixed;--bar:#bcbcc2`
-          document.body.append(own); waves.bars(own, wave)
+          document.body.append(own); waves.bars(own, wave); await null
           const same = own.toDataURL() === cell.cell.canvas.toDataURL(); own.remove()
           if (!same) return false
         } return true }'''
