@@ -10,6 +10,10 @@
 //!
 //! All heads are four whole numbers of 64 bits, and the sound is made of floats of 32 bits. The smallest byte comes first.
 //! In `desk` the count is the number of whole numbers that follow. The turns of a block are written before its `desk`.
+//!
+//! An entry of `a` or `b` with the count 0 is no piece. In place of the number of a frame it has [`ENDS`] when the connection
+//! is over, [`LOST`] when the piece after it was thrown away because there was no room, or [`BEGINS`] and the rate of the
+//! player when a connection begins. With them everything that the mixer has heard can be done again: `sets replay` does it.
 
 use crate::desk::Made;
 use std::fs::File;
@@ -31,6 +35,13 @@ pub type Noticed = [u64; NOTICED];
 
 /// In the flags of a block: the driver had said since the last open one that the card was gone.
 pub const GONE: u64 = 8;
+
+/// In `a` and `b`, with the count 0: the connection is over.
+pub const ENDS: u64 = 0;
+/// The reserve had no room for the next piece in the file, so the mixer never got it.
+pub const LOST: u64 = 1;
+/// A connection begins. The rate of the player is added.
+pub const BEGINS: u64 = 1 << 32;
 
 /// What happened in a block, as one number. [`GONE`] can be added.
 pub fn flags(made: Made) -> u64 {

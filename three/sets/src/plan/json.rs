@@ -1,6 +1,6 @@
 //! A plan for a person, and for a program that isn't written in Rust.
 
-use super::{Drift, Failure, Life, Plan, Song, What, Who};
+use super::{Drift, Failure, Life, Plan, What, Who};
 use mixer_core::Channel;
 use serde_json::{Value, json};
 
@@ -44,7 +44,7 @@ impl Plan {
                 "at": life.at,
                 "until": life.until,
                 "first": self.songs[life.first].name,
-                "script": script(life, &self.songs)?,
+                "script": crate::script::write(life, &self.songs)?,
             }))
         };
         let lives = |lives: &[Life]| lives.iter().map(life).collect::<Result<Vec<_>, _>>();
@@ -91,9 +91,4 @@ impl Plan {
         }
         out
     }
-}
-
-/// Empty until `script.rs` is there.
-fn script(_life: &Life, _songs: &[Song]) -> Result<String, String> {
-    Ok(String::new())
 }

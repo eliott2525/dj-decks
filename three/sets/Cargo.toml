@@ -33,6 +33,8 @@ mixer-program = { path = "../../mixer/program" }
 decks-store = { path = "../../library/store" }
 decks-types = { path = "../../library/types" }
 blake3 = "1.8.9"
+# Gives the room of what was read back to the disk, while a set still runs.
+rustix = { version = "1.1", features = ["fs"] }
 serde_json = "1.0"
 
 [lints.rust]

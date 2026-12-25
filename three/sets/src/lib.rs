@@ -12,7 +12,11 @@
 
 pub mod deck;
 pub mod dice;
+pub mod evening;
+pub mod faults;
+pub mod judge;
 pub mod plan;
+pub mod replay;
 pub mod same;
 pub mod script;
 pub mod songs;
