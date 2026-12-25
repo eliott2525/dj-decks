@@ -353,6 +353,8 @@ window.hands = (() => {
       const button = e.closest('button')
       if (button) {
         const b = button.getBoundingClientRect()
+        // A small line that stands beside its button on purpose is placed by hand. What it covers is seen by places().
+        if (e !== button && getComputedStyle(e).position === 'absolute') continue
         if (getComputedStyle(e).overflowX === 'visible' && (r.left < b.left - 1 || r.right > b.right + 1 || r.top < b.top - 3 || r.bottom > b.bottom + 3))
           faults.push({ kind: 'sticks out', what: `the words of ${call(button)} are larger than it`, part: part(e) })
       }
