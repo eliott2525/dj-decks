@@ -313,6 +313,8 @@ fn b2_play_right_after_a_load_never_starts_the_old_song() {
 
 /// The old song waits on deck A. Two loads right after each other, because the first was the wrong row, and then Play. The
 /// library has only found the first one, and that one opens.
+/// `tests/break_sound.py` shows it in the program: always, when the second load and Play come before the first song is open.
+/// That takes some milliseconds, and longer when a disk wakes up or when the song was written just before the library saw it.
 #[test]
 #[ignore = "open: with two loads after each other, the first song takes the Play that was meant for the second"]
 fn b7_play_after_two_loads_starts_the_second_song() {
