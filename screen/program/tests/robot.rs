@@ -127,7 +127,10 @@ mod machine {
     /// Each thread wakes so often. A processor that is away for a whole block makes it late by what is left of that.
     const EACH: Nanos = 2 * MS;
 
-    pub struct Watch(Arc<AtomicBool>, Vec<JoinHandle<Vec<Nanos>>>);
+    /// A moment at which a processor came back, and how long it was away.
+    type Away = (Nanos, Nanos);
+
+    pub struct Watch(Arc<AtomicBool>, Vec<JoinHandle<Vec<Away>>>);
 
     pub fn watch() -> Watch {
         let stop = Arc::new(AtomicBool::new(false));
@@ -146,7 +149,8 @@ mod machine {
                 while !stop.load(Ordering::Relaxed) {
                     let next = clock::now() + EACH;
                     clock::sleep_until(next);
-                    late.extend(Some(clock::now() - next).filter(|late| *late > BLOCK - EACH - MS / 3));
+                    let now = clock::now();
+                    late.extend(Some((now, now - next)).filter(|(_, late)| *late > BLOCK - EACH - MS / 3));
                 }
                 late
             })
@@ -155,11 +159,20 @@ mod machine {
     }
 
     impl Watch {
-        /// How many blocks of sound the machine can have made late, and what each processor did.
-        pub fn end(self) -> (u64, Vec<Vec<Nanos>>) {
+        /// `late` says when the count of late blocks was seen to rise, and by how many. Gives back those that no processor
+        /// can have made late in the moment before: the engine counts a block that was left out a few blocks later.
+        pub fn own(self, late: &[(Nanos, u64)]) -> Vec<(Nanos, u64)> {
             self.0.store(true, Ordering::Relaxed);
-            let late: Vec<_> = self.1.into_iter().map(|one| one.join().expect("it only sleeps")).collect();
-            (late.iter().flatten().map(|late| late / BLOCK + 1).sum(), late)
+            let away: Vec<_> = self.1.into_iter().flat_map(|one| one.join().expect("it only sleeps")).collect();
+            println!(
+                "a processor was away {} times, for up to {:?} ns",
+                away.len(),
+                away.iter().map(|one| one.1).max()
+            );
+            let near =
+                |seen: Nanos| away.iter().filter(move |(back, _)| (back - 5 * MS..back + 100 * MS).contains(&seen));
+            let blocks = |seen| near(seen).map(|(_, long)| long / BLOCK + 1).sum::<u64>();
+            late.iter().filter(|(seen, many)| *many > blocks(*seen)).copied().collect()
         }
     }
 }
@@ -174,11 +187,25 @@ fn a_minute_of_music_while_the_drawing_stands_still_again_and_again() {
     #[cfg(target_os = "linux")]
     let machine = machine::watch();
     let before = say(&mut robot, "state");
-    let mut waits = Vec::new();
+    let late = |state: &Value| state["sound"]["late_blocks"].as_u64().unwrap();
+    // Looks each 20 ms whether a block was late.
+    let (mut count, mut rises, mut waits) = (late(&before), Vec::new(), Vec::new());
+    let mut pass = |robot: &mut Robot, ms: u64| {
+        for _ in 0..ms / 20 {
+            let now = late(&say(robot, "wait 20, deck"));
+            if now > count {
+                rises.push((deck_screen::clock::now(), now - count));
+                count = now;
+            }
+        }
+    };
     for _ in 0..24 {
         // Play is pressed twice while nothing is drawn: it stops, and it goes on.
         for expected in ["paused", "playing"] {
-            say(&mut robot, if expected == "paused" { "freeze 2000, wait 500" } else { "wait 400" });
+            if expected == "paused" {
+                say(&mut robot, "freeze 2000");
+            }
+            pass(&mut robot, if expected == "paused" { 500 } else { 400 });
             let since = std::time::Instant::now();
             say(&mut robot, "down play");
             while robot.answer("deck")["deck"]["state"] != expected {
@@ -189,8 +216,9 @@ fn a_minute_of_music_while_the_drawing_stands_still_again_and_again() {
             assert_eq!(robot.answer("state")["frozen"], true);
             say(&mut robot, "up play");
         }
-        say(&mut robot, "wait 1100");
+        pass(&mut robot, 1100);
     }
+    pass(&mut robot, 100);
     let after = say(&mut robot, "state");
     waits.sort_by(f64::total_cmp);
     println!("before: {}\nafter:  {}", before["sound"], after["sound"]);
@@ -200,16 +228,10 @@ fn a_minute_of_music_while_the_drawing_stands_still_again_and_again() {
         waits[0],
         waits[waits.len() - 1]
     );
+    println!("late blocks, when and how many: {rises:?}");
     #[cfg(target_os = "linux")]
-    let machine = {
-        let (blocks, late) = machine.end();
-        println!("the machine itself was away for up to {blocks} blocks. Each processor, in ns: {late:?}");
-        blocks
-    };
-    #[cfg(not(target_os = "linux"))]
-    let machine = 0;
-    let late = |state: &Value| state["sound"]["late_blocks"].as_u64().unwrap();
-    assert!(late(&after) <= late(&before) + machine, "late blocks that the machine didn't make");
+    let rises = machine.own(&rises);
+    assert!(rises.is_empty(), "late blocks that the machine didn't make: {rises:?}");
     assert_eq!(after["sound"]["late_presses"], before["sound"]["late_presses"]);
     // 11.7 ms is the usual delay with this card.
     assert!(waits[waits.len() - 1] < 40.0, "{waits:?}");
