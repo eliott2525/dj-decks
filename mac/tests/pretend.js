@@ -223,7 +223,9 @@
     exportStart: async () => ({ ...await scan(), folder: '/Volumes/STICK/Decks', tracks: 24, bytes: 3e8, playlists: 1, failed: [] }),
   }
 
-  window.pretend = { tracks, desk, answers, tell, asks: [], slow: 0 }
+  // What the page asks of the Mac window itself. On a real Mac, that window answers too.
+  const shell = window.webkit?.messageHandlers?.window
+  window.pretend = { tracks, desk, answers, tell, asks: [], slow: 0, shell: [] }
   const transport = {
     async postMessage(raw) {
       const { session: from, number, op, args } = JSON.parse(raw)
@@ -237,5 +239,6 @@
       setTimeout(() => decks.receive(message))
     },
   }
-  Object.defineProperty(window, 'webkit', { value: { messageHandlers: { library: transport, choose: transport, exportTo: transport } } })
+  Object.defineProperty(window, 'webkit', { value: { messageHandlers: { library: transport, choose: transport, exportTo: transport,
+    window: { postMessage(words) { pretend.shell.push(words); shell?.postMessage(words) } } } } })
 })()
