@@ -267,12 +267,23 @@ impl Maker {
     /// One knob for a while, from very slow to 50 ms from end to end. At some moments a slider has to close.
     fn knob(&mut self, knob: Knob, from: f64, times: Range<u64>, closes: &[u64], opens: bool) -> Vec<Move> {
         let slider = matches!(knob, Knob::SliderA | Knob::SliderB);
-        let mut closes = closes.iter().copied().filter(|at| times.contains(at)).peekable();
-        let (mut moves, mut now) = (Vec::new(), from);
+        let mut closes: Vec<u64> = closes.iter().copied().filter(|at| times.contains(at)).collect();
+        closes.sort_unstable();
+        let mut closes = closes.into_iter().peekable();
+        let mut moves: Vec<Move> = Vec::new();
+        // Where the last move began.
+        let mut began = from;
         let mut at = times.start + time(&mut self.random, 10 * MS, 2 * S);
         while at < times.end || closes.peek().is_some() {
             let must = closes.next_if(|must| *must <= at || at >= times.end);
             at = must.unwrap_or(at);
+            let mut now = from;
+            if let Some(last) = moves.last() {
+                // One hand does one thing after the other, and it may be on its way still.
+                at = at.max(last.at + MS);
+                let part = if last.long == 0 { 1.0 } else { ((at - last.at) as f64 / last.long as f64).min(1.0) };
+                now = began + (last.to - began) * part;
+            }
             let mut to = if must.is_some() || !opens { 0.0 } else { self.target(knob) };
             let shut = slider && to == 0.0;
             // A slider that is closed stands a bit above its end, or against it.
@@ -283,7 +294,7 @@ impl Maker {
             let long = long.min((times.end + 300 * MS).saturating_sub(at));
             let trembles = if self.random.below(3) == 0 { between(&mut self.random, 0.0, 0.01) } else { 0.0 };
             moves.push(Move { at, long, to, trembles });
-            now = to;
+            began = now;
             // A closed slider mostly stays closed for a while, or the twins would have nothing to compare.
             let rests = if shut && self.random.below(4) > 0 { 2 * S..9 * S } else { 20 * MS..3 * S };
             at += long + time(&mut self.random, rests.start, rests.end);

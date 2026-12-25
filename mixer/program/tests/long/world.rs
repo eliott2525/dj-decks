@@ -490,6 +490,8 @@ impl World {
         let line = self.desk.mixer.delays()[channel] - self.delay;
         let reserve = (line - PIECE - self.plan.block - 24) as u64;
         let shut = self.shut[channel].is_some_and(|(_, since)| self.frames - since + reserve >= FOLLOWS + 96);
+        // The panel may have opened it already, and the next block takes that number.
+        let shut = shut && self.shared.at(Control::Slider(Channel::ALL[channel])) == 0.0;
         let known = self.fresh > (self.stood_open[channel] + 10 * MS).max(self.unseen + 30 * MS);
         (shut && known || self.players[channel].other) && self.stood_open[channel] < self.t && !self.is_quiet(channel)
     }
