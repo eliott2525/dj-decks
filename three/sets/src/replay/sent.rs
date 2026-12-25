@@ -28,7 +28,7 @@
 //! and isn't called a fault.
 
 use crate::deck::{Deck, Shelf, Sound, moment};
-use crate::plan::{Do, Life, Plan, Song, Step};
+use crate::plan::{Do, Life, Plan, Song, Step, What, Who};
 use crate::same::Hash;
 use crate::{PIECE, RATE};
 use mixer_core::{Channel, Frame, SILENCE};
@@ -69,6 +69,9 @@ const TURNS: f64 = 0.02;
 const HELD: f64 = 6.0 * BLOCK;
 /// So many frames after its moment a song may come from the stick. That is 2 s, for a disk that others keep busy.
 const LOADS: i64 = 2 * RATE as i64;
+/// `three/set.py` gives a player that will crash a script that goes on for so many more seconds, so that it doesn't come to its
+/// own end just before. A hand lets go 20 ms before the end of a script, so this one stays on the wheel.
+const GOES_ON: f64 = 60.0;
 /// So many frames, 2 ms, a thread can wake up late without anything that others see.
 const AWAKE: u64 = RATE as u64 / 500;
 /// The first sound of the calculated deck is looked for this many frames after the one of the player.
@@ -266,7 +269,9 @@ impl Players {
             let (to, from) = sync_channel(1024);
             let lives = plan.lives[usize::from(channel == Channel::B)].clone();
             let songs = plan.songs.clone();
-            threads.push(std::thread::spawn(move || compare(channel, &lives, &songs, &from)));
+            let crashes = plan.failures.iter().filter(|failure| failure.what == What::Crash(Who::Player(channel)));
+            let crashes: Vec<f64> = crashes.map(|failure| failure.at).collect();
+            threads.push(std::thread::spawn(move || compare(channel, &lives, &crashes, &songs, &from)));
             to
         });
         Players { to, threads }
@@ -349,7 +354,7 @@ struct Comparing {
     sent: Sent,
 }
 
-fn compare(channel: Channel, lives: &[Life], songs: &[Song], from: &Receiver<Tells>) -> Vec<Sent> {
+fn compare(channel: Channel, lives: &[Life], crashes: &[f64], songs: &[Song], from: &Receiver<Tells>) -> Vec<Sent> {
     let mut starts: Vec<(usize, f64)> = Vec::new();
     let mut around = Around::default();
     let mut waiting: VecDeque<Piece> = VecDeque::new();
@@ -386,8 +391,12 @@ fn compare(channel: Channel, lives: &[Life], songs: &[Song], from: &Receiver<Tel
                 now = life.and_then(|life| Some((life, lives.get(life.checked_sub(1)?)?))).map(|(number, life)| {
                     let sent = Sent { planned: (life.at, life.until), ..Sent::new(channel, number) };
                     let shelf = Shelf::new(songs);
+                    let mut life = life.clone();
+                    if crashes.iter().any(|at| (at - life.until).abs() < 1.0) {
+                        life.until += GOES_ON;
+                    }
                     Comparing {
-                        life: life.clone(),
+                        life,
                         shelf,
                         deck: None,
                         next: 0,
@@ -753,29 +762,9 @@ impl Comparing {
             self.sent.late_hands.push(late);
             return after(self);
         }
-        // A hand on the wheel says every millisecond where it is. When blocks were left out, it matters between which two of
-        // these moments the thread woke up then, and for the block before. Nobody sees that to the tenth of a millisecond.
-        // It may be heard much later, when the hand did something while the deck was silent.
-        let holes: Vec<u64> = self.sent.holes.iter().rev().take(2).map(|(at, _)| *at).collect();
-        for number in holes.into_iter().flat_map(|hole| [hole, hole.saturating_sub(PIECE as u64)]) {
-            let late = self.late.get(&number).copied();
-            for tenths in [-1, 1, -2, 2, -3, 3, -5, 5] {
-                if !self.may_guess() {
-                    return None;
-                }
-                let other = late.unwrap_or(moment(self.sent.earlier)).saturating_add_signed(tenths * 100_000);
-                self.late.insert(number, other.min((0.99 * BLOCK * 1e9) as Nanos));
-                if explains(self, &self.life) {
-                    return after(self);
-                }
-            }
-            match late {
-                Some(late) => self.late.insert(number, late),
-                None => self.late.remove(&number),
-            };
-        }
         // A song that is loaded comes when it was read, and until then the old one plays on. So the moment is where what came
         // stops being the old song. Late pieces and holes in between change nothing of its sound.
+        // This is looked at before the holes, because it needs few tries. In a life of an hour the holes can use all of them up.
         let mut long = [before, &piece.sound].concat();
         for (next, number) in next.iter().zip((1..).map(|n| now + n * PIECE as u64)) {
             if next.number != number || long.len() as i64 > LOADS + NEAR as i64 {
@@ -813,6 +802,27 @@ impl Comparing {
                     return after(self);
                 }
             }
+        }
+        // A hand on the wheel says every millisecond where it is. When blocks were left out, it matters between which two of
+        // these moments the thread woke up then, and for the block before. Nobody sees that to the tenth of a millisecond.
+        // It may be heard much later, when the hand did something while the deck was silent.
+        let holes: Vec<u64> = self.sent.holes.iter().rev().take(2).map(|(at, _)| *at).collect();
+        for number in holes.into_iter().flat_map(|hole| [hole, hole.saturating_sub(PIECE as u64)]) {
+            let late = self.late.get(&number).copied();
+            for tenths in [-1, 1, -2, 2, -3, 3, -5, 5] {
+                if !self.may_guess() {
+                    return None;
+                }
+                let other = late.unwrap_or(moment(self.sent.earlier)).saturating_add_signed(tenths * 100_000);
+                self.late.insert(number, other.min((0.99 * BLOCK * 1e9) as Nanos));
+                if explains(self, &self.life) {
+                    return after(self);
+                }
+            }
+            match late {
+                Some(late) => self.late.insert(number, late),
+                None => self.late.remove(&number),
+            };
         }
         for i in near.into_iter().take(3) {
             if !self.may_guess() {

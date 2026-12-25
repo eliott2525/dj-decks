@@ -3,7 +3,7 @@
 
 use deck_sets::deck::{Deck, Shelf, Sound, moment};
 use deck_sets::dice::Dice;
-use deck_sets::plan::{Do, Life, Plan, Step};
+use deck_sets::plan::{Do, Failure, Life, Plan, Step, What, Who};
 use deck_sets::replay::sent::{Players, Sent, Why};
 use deck_sets::same::wild;
 use deck_sets::{PIECE, RATE};
@@ -345,6 +345,29 @@ fn a_hand_that_was_read_too_late_is_found_out_when_the_piece_before_came_late() 
 }
 
 /// The mixer was started later than the player, so the first pieces never came.
+/// `three/set.py` lets the script of a player that will crash go on, so a hand that is on the wheel then stays there. The player
+/// lives for some milliseconds longer than planned.
+#[test]
+fn a_hand_that_is_on_the_wheel_when_the_player_crashes_stays_there() {
+    let mut plan = plan(3, 20.0);
+    let life = &mut plan.lives[0][0];
+    let (begins, ends) = (life.at, life.until);
+    life.steps =
+        vec![Step { at: begins + 1.0, what: Do::Play }, Step { at: ends - 0.6, what: Do::Scratch(0.6, 167.0, 6.0) }];
+    let real = Life { until: ends + 60.0, ..life.clone() };
+    let mut pieces = player(&plan, &real, &mut Dice::new(3), 0.0);
+    pieces.retain(|(_, at, _)| *at < ends + 0.03);
+    // Without a crash, the hand lets go before the script ends.
+    let sent = compare(&plan, &pieces);
+    assert!(sent.first.is_some_and(|first| first.at > ends - 0.03), "{sent:?}");
+    let failure = |who| Failure { at: ends, lasts: 1.0, what: What::Crash(who), moment: "during a scratch".into() };
+    plan.failures = vec![failure(Who::Player(Channel::B)), failure(Who::Mixer)];
+    assert!(!compare(&plan, &pieces).is_right());
+    plan.failures.push(failure(Who::Player(Channel::A)));
+    let sent = compare(&plan, &pieces);
+    assert!(sent.is_right() && sent.same == sent.arrived, "{sent:?}");
+}
+
 #[test]
 fn a_life_without_its_beginning_is_compared_when_that_can_be_done() {
     for seed in 0..4 {
@@ -386,8 +409,11 @@ fn a_song_that_comes_late_from_the_stick_is_no_fault() {
         other.steps.sort_by(|a, b| a.at.total_cmp(&b.at));
         let (pieces, _, stood) = busy(&plan, &other, &mut Dice::new(ms as u64), often);
         let sent = compare_on(&plan, &pieces, &stood);
-        println!("{ms} ms, {} holes: {:?} {:?} {:?}", sent.holes.len(), sent.right(), sent.moved, sent.first);
+        let guessed = sent.guessed.get();
+        println!("{ms} ms, {} holes: {:?} {:?} {:?} {guessed}", sent.holes.len(), sent.right(), sent.moved, sent.first);
         assert_eq!(sent.is_right(), right, "{ms}");
+        // Holes long before don't use up its tries. In a life of an hour nothing would be left for the song.
+        assert!(!right || guessed < 25.0 * 20.0, "{guessed} s were played again");
         if right {
             assert_eq!((sent.moved.len(), sent.moved[0].1.why), (1, Why::Loads));
             // Right at a hole, it counts later than it came.
