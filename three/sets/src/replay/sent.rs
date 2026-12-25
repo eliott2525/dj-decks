@@ -29,6 +29,8 @@ use std::thread::JoinHandle;
 const WAIT: f64 = 3.0;
 /// So many frames pass between a press and its first sound: the block that is made then, and 1 ms.
 const DELAY: u64 = PIECE as u64 + RATE as u64 / 1000;
+/// So many frames after a hole a press may count at another moment.
+const HOLD: u64 = 8 * PIECE as u64;
 /// How long a block lasts, in seconds.
 const BLOCK: f64 = PIECE as f64 / RATE as f64;
 /// Pieces that come right after they were made are late by the same, in this part of a block.
@@ -49,7 +51,7 @@ const LATEST: u64 = RATE as u64 / 10;
 #[derive(Debug, Clone)]
 pub struct Sent {
     pub channel: Channel,
-    /// Counted from 1.
+    /// Counted from 1. 0 are the pieces that came when no life of the plan can have made them.
     pub life: usize,
     /// Frames that were compared, and that were the same in every bit.
     pub frames: u64,
@@ -67,6 +69,23 @@ pub struct Sent {
     pub unknown: bool,
 }
 
+impl Sent {
+    fn new(channel: Channel, life: usize) -> Sent {
+        Sent {
+            channel,
+            life,
+            frames: 0,
+            same: 0,
+            earlier: 0,
+            holes: Vec::new(),
+            placed: 0,
+            moved: Vec::new(),
+            first: None,
+            unknown: false,
+        }
+    }
+}
+
 /// The first number that the calculated deck doesn't make.
 #[derive(Debug, Clone, Copy)]
 pub struct Other {
@@ -82,7 +101,7 @@ pub struct Other {
 
 impl Sent {
     pub fn is_right(&self) -> bool {
-        self.first.is_none()
+        self.first.is_none() && self.life > 0
     }
 }
 
@@ -161,6 +180,9 @@ struct Comparing {
     next: u64,
     /// How late a piece comes at least, when nothing was left out. So this is also the moment at which the deck began to run.
     least: f64,
+    /// Pieces for which the thread woke up late, and by how many nanoseconds. A press that was made between the beginning of a
+    /// hole and that moment still counts by the time from before the hole.
+    late: Vec<(u64, Nanos)>,
     /// Pieces until that is looked at again.
     look: usize,
     sent: Sent,
@@ -172,7 +194,7 @@ fn compare(channel: Channel, lives: &[Life], songs: &[Song], from: &Receiver<Tel
     let mut waiting: VecDeque<Piece> = VecDeque::new();
     let mut now: Option<Comparing> = None;
     let (mut connection_now, mut expected) = (None, 0);
-    let mut done = Vec::new();
+    let (mut done, mut nobody) = (Vec::new(), 0);
     for tells in from {
         let (connection, piece) = match tells {
             Tells::Starts { life, at } => {
@@ -195,20 +217,18 @@ fn compare(channel: Channel, lives: &[Life], songs: &[Song], from: &Receiver<Tel
                     done.push(old.sent);
                 }
                 now = life.and_then(|life| Some((life, lives.get(life.checked_sub(1)?)?))).map(|(number, life)| {
-                    let sent = Sent {
-                        channel,
-                        life: number,
-                        frames: 0,
-                        same: 0,
-                        earlier: 0,
-                        holes: Vec::new(),
-                        placed: 0,
-                        moved: Vec::new(),
-                        first: None,
-                        unknown: piece.number > 0,
-                    };
+                    let sent = Sent { unknown: piece.number > 0, ..Sent::new(channel, number) };
                     let shelf = Shelf::new(songs);
-                    Comparing { life: life.clone(), shelf, deck: None, next: 0, least: f64::INFINITY, look: 0, sent }
+                    Comparing {
+                        life: life.clone(),
+                        shelf,
+                        deck: None,
+                        next: 0,
+                        least: f64::INFINITY,
+                        late: Vec::new(),
+                        look: 0,
+                        sent,
+                    }
                 });
             }
         }
@@ -218,8 +238,11 @@ fn compare(channel: Channel, lives: &[Life], songs: &[Song], from: &Receiver<Tel
         if let Some(now) = &mut now {
             now.go_on(&mut waiting, &sticks, false);
         } else {
-            waiting.clear();
+            nobody += waiting.drain(..).map(|piece| piece.sound.len() as u64).sum::<u64>();
         }
+    }
+    if nobody > 0 {
+        done.push(Sent { frames: nobody, ..Sent::new(channel, 0) });
     }
     if let Some(mut last) = now {
         last.go_on(&mut waiting, &sticks, true);
@@ -246,12 +269,18 @@ impl Comparing {
         self.sent.holes.iter().take_while(|(at, _)| *at <= number).map(|(_, count)| count).sum()
     }
 
+    /// How many blocks after its moment this piece came.
+    fn is_late(&self, piece: &Piece) -> f64 {
+        (lag(piece) - self.least) / BLOCK - (self.gone(piece.number) / PIECE as u64) as f64
+    }
+
     /// The calculated deck makes its piece with this number.
     fn step(&self, deck: &mut Deck, number: u64, sticks: &[(bool, f64)], out: &mut [Frame]) {
         let time = moment(number + self.gone(number));
         let at = self.least + time as f64 / 1e9;
         deck.stick_is_out(sticks.iter().rev().find(|(_, since)| *since <= at).is_some_and(|(out, _)| *out));
-        deck.piece(time + moment(self.sent.earlier), out);
+        let late = self.late.binary_search_by_key(&number, |(at, _)| *at).map_or(0, |at| self.late[at].1);
+        deck.piece(time + late.max(moment(self.sent.earlier)), out);
     }
 
     /// One piece. `least` is how late this one or one of the next came, at least.
@@ -274,6 +303,10 @@ impl Comparing {
         let blocks = (missing(self) + SAME).floor();
         if blocks >= 1.0 {
             self.sent.holes.push((piece.number, blocks as u64 * PIECE as u64));
+        }
+        let late = self.is_late(piece);
+        if late > SAME && piece.number > 0 {
+            self.late.push((piece.number, (late.min(0.99) * BLOCK * 1e9) as Nanos));
         }
         let deck = match self.deck.take() {
             Some(deck) => Some(deck),
@@ -373,36 +406,47 @@ impl Comparing {
             return None;
         }
         let frame = piece.number + at as u64;
-        // What came, as far as nothing is missing in it. What was before this piece was the same as in the calculated deck.
+        // What came, as far as nothing is missing in it and nothing else happened to the computer. What was before this piece was the same as in the calculated deck.
         let mut came = piece.sound.to_vec();
         for piece in next.iter().take(AFTER).scan(piece.number, |last, piece| {
             *last += PIECE as u64;
-            (*last == piece.number).then_some(piece)
+            (*last == piece.number && self.is_late(piece) < SAME).then_some(piece)
         }) {
             came.extend_from_slice(&piece.sound);
         }
         let (from, to) = (piece.number.saturating_sub(BEFORE * PIECE as u64), piece.number + came.len() as u64);
-        let counts = |step: &Step| {
-            let since = (step.at - self.life.at) * f64::from(RATE);
-            (since as u64 + DELAY).saturating_sub(self.gone(frame) + self.sent.earlier)
-        };
+        let (begins, less) = (self.life.at, self.gone(frame) + self.sent.earlier);
+        let counts = |step: &Step| (((step.at - begins) * f64::from(RATE)) as u64 + DELAY).saturating_sub(less);
         let mut near: Vec<usize> = (0..self.life.steps.len()).collect();
         near.sort_by_key(|i| counts(&self.life.steps[*i]).abs_diff(frame));
         near.retain(|i| counts(&self.life.steps[*i]).abs_diff(frame) < NEAR);
-        if near.is_empty() {
-            return None;
-        }
         let (with, _) = self.play(&self.life, from, to, sticks);
         let before = &with[..(piece.number - from) as usize];
         let came = [before, &came].concat();
         let differ = |a: &[Frame], b: &[Frame]| {
             a.iter().zip(b).position(|(a, b)| a.map(f32::to_bits) != b.map(f32::to_bits)).map(|at| at as i64)
         };
+        // A hand on the wheel says every millisecond where it is. When blocks were left out, it matters between which two of
+        // these moments the thread woke up, and nobody sees that to the tenth of a millisecond.
+        let hole = self.sent.holes.last().map(|(at, _)| *at).filter(|at| (*at..*at + HOLD).contains(&frame));
+        if let Some(at) = hole.and_then(|hole| self.late.binary_search_by_key(&hole, |(at, _)| *at).ok()) {
+            let seen = self.late[at].1;
+            for tenths in [-1, 1, -2, 2, -3, 3, -5, 5] {
+                self.late[at].1 = seen.saturating_add_signed(tenths * 100_000).min((0.99 * BLOCK * 1e9) as Nanos);
+                if differ(&self.play(&self.life, from, to, sticks).0, &came).is_none() {
+                    return Some(self.play(&self.life, to, piece.number + PIECE as u64, sticks).1);
+                }
+            }
+            self.late[at].1 = seen;
+        }
         for i in near.into_iter().take(3) {
             let mut life = self.life.clone();
             let step = life.steps.remove(i);
             let (without, _) = self.play(&life, from, to, sticks);
             let (Some(planned), Some(really)) = (differ(&with, &without), differ(&came, &without)) else { continue };
+            if std::env::var("DEBUG").is_ok() {
+                println!("{step:?} at {frame}: planned {planned} really {really}, counts {}", counts(&step));
+            }
             // The player had left out fewer or more blocks by then than it seemed: a slow computer can bring all pieces late for
             // seconds. Then every press after it is moved by whole blocks too.
             let later = really - planned;
@@ -419,6 +463,18 @@ impl Comparing {
                     return Some(self.play(&self.life, to, piece.number + PIECE as u64, sticks).1);
                 }
                 self.sent.holes = holes;
+            }
+            // Only two things can move a press alone. Blocks were left out just before it: then the player holds presses back
+            // until four blocks agree about the new time. Or its hand was brought so late that the block was already made: then
+            // it counts at the beginning of the next one.
+            let counted = counts(&step).saturating_add_signed(later);
+            let hole = self
+                .sent
+                .holes
+                .iter()
+                .any(|(at, _)| (counted.saturating_sub(HOLD)..=counted + PIECE as u64).contains(at));
+            if !hole && (later < 0 || (counted + 2) % PIECE as u64 > 4) {
+                continue;
             }
             for more in [0, 1, -1, 2, -2] {
                 let later = later + more;
