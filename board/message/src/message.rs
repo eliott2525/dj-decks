@@ -14,7 +14,8 @@ const NO_CHANGE: u32 = u32::MAX;
 /// One button that went down or came up.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Change {
-    /// See [`Button::number`](crate::Button::number). A number that the player doesn't know is no fault.
+    /// See [`Button::number`](crate::Button::number), or [`Key::number`](crate::mixer::Key::number) on the mixer's board. A
+    /// number that whoever listens doesn't know is no fault.
     pub number: u8,
     pub down: bool,
     /// How long ago, in microseconds, counted back from [`Message::time`]. `None`: longer than [`AGE_MAX`].

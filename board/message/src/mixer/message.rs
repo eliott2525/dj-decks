@@ -1,5 +1,5 @@
 use crate::message::{four, two};
-use crate::{Flags, SIZE, Unreadable};
+use crate::{Change, Flags, SIZE, Unreadable};
 
 /// The first byte of every message, both ways: the mixer's board, version 1. The button board of the player says 1 there, so
 /// neither can be taken for the other.
@@ -111,16 +111,6 @@ pub struct Choice {
     pub channel: u8,
 }
 
-/// One button that went down or came up.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Change {
-    /// See [`Key::number`]. A number that the mixer doesn't know is no fault.
-    pub number: u8,
-    pub down: bool,
-    /// How long ago, in microseconds, counted back from [`Message::time`], in steps of 32. `None`: longer than [`AGE_MAX`].
-    pub age: Option<u32>,
-}
-
 /// From the board to the mixer. All totals go round at their end, and only their difference counts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Message {
@@ -146,7 +136,7 @@ pub struct Message {
     /// How often a contact moved without a press, or the TIME knob made a step that can't be.
     pub ignored: u8,
     pub choice: Choice,
-    /// The last changes, the newest first.
+    /// The last changes, the newest first. Their ages go over the cable in steps of 32 µs, and none is above [`AGE_MAX`].
     pub last: [Option<Change>; KEPT],
 }
 
