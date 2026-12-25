@@ -231,11 +231,8 @@
   /* ---------- where the music is ---------- */
   // `there` says whether the disk of a folder is connected. `lost` has the folder of a song without a file, when it isn't
   // the first one. `chosen` is what the panel of the Mac gives: null when it is dismissed, or the look of the program.
-  // Our check wants no home folder of a person in a file, so this one is put together.
-  const home = '/Users' + '/you'
   const music = {
-    home,
-    folders: count ? [{ place: `${home}/Music/Records`, songs: tracks.length, there: true, waits: false }] : [],
+    folders: count ? [{ place: '/Music/Records', songs: tracks.length, there: true, waits: false }] : [],
     files: [], lost: {}, chosen: { places: [], troubles: [], new: 0, changed: 1 },
   }
   const out = new Set(), everything = answers.list

@@ -193,7 +193,9 @@ def test_what_went_wrong_is_one_sentence(page):
 
 
 def test_a_folder_is_forgotten_after_a_question(page):
-    page.evaluate("pretend.music.folders.push({ place: pretend.music.home + '/Downloads/Bought', songs: 40, there: true, waits: false })")
+    # The Mac puts everything of the owner into a folder with their name. That part says nothing to them.
+    place = '/'.join(['', 'Users', 'somebody', 'Downloads', 'Bought'])
+    page.evaluate("place => pretend.music.folders.push({ place, songs: 40, there: true, waits: false })", place)
     dialog = folders(page)
     expect(dialog).to_contain_text('~/Downloads/Bought')
     dialog.get_by_role('button', name='Forget the folder Bought').click()
@@ -205,7 +207,7 @@ def test_a_folder_is_forgotten_after_a_question(page):
     dialog.get_by_role('button', name='Forget the folder Bought').click()
     dialog.get_by_role('button', name='Forget', exact=True).click()
     expect(said(page)).to_contain_text('“Bought” is forgotten')
-    assert asked(page, 'leave') == [{'place': page.evaluate('pretend.music.home') + '/Downloads/Bought'}]
+    assert asked(page, 'leave') == [{'place': place}]
     expect(dialog).not_to_contain_text('Bought')
 
 
@@ -233,7 +235,7 @@ def test_a_song_without_a_file_is_found_again(page):
     dialog = folders(page)
     title = page.evaluate('app.songs.get("6").title')
     expect(dialog).to_contain_text('1 song without a file')
-    expect(dialog).to_contain_text('~/Music/Records/2019')
+    expect(dialog).to_contain_text('/Music/Records/2019')
     picture(page, 'missing')
     dialog.get_by_role('button', name=f'Find {title}', exact=True).click()
     until(page, "pretend.asks.some(([op]) => op === 'choose')")
@@ -347,6 +349,18 @@ def test_the_keyboard_does_all_of_it(page):
     page.keyboard.press('Escape')
     expect(dialog).to_be_hidden()
     expect(page.locator('#folders')).to_be_focused()
+
+
+def test_the_open_panel_leaves_the_decks_free(page):
+    missing(page, *range(100, 160))
+    dialog = folders(page)
+    for width, height in ((1440, 900), (1180, 760), (1728, 1080)):
+        page.set_viewport_size({'width': width, 'height': height})
+        for view in ('one', 'two', 'music'):
+            page.evaluate('view => app.show(view)', view)
+            panel, decks = dialog.bounding_box(), page.locator('#decks').bounding_box()
+            assert panel['y'] >= decks['y'] + decks['height'], (width, view, panel, decks)
+            assert panel['height'] > 200 and panel['y'] + panel['height'] <= height, (width, view, panel)
 
 
 def test_the_space_bar_stays_play_after_a_click(page):
