@@ -32,7 +32,7 @@ That the rest comes by itself is a proposal. A loose cable between two players i
 
 - **B asks, and A answers.** There are five questions: which stick is there, which files its library has, how long a file is, a piece of a file, and whether a music file is the one that the Mac wrote. None of them writes, so B can't change the stick, whatever it sends.
 - **B copies the list, and reads it with the same code as a stick.** So looking and searching need no cable.
-- **A song goes into the memory of B while it plays**, with [the loader](../engine/load/src/lib.rs) that a player with an own stick has. After the last byte, B needs nobody.
+- **A song goes into the memory of B while it plays**, with [the loader](../engine/load/src/lib.rs) and [the steps](../screen/shelf/src/bring.rs) that a player with an own stick has. After the last byte, B needs nobody.
 - **B compares the checksum over all bytes** with the one in the library. That shows whether a song that came in two halves is the right file.
 - **After another export**, B shows the new list. A song that was still coming goes on only if the new library names a file with the same length and checksum. A library is known by the number of its stick, the number of the export and a checksum of all that it says.
 - **Nothing on the sound or the screen of B waits for A.** A cable that gives nothing for one second counts as gone, as a stick does.

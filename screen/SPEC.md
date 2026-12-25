@@ -19,7 +19,7 @@ This is the plan for the "We do" part of chapter 4 of the [roadmap](../ROADMAP.m
 | `face/` | Goes from one screen to the other | The same |
 | `board/` | Turns what the [button board](../board/SPEC.md) says into what a hand does: a press, a tempo, a hand on the record, a nudge. Holds the numbers of the wheel and the slider (`Feel`), and finds the board on Linux (`port`) | Start threads, look at a clock, know the engine's state |
 | `wheel/` | `wheel-check`: [measures a real wheel](wheel/README.md) with the reader of the board and the rules of `board/`. A program of its own, that runs in place of the player | Have rules of its own about the wheel, or say how it should feel |
-| `shelf/` | Reads the stick or the folder: songs, covers, small waveforms, and the track that is being loaded. Has its own threads | Be waited for |
+| `shelf/` | Reads the stick or the folder: songs, covers and small waveforms. Brings a track to the deck with [`deck-load`](../engine/load/src/lib.rs), as `deck-play` does: first the sound, then its waveform, cover and beats. Has its own threads | Be waited for |
 | `program/` | `deck-screen`: joins the engine, the sound card, the window or the panel, the keys, and the robot for tests | Hold rules of its own |
 | `../library/cover/` | Reads the cover out of a music file that nobody can trust | Open anything else |
 
@@ -110,7 +110,7 @@ What the board counts as a press, and what its messages mean, is in [board/SPEC.
 - **D10.** When the stick is pulled out while a track plays, it gives nothing for a second, or another source is put in, the part that was read plays on. When the whole track was read, nothing changes. When not, and the place comes within 8 beats of the last part that was read, the deck starts a loop of 4 beats there, as a CDJ does. Without beats, it plays to the end of what it has and stops. When the stick comes back, the rest of this track doesn't: it has to be loaded again. From then on, a jump or a finger lands at least 5 beats before the last part, so the loop fits. A file that was read to its end, and is only damaged, plays to that end.
 - **D11.** On a deck without a track, the waveform screen shows its empty places, and one line in the middle of the waveform says what to do (N rules).
 
-- **D12.** All of a track is in memory while it plays: about 1.3 GB for an hour. One that needs more than a third of the memory of the computer can't be played (2 hours with 8 GB). The same for one that says it has fewer than 4,000 or more than 768,000 samples a second. When a file doesn't say how long it is, its size does, roughly.
+- **D12.** All of a track is in memory while it plays: about 1.3 GB for an hour. One that needs more than a third of the memory of the computer can't be played (2 hours with 8 GB). The same for one that says it has fewer than 4,000 or more than 768,000 samples a second. When a file doesn't say how long it is, its size does, roughly. One that gets longer than it said ends at that third. [One piece of code](../engine/load/src/room.rs) says this for every program with a deck.
 - **D13.** The BPM that was found for a track that nobody prepared stands in the lists too, until the stick or the folder is read again.
 
 ## The lists
