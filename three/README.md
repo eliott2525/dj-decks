@@ -163,6 +163,7 @@ Six faults were planted to see whether the demonstration finds them, and it foun
 - **EQ, filter, effects and limiter are only compared with the mixer's own code.** With the knobs in the middle and no effect, a second calculation follows [the rules](../mixer/SPEC.md) without that code: the volume, the sides, the delay and the sum are right to one millionth. That was a fifth of the time. A mistake in an effect that is the same in both isn't found here, only by [the measurements of the mixer](../mixer/SPEC.md#how-we-measure).
 - **How it sounds is judged by nobody.** The checks look for silence, gaps, leaks and wrong numbers.
 - **What a failure hides:** a mistake that only comes together with a planned failure and is over within a second can be taken for a part of that failure. The sound of the other player is compared all the time, also then.
+- **While nobody hears the hands, nobody asks the mixer either.** What breaks and is repaired in that time is judged by what the mixer has counted: one failure explains one gap of its own player, and no more.
 - **After a crash, a player starts at the beginning of its track,** paused. It doesn't know where it was.
 - **A player that is frozen keeps its input.** A second one that is started in its place has to wait until the frozen one is ended.
 - **The mixer comes back as loud as the sliders say.** It asks nobody first.
