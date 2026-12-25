@@ -5,6 +5,7 @@
 //   hand middle PICTURE TEXT    clicks there, but only around the middle of the window of Decks, where a dialog is
 //   hand where PICTURE TEXT     only says where it is, as "X Y"
 //                               Up to one letter in five of a long name may be read wrong, as in "Qulet hour"
+//   hand lowest PICTURE TEXT X  says where the lowest one is, right of X
 //   hand press X Y              clicks at a place in the window of Decks, from its top left
 //   hand drag X Y X2 Y2         pulls from there to another place in it
 // It ends with 0 when it did so, 1 when the text isn't there, 2 when it can't read, and 3 with "at X Y" when macOS
@@ -89,6 +90,17 @@ if given[1] == "middle" {
     }
     let middle = box["X"]! + box["Width"]! / 2
     around = middle - 300...middle + 300
+}
+if given[1] == "lowest" {
+    let screen = CGDisplayBounds(CGMainDisplayID()), least = given.count > 4 ? Double(given[4]) ?? 0 : 0
+    let places = lines.compactMap { line -> CGPoint? in
+        guard let range = line.string.range(of: given[3], options: .caseInsensitive),
+              let box = (try? line.boundingBox(for: range))?.boundingBox else { return nil }
+        return CGPoint(x: box.midX * screen.width, y: (1 - box.midY) * screen.height)
+    }.filter { $0.x >= least }
+    guard let at = places.max(by: { $0.y < $1.y }) else { print("not on the screen, only: \(all)"); exit(1) }
+    print("\(Int(at.x)) \(Int(at.y))")
+    exit(0)
 }
 // A button has fewer words than a sentence that speaks about it.
 for line in lines.sorted(by: { $0.string.count < $1.string.count }) {

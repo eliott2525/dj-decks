@@ -1,0 +1,34 @@
+name: Playlists on a Mac
+# Only for branches playlist-check/RUN/...: takes the app of that earlier run and makes playlists in it with a mouse.
+on:
+  push:
+    branches: ['playlist-check/**']
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: playlist-check-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  mac:
+    strategy:
+      fail-fast: false
+      matrix:
+        on: [macos-15, macos-26]
+    runs-on: ${{ matrix.on }}
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v5
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          run=$(cut -d/ -f2 <<< "$GITHUB_REF_NAME")
+          gh run download "$run" -n Decks-Apple-Silicon -D "$RUNNER_TEMP/app"
+          cd "$RUNNER_TEMP/app" && shasum -a 256 Decks.zip && unzip -q Decks.zip
+      - run: mac/tests/playlist_on_a_mac.sh "$RUNNER_TEMP/app/Decks.app" "$RUNNER_TEMP/pictures"
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: Playlist-pictures-${{ matrix.on }}
+          path: ${{ runner.temp }}/pictures
+          retention-days: 7
