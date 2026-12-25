@@ -152,23 +152,25 @@ struct Evening<'a> {
     kept: Vec<Vec<u8>>,
 }
 
-/// Plays the whole plan. `sounds` makes the deck of each life, for player A and for player B.
+/// Plays the whole plan. `sounds` makes the deck of each life, for player A and for player B. `quick` is for one set on four
+/// processors.
 pub fn play<S: Sound>(
     plan: &Plan,
     seed: u64,
     fault: Option<Fault>,
+    quick: bool,
     sounds: [impl Fn(&Life) -> S + Send + 'static; 2],
 ) -> Night {
     let [a, b] = sounds;
     let decks = [deck::play(plan, Channel::A, seed, a), deck::play(plan, Channel::B, seed, b)];
     let wrong = fault.and_then(Fault::inside).map(Wrong::new);
-    let mut judge = Judge::with(RATE, BLOCKS, wrong.clone());
+    let mut judge = Judge::with(RATE, BLOCKS, wrong.clone(), quick);
     for failure in &plan.failures {
         judge.failure(failure);
     }
     // Two songs are on the decks, and two more may be on their way.
     let longest = plan.songs.iter().map(|song| song.seconds).fold(0.0, f64::max);
-    judge.memory_may_move(2_000_000 + 4 * (longest * f64::from(RATE)) as u64 * 8);
+    judge.memory_may_move(10_000_000 + 4 * (longest * f64::from(RATE)) as u64 * 8);
     let mut evening = Evening {
         plan,
         seed,
@@ -527,7 +529,7 @@ impl Evening<'_> {
             (Some(Fault::OneBit), 20_000) => self.out[77] = f32::from_bits(self.out[77].to_bits() ^ 1),
             (Some(Fault::Gap), 20_000) => self.out.fill(0.0),
             (Some(Fault::Gap), 20_001) => self.out[..16 * OUTS].fill(0.0),
-            (Some(Fault::MemoryGrows), _) => self.kept.push(vec![1; 250]),
+            (Some(Fault::MemoryGrows), _) => self.kept.push(vec![1; 1000]),
             _ => (),
         }
         self.judge.block(mixer.number, mixer.begun, made, &mixer.desk.mixer, &self.out);

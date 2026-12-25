@@ -100,7 +100,7 @@ impl Judge {
         self.mixer_ends(self.end);
         // What is silent at the very end stays silent, because the set is over.
         self.gaps_now = [None; 3];
-        let copies = std::mem::replace(&mut self.copies, super::Copies::start(self.rate, None)).finish();
+        let copies = std::mem::replace(&mut self.copies, super::Copies::start(self.rate, None, false)).finish();
         let rate = self.rate;
         let time = |frames| hours(frames, rate);
         let mut checks = vec![

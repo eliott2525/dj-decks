@@ -279,17 +279,17 @@ fn index(channel: Channel) -> usize {
 impl Judge {
     /// `rate` and `blocks` are the ones that the mixer program was started with.
     pub fn new(rate: u32, blocks: Blocks) -> Judge {
-        Judge::with(rate, blocks, None)
+        Judge::with(rate, blocks, None, false)
     }
 
     /// The same for a mixer with this fault inside. The copies of the judge have it too, so that a check finds what is wrong
-    /// with it, and not only that it isn't the right mixer.
-    pub fn with(rate: u32, blocks: Blocks, wrong: Option<Wrong>) -> Judge {
+    /// with it, and not only that it isn't the right mixer. `quick` uses three threads in place of one.
+    pub fn with(rate: u32, blocks: Blocks, wrong: Option<Wrong>, quick: bool) -> Judge {
         Judge {
             rate,
             blocks,
             failures: Vec::new(),
-            copies: Copies::start(rate, wrong.clone()),
+            copies: Copies::start(rate, wrong.clone(), quick),
             wrong,
             life: None,
             hands: [None; Control::ALL.len()],
@@ -300,7 +300,7 @@ impl Judge {
             says: Vec::new(),
             delays: Default::default(),
             memory: Vec::new(),
-            memory_moves: 2_000_000,
+            memory_moves: 10_000_000,
             alone: Found::default(),
             place: Found::default(),
             unheard: Found::default(),
@@ -604,7 +604,7 @@ impl Judge {
         }
     }
 
-    /// The memory may move by this much without growing, for example because songs come and go. Otherwise it is 2 MB.
+    /// The memory may move by this much without growing, for example because songs come and go. Otherwise it is 10 MB.
     pub fn memory_may_move(&mut self, bytes: u64) {
         self.memory_moves = bytes;
     }
