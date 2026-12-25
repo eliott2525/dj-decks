@@ -17,8 +17,10 @@ const PLACES: usize = 1024;
 const STEP: f32 = 0.03;
 /// What is quieter than -40 dB makes no click that anybody hears when it stops.
 const CLICK: f32 = 0.01;
-/// After this time a sound that begins has risen (rule 106: 10 ms).
-const RISEN: Nanos = 13_000_000;
+
+/// After this time a sound that begins has risen (rule 106: 10 ms). It is counted in what was really played: on a busy
+/// computer whole blocks are left out, and the sound doesn't rise in them.
+const RISEN: f32 = 0.013;
 
 /// What one block of the card found in one channel.
 #[derive(Debug, Clone, Copy, Default)]
@@ -59,11 +61,14 @@ pub(super) struct Player {
     /// With which count each connection or jump began. The newest one is last.
     streams: VecDeque<u64>,
     pub connected: bool,
-    begun: Option<Nanos>,
+    begun: bool,
     /// The number of the frame that must come next. Another one begins a new stream.
     expected: Option<u64>,
-    /// How loud the last compared frame was, against what the player sent.
+    /// How loud the last compared frame was, against what the player sent, and how many frames were compared since the sound began.
     volume: f32,
+    heard: usize,
+    /// How far the volume can have moved since then: what is nearly silent doesn't tell it.
+    unsure: f32,
     sound: Vec<Frame>,
     /// The last frame of the block before.
     last: Frame,
@@ -133,9 +138,11 @@ impl Player {
             mark: None,
             streams: VecDeque::from([0]),
             connected: false,
-            begun: None,
+            begun: false,
             expected: None,
-            volume: 1.0,
+            volume: 0.0,
+            heard: 0,
+            unsure: 0.0,
             sound: Vec::new(),
             last: SILENCE,
             compared: 0,
@@ -187,7 +194,7 @@ impl Player {
     /// The card was away, and what is in the reserve is old.
     pub fn rest(&mut self) {
         self.inlet.rest();
-        (self.begun, self.last) = (None, SILENCE);
+        (self.begun, self.last) = (false, SILENCE);
     }
 
     /// How many frames of this player exist now, counted between two pieces as well.
@@ -212,9 +219,9 @@ impl Player {
         let playing = self.inlet.state(now) == State::Playing;
         let ended = self.inlet.stops() != stops;
         if !playing {
-            self.begun = None;
-        } else if self.begun.is_none() || ended {
-            (self.begun, self.volume) = (Some(now), 1.0);
+            self.begun = false;
+        } else if !self.begun || ended {
+            (self.begun, self.volume, self.heard, self.unsure) = (true, 0.0, 0, 0.0);
         }
         if ended || playing != was {
             // A sound that begins or ends does it so quietly that nothing clicks (rule 106).
@@ -234,19 +241,14 @@ impl Player {
         }
         let line = self.inlet.line() as f64;
         if let Some((exists, since)) = self.exists(now) {
+            let step = 1.0 + self.inlet.pace();
             if playing && !was {
-                let begun = self.inlet.place() - n as f64 * (1.0 + self.inlet.pace());
+                let begun = self.inlet.place() - n as f64 * step;
                 seen.began = Some(exists - begun - line);
-            }
-            if playing && was && !ended {
+                self.compare(begun, step, got, place, at);
+            } else if playing && !ended {
                 seen.far = Some(exists - from - line);
-                let risen = self.begun.is_some_and(|begun| now.saturating_sub(begun) > RISEN);
-                let step = 1.0 + self.inlet.pace();
-                if risen {
-                    seen.faded = self.compare(from, step, got, place, at);
-                } else {
-                    self.is_one_stream(from, from + n as f64 * step, place, at);
-                }
+                seen.faded = self.compare(from, step, got, place, at);
             }
             // Without a new piece for that long, there is nothing any more that could be heard.
             // On a busy computer the place that is read can be some milliseconds from where it should be. How far it may be is
@@ -285,8 +287,10 @@ impl Player {
         let mut sound = std::mem::take(&mut self.around);
         sound.clear();
         sound.extend((first..last).map(|i| self.ring[i as usize % RING]));
-        let (mut faded, mut unsure) = (false, 0.0);
+        let mut faded = false;
         let mut wrong = None;
+        let risen = self.heard as f32 > RISEN * self.rate as f32;
+        self.heard += got.len();
         for (k, got) in got.iter().enumerate() {
             let place = from + k as f64 * step;
             let whole = place as u64;
@@ -296,17 +300,15 @@ impl Player {
             let want = between(around, place - whole as f64);
             // -70 dB. The rule allows -90 to -95.
             let most = 3e-4 * peak + 1e-7;
-            unsure += STEP;
+            self.unsure += STEP;
             let loud = usize::from(want[1].abs() > want[0].abs());
             let size = want[loud].abs();
             let right = if size > 8.0 * most {
                 let (volume, error) = (got[loud] / want[loud], most / size);
                 let is = (0..2).all(|i| (want[i] * volume - got[i]).abs() <= 2.0 * most);
-                let near = (volume - self.volume).abs() <= unsure + 2.0 * error && volume <= 1.0 + error;
-                // A block can also have gone by in which nobody could look.
-                self.volume = volume.clamp(0.0, 1.0);
-                faded |= volume < 1.0 - error;
-                unsure = 0.0;
+                let near = (volume - self.volume).abs() <= self.unsure + 2.0 * error && volume <= 1.0 + error;
+                (self.volume, self.unsure) = (volume.clamp(0.0, 1.0), 0.0);
+                faded |= risen && volume < 1.0 - error;
                 is && near
             } else {
                 (0..2).all(|i| got[i].abs() <= want[i].abs() + most)
@@ -378,6 +380,16 @@ mod tests {
     /// A second of a player. `spoil` changes what the mixer had in each block, and `follows` says whether the receiver tells
     /// its reserve that pieces are missing.
     fn finds(jump: u64, spoil: impl Fn(usize, &mut [Frame])) -> u64 {
+        finds_in(sound, 0..0, jump, spoil)
+    }
+
+    /// The same with another sound, and with blocks that a busy computer leaves out.
+    fn finds_in(
+        sound: impl Fn(u64) -> Vec<Frame>,
+        left_out: std::ops::Range<u64>,
+        jump: u64,
+        spoil: impl Fn(usize, &mut [Frame]),
+    ) -> u64 {
         let (feed, mut inlet) = input(48_000, BLOCKS);
         let mut mixer = Receiver::new(feed);
         let mut player = Player::new(48_000, BLOCKS, None);
@@ -390,6 +402,9 @@ mod tests {
                 let number = block * 128 + if block > 200 { jump } else { 0 };
                 player.piece(number, &sound(number), now);
                 mixer.piece(number, &sound(number), now);
+            }
+            if left_out.contains(&block) {
+                continue;
             }
             let mut got = vec![SILENCE; 128];
             inlet.read(&mut got, now + 1000);
@@ -420,6 +435,24 @@ mod tests {
                 got.iter_mut().for_each(|x| *x = x.map(|x| x * 0.5))
             }) > 0
         );
+    }
+
+    /// The volume rises only in what is really played, and it can't be seen while the player sends silence.
+    #[test]
+    fn a_sound_may_rise_unseen() {
+        for first in 6..16 {
+            for blocks in 1..5 {
+                assert_eq!(finds_in(sound, first..first + blocks, 0, |_, _| ()), 0, "{first} {blocks}");
+            }
+        }
+        for loud in (0..12_800).step_by(321) {
+            let late = |number: u64| {
+                let mut all = sound(number);
+                all.iter_mut().zip(number..).filter(|(_, k)| *k < loud).for_each(|(x, _)| *x = SILENCE);
+                all
+            };
+            assert_eq!(finds_in(late, 0..0, 0, |_, _| ()), 0, "{loud}");
+        }
     }
 
     /// Whoever reads on over a hole joins two sounds that don't belong together, and every number of it was really sent.
