@@ -12,6 +12,10 @@ const waves = (() => {
   const CLOSE = 9
   // And a mark on the first beat of a bar has this much room, at least.
   const APART = 30
+  // When a pixel stands for more columns than this, a third of a second, there is a kick in each one, and the loudest
+  // column looks the same all through the song. From there on, the usual loudness counts more and more. It is lower, so
+  // it is drawn taller.
+  const MANY = 50
   const levels = new WeakMap()
 
   // How loud the song gets, but for its few loudest moments. One click doesn't make all the rest small.
@@ -96,14 +100,28 @@ const waves = (() => {
     const wide = Math.max(1, 1 / per), begin = per > 1 ? from - 1 : Math.floor((from - 1) * per - .5)
     const left = per > 1 ? -.5 : (begin + .5) / per - from, points = Math.ceil((w - left) / wide) + 2
     if (edge.length < 3 * points) edge = new Float32Array(3 * points)
+    const usual = Math.min(.8, Math.max(0, Math.log2(per / MANY) / 2)), grow = 1 + .75 * usual, tops = grow * (1 - usual)
     let some = 0
     for (let k = 0; k < points; k++) {
       const n = begin + k, to = 4 * Math.min(columns, per > 1 ? Math.ceil((n + 1) * per) : n + 1)
+      const start = 4 * Math.max(0, per > 1 ? Math.floor(n * per) : n)
       let low = 0, mid = 0, high = 0
-      for (let i = 4 * Math.max(0, per > 1 ? Math.floor(n * per) : n); i < to; i += 4) {
+      for (let i = start; i < to; i += 4) {
         if (data[i + 1] > low) low = data[i + 1]
         if (data[i + 2] > mid) mid = data[i + 2]
         if (data[i + 3] > high) high = data[i + 3]
+      }
+      if (usual && to > start) {
+        let lows = 0, mids = 0, highs = 0
+        for (let i = start; i < to; i += 4) {
+          lows += data[i + 1]
+          mids += data[i + 2]
+          highs += data[i + 3]
+        }
+        const part = 4 * usual * grow / (to - start)
+        low = low * tops + lows * part
+        mid = mid * tops + mids * part
+        high = high * tops + highs * part
       }
       edge[k] = low
       edge[points + k] = mid

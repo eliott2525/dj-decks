@@ -410,6 +410,28 @@ def test_songs_without_waveform_or_beats_very_short_and_very_long(page):
 
 
 @few
+def test_three_hours_still_show_where_the_music_is_empty(page):
+    # A kick twice a second in the first half, and one in five seconds in the second. All are equally loud.
+    tall = page.evaluate("""() => {
+      const seconds = 10800, data = new Uint8Array(seconds * 600), canvas = document.createElement('canvas')
+      for (let i = 0; i < seconds * 150; i++) {
+        const since = i % (i < seconds * 75 ? 75 : 750)
+        data[4 * i + 1] = 250 * Math.exp(-since / 25)
+      }
+      canvas.width = 514
+      canvas.height = 200
+      const ctx = canvas.getContext('2d'), inks = { bg: '#000', low: '#fff', mid: '#fff', high: '#fff' }
+      waves.piece(ctx, { from: 0, pace: 514 / seconds, way: 1, scale: 2, wave: { rate: 150, data }, grid: null, loop: null, seconds, inks })
+      return [128, 385].map(x => {
+        const column = ctx.getImageData(x, 0, 1, 200).data
+        let white = 0
+        for (let y = 0; y < 200; y++) white += column[4 * y] > 127
+        return white
+      })
+    }""")
+    assert tall[0] > 100 and tall[1] < .7 * tall[0], tall
+
+
 def test_the_bars_of_many_songs(page):
     """The list draws these for each row. All of them are there before the next picture, also when they were asked twice."""
     song(page, 0, 0)

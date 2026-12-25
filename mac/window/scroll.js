@@ -255,7 +255,7 @@ app.part('scroll', () => {
     function paint(dt) {
       const on = app.decks[deck]
       if ((on?.id ?? '') !== song) another(on)
-      head.hidden = spot.hidden = !on
+      spot.hidden = !on
       if (big.classList.contains('none') !== !on) {
         for (const element of [big, whole]) element.classList.toggle('none', !on)
         whole.tabIndex = on ? 0 : -1
@@ -263,7 +263,7 @@ app.part('scroll', () => {
         for (const name of ['now', 'text']) whole.removeAttribute('aria-value' + name)
       }
       if (!on) {
-        cue.hidden = words.hidden = part.hidden = true
+        head.hidden = cue.hidden = words.hidden = part.hidden = true
         put(unread, 'visibility', 'hidden')
         at(gone, -1e4)
         if (drawn !== 'none') {
@@ -304,6 +304,8 @@ app.part('scroll', () => {
         const say = wave?.error ? app.songs.get(on.id)?.waiting === 'analysis'
           ? 'Preparing. You can play it already.' : 'This song has no waveform.' : ''
         words.hidden = !say
+        // Without a waveform and without beats, nothing passes the playhead.
+        head.hidden = !!say && !on.grid
         if (words.textContent !== say) {
           words.textContent = say
           big.setAttribute('aria-label', `Waveform, deck ${name}. ${say}`.trim())
