@@ -98,6 +98,7 @@ fn a_mixer_that_stops_for_ever() {
 #[test]
 fn a_player_that_never_connects_or_comes_back_late() {
     finds("never connects", 2, 0.5, ANY);
+    finds("only silence", 1, 0.5, How::Calm);
     finds("comes back after 0.9 s", 4, 1.0, How::Only(What::Crash(Who::Player(Channel::A))));
 }
 
@@ -127,7 +128,7 @@ fn nothing_is_found_where_nothing_is() {
         let night = one(seed, minutes * 60.0, how, None, false);
         // The memory belongs to all tests of this program together.
         assert!(night.verdict.wrong().iter().all(|what| *what == check::MEMORY), "{}", night.verdict);
-        assert_eq!(night.verdict.checks.len(), 26);
+        assert_eq!(night.verdict.checks.len(), 27);
         assert!(night.verdict.checks.iter().any(|one| one.what == check::HEARD));
     }
 }

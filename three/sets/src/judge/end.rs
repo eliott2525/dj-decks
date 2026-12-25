@@ -2,7 +2,7 @@
 //! matter when the judge heard of them.
 
 use super::{Channel, Check, Event, Failure, Found, Gap, Judge, Nanos, Recovery, Second, Sounds, State, Verdict};
-use super::{MOMENTS, What, Who, check, index, remember};
+use super::{HUSHED, MOMENTS, What, Who, check, index, remember};
 use mixer_core::CEILING;
 use mixer_live::Card;
 
@@ -196,6 +196,9 @@ impl Judge {
                 remember(&mut self.away, (c, numbers.last, over));
             }
         }
+        for (numbers, c) in self.numbers.iter().zip(Channel::ALL) {
+            self.hushed.extend(numbers.hushed.map(|since| (c, since, over)));
+        }
         self.mixer_ends(self.end);
         // Who is still silent has never come back. After the end of the players that is as it should be.
         let until = self.until.unwrap_or(self.end).saturating_sub(ENDS);
@@ -242,6 +245,7 @@ impl Judge {
         }
         checks.push(place);
         checks.push(self.look_at_arrivals());
+        checks.extend(self.look_at_silent_decks());
         if self.looked_at_pieces > 0 {
             let all = format!("every number of {} pieces", self.looked_at_pieces);
             checks.push(self.changed.check(check::MADE, all));
@@ -353,6 +357,30 @@ impl Judge {
             check.right = seconds(self.end) < LONG_SET;
         }
         check
+    }
+
+    /// Pieces full of silence are pieces too. Only whoever knows the script can say that there should have been a song in
+    /// them. When nobody has told it, there is no such check.
+    fn look_at_silent_decks(&self) -> Option<Check> {
+        let mut found = Found::default();
+        for (c, begun, ended) in &self.plays {
+            for (_, from, to) in self.hushed.iter().filter(|(other, ..)| other == c) {
+                let (from, to) = ((*from).max(*begun), (*to).min(*ended));
+                if to <= from + HUSHED {
+                    continue;
+                }
+                if let Some(since) = self.since_when(from, to, seconds(to - from), Of::Loss(*c)) {
+                    let long = seconds(to) - since;
+                    found.add_long((since * 1e9) as Nanos, long, || format!("only silence from {c:?} for {long:.1} s"));
+                }
+            }
+        }
+        let all = Channel::ALL.map(|c| {
+            let its = self.plays.iter().filter(|(other, ..)| *other == c);
+            its.map(|(_, from, to)| seconds(to - from)).sum::<f64>() / 60.0
+        });
+        let measured = format!("A for {:.2} minutes, B for {:.2}", all[0], all[1]);
+        (!self.plays.is_empty()).then(|| found.check(check::PLAYS, measured))
     }
 
     /// The failure to which a silence belongs: of all that explain it, the last one that had begun by then.

@@ -173,6 +173,9 @@ pub fn play<S: Sound>(
     let longest = plan.songs.iter().map(|song| song.seconds).fold(0.0, f64::max);
     judge.memory_may_move(10_000_000 + 4 * (longest * f64::from(RATE)) as u64 * 8);
     judge.plays_until(nanos(plan.seconds));
+    for (channel, from, to) in deck::plays(plan) {
+        judge.plays(channel, nanos(from), nanos(to));
+    }
     let mut evening = Evening {
         plan,
         seed,
@@ -298,7 +301,10 @@ impl Evening<'_> {
                     self.wake_reader(c);
                 }
             }
-            Some(Comes::Piece(piece)) => {
+            Some(Comes::Piece(mut piece)) => {
+                if self.fault == Some(Fault::Mute) && c == 1 {
+                    piece = Piece::new(piece.number, vec![[0.0; 2]; PIECE].into_boxed_slice());
+                }
                 if self.fault == Some(Fault::WaitsForMixer) && self.cables[c].as_ref().is_some_and(Cable::is_stuck) {
                     // It would only go on when there is room again.
                     let more = 5 * MS;

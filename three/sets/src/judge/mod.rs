@@ -50,6 +50,7 @@ pub mod check {
     pub const PLACE: &str = "what is heard is what the player sent there";
     pub const ARRIVES: &str = "what a player sends comes in";
     pub const MADE: &str = "what comes in is what the player made";
+    pub const PLAYS: &str = "a deck that plays sends sound";
     pub const PIECES: &str = "no piece is missing or in the wrong place without a reason";
     pub const WAITS: &str = "no player waits for anybody";
     pub const STOPS: &str = "no sound ends without a reason";
@@ -267,6 +268,8 @@ struct Numbers {
     last: Nanos,
     /// The player was started, or something of it has come.
     known: bool,
+    /// Only silence has come from it since this moment.
+    hushed: Option<Nanos>,
 }
 
 #[derive(Debug)]
@@ -291,6 +294,9 @@ pub struct Judge {
     life: Option<Life>,
     hands: [Option<Hand>; Control::ALL.len()],
     numbers: [Numbers; 2],
+    /// When a deck must be playing something, and when nothing but silence came from it for long.
+    plays: Vec<(Channel, Nanos, Nanos)>,
+    hushed: Vec<(Channel, Nanos, Nanos)>,
     /// When each player program was started.
     starts: Vec<(Channel, Nanos)>,
     /// From one piece to the next one, when that took long.
@@ -337,6 +343,9 @@ const LOST_CARD: Nanos = 200_000_000;
 const AWAY: Nanos = 100_000_000;
 /// So many frames may the first delay of a sound be from its line (rule 103). It is calculated, so nothing makes it vary.
 const BEGINS: f64 = 5.0;
+/// Quieter than -80 dB is silence. No song of a set is silent for so long.
+const HUSH: f32 = 1e-4;
+const HUSHED: Nanos = 2_000_000_000;
 /// So long may a hand need until the mixer has heard it. Within that time, nothing can be said about who is right.
 const HAND: Nanos = 250_000_000;
 
@@ -374,6 +383,8 @@ impl Judge {
             life: None,
             hands: [None; Control::ALL.len()],
             numbers: Default::default(),
+            plays: Vec::new(),
+            hushed: Vec::new(),
             starts: Vec::new(),
             away: Vec::new(),
             gaps_now: [None; 3],
@@ -464,6 +475,11 @@ impl Judge {
         }
     }
 
+    /// This deck plays between these moments, as whoever wrote the script knows. So silence that it sends is a mistake.
+    pub fn plays(&mut self, channel: Channel, from: Nanos, to: Nanos) {
+        remember(&mut self.plays, (channel, from, to));
+    }
+
     /// The mixer has read the first words of a new connection, and has called `Receiver::begin`.
     pub fn connects(&mut self, channel: Channel, rate: u32, _now: Nanos) {
         if let Some(life) = &mut self.life {
@@ -495,6 +511,11 @@ impl Judge {
                 }
             }
             _ => (),
+        }
+        if sound.as_flattened().iter().all(|x| x.abs() < HUSH) {
+            numbers.hushed.get_or_insert(now);
+        } else if let Some(since) = numbers.hushed.take().filter(|since| now - since > HUSHED) {
+            remember(&mut self.hushed, (channel, since, now));
         }
         let end = number + sound.len() as u64;
         numbers.expected = Some(end);
