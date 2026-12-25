@@ -102,14 +102,19 @@ def test_two_clicks_in_the_bars_load_too(page):
 
 def test_awkward_songs_say_it_calmly(page):
     page.locator('#screens button', has_text='Library').click()
-    said = [row(page, n).locator('.who span').text_content().split(' · ')[-1] for n in range(9)]
-    assert (said[3:5], said[6:8]) == (['no beats found', 'no key found'], ['file missing', 'being prepared']), said
+    said = page.evaluate('''() => [...Array(9).keys()].map(n => [...document.querySelectorAll(`#song-${n} :is(.note, .strip small)`)]
+        .filter(one => !one.hidden).map(one => one.textContent).join())''')
+    assert said == ['', '', '', 'No beats', '', '', 'File is missing', 'Waiting', 'Check first beat'], said
+    assert row(page, 4).locator('.tone').get_attribute('title') == 'No key found'
     assert row(page, 3).locator('.speed').text_content() == '–' and row(page, 4).locator('.tone').text_content() == '–'
     # A very long title stays in one line and in its column.
     assert row(page, 5).bounding_box()['height'] == 58
     assert page.evaluate('() => document.querySelector("#song-5 b").scrollWidth > document.querySelector("#song-5 b").clientWidth')
     row(page, 6).hover()
     assert row(page, 6).get_by_text('A', exact=True).is_disabled()
+    # The song that the program works on now, and one that a deck waits for.
+    page.evaluate('() => pretend.tell({ progress: { stage: "Preparing", done: 1, total: 9, name: pretend.tracks[7].title } })')
+    expect(row(page, 7).locator('.strip small')).to_have_text('Preparing…')
     row(page, 6).dblclick(position={'x': 200, 'y': 20})
     expect(page.locator('#say')).to_contain_text('missing')
     # Its beats come while the list is open.
@@ -118,6 +123,33 @@ def test_awkward_songs_say_it_calmly(page):
     expect(row(page, 7).locator('.speed')).to_have_text('121')
     until(page, 'document.querySelector("#song-7 canvas").style.visibility === ""')
     picture(page, 'library')
+
+
+def test_the_songs_to_check(page):
+    check = page.locator('#listCheck')
+    expect(check).to_have_text('2 to check')
+    row(page, 1).click(position={'x': 200, 'y': 20})
+    check.click()
+    until(page, "document.querySelectorAll('.row:not([hidden])').length === 2")
+    assert [row(page, n).locator('.note').text_content() for n in range(2)] == ['No beats', 'Check first beat']
+    assert check.get_attribute('aria-pressed') == 'true'
+    picture(page, 'check')
+    # The label opens what the library knows, and so does Command-I.
+    page.evaluate('() => { window.abouts = []; app.about = id => abouts.push(id); app.tell("songs") }')
+    quiet(page)
+    row(page, 1).locator('.note').click()
+    page.keyboard.press('Meta+i')
+    assert page.evaluate('abouts') == ['8', '8']
+    # One of them is answered, and leaves. After the last one, all songs are there again.
+    answered = '''n => { const song = Object.assign(pretend.tracks[n], { issues: [], review: null, waiting: null })
+        pretend.tell({ song: structuredClone(song) }) }'''
+    page.evaluate(answered, 8)
+    expect(check).to_have_text('1 to check')
+    until(page, "document.querySelectorAll('.row:not([hidden])').length === 1")
+    page.evaluate(answered, 3)
+    expect(check).to_be_hidden()
+    expect(page.locator('#count')).to_have_text('5,000 songs')
+    until(page, "document.querySelectorAll('.row:not([hidden])').length > 3")
 
 
 def test_each_row_has_the_bars_of_its_own_song(page):
@@ -148,7 +180,7 @@ def test_several_songs_are_chosen_and_go_into_a_playlist_together(page):
     row(page, 2).click(position={'x': 200, 'y': 20}, modifiers=['Meta'])
     row(page, 8).click(position={'x': 200, 'y': 20}, modifiers=['Meta'])
     assert chosen(page) == [1, 3, 4, 8]
-    expect(page.locator('#count')).to_contain_text('4 selected')
+    expect(page.locator('#count')).to_have_text('4 of 5,000 chosen')
     before = playlist(page, 'Closing')
     box = row(page, 4).bounding_box()
     target = page.locator('#lists button', has_text='Closing').bounding_box()
@@ -156,18 +188,29 @@ def test_several_songs_are_chosen_and_go_into_a_playlist_together(page):
     page.mouse.down()
     page.mouse.move(box['x'] + 150, box['y'] + 40, steps=4)
     expect(page.locator('#carried')).to_contain_text('4 songs')
-    # The hand still has all of them.
+    # The hand still has all of them, and their rows are paler while it does.
     assert chosen(page) == [1, 3, 4, 8]
+    pale = '() => [3, 5].map(n => getComputedStyle(document.querySelector(`#song-${n} .who`)).opacity)'
+    assert page.evaluate(pale) == ['0.45', '1']
     page.mouse.move(target['x'] + 60, target['y'] + 15, steps=5)
     page.mouse.up()
     quiet(page)
     assert asked(page, 'playlistAdd')[-1]['ids'] == ['1', '3', '4', '8']
     assert playlist(page, 'Closing') == before + [one for one in ['1', '3', '4', '8'] if one not in before]
+    # The button above the list does the same, also with the keys. A line says that only some are there.
+    page.locator('#listAdd').focus()
+    page.keyboard.press('Enter')
+    ticks = '() => Object.fromEntries([...document.querySelectorAll("#listMenu button")].map(one => [one.textContent, one.getAttribute("aria-checked")]))'
+    assert page.evaluate(ticks)['Friday at the Cellar'] == 'true' and page.evaluate(ticks)['Warm-up'] == 'false'
+    picture(page, 'several')
+    page.keyboard.press('Escape')
+    expect(page.locator('#listMenu')).to_be_hidden()
+    assert page.evaluate('document.activeElement.id') == 'listAdd'
     # A click without a carry chooses this one alone.
     row(page, 3).click(position={'x': 200, 'y': 20})
     assert chosen(page) == [3]
     page.keyboard.press('Meta+a')
-    expect(page.locator('#count')).to_contain_text('5,000 selected')
+    expect(page.locator('#count')).to_have_text('5,000 of 5,000 chosen')
     page.keyboard.press('Escape')
     assert chosen(page) == [3]
 
@@ -349,6 +392,26 @@ def test_a_playlist_is_sorted_with_the_mouse(page):
     assert len(asked(page, 'playlistMove')) == sent
 
 
+def test_each_song_of_a_playlist_shows_its_place(page):
+    open_list(page, 'Warm-up', 40)
+    places = "() => [...document.querySelectorAll('.row:not([hidden])')].sort((a, b) => a.cell.n - b.cell.n).slice(0, 4).map(one => one.querySelector('.place').textContent)"
+    assert page.evaluate(places) == ['1', '2', '3', '4']
+    # In another order, each song keeps the number of its place.
+    ids = playlist(page, 'Warm-up')
+    order(page, 'BPM')
+    shown = page.evaluate("() => [...document.querySelectorAll('.row:not([hidden])')].sort((a, b) => a.cell.n - b.cell.n).slice(0, 4).map(one => one.cell.id)")
+    assert page.evaluate(places) == [str(ids.index(one) + 1) for one in shown]
+    # A folder and All music have no places.
+    page.locator('#lists button', has_text='Records').click()
+    expect(row(page, 0).locator('.place')).to_be_hidden()
+
+
+def test_a_playlist_without_songs_says_what_to_do(page):
+    open_list(page, 'Empty', 0)
+    expect(page.locator('#listNone')).to_contain_text('Drag songs here')
+    picture(page, 'empty')
+
+
 def test_a_carry_to_the_edge_takes_the_list_along(page):
     open_list(page, 'Warm-up', 40)
     ids = playlist(page, 'Warm-up')
@@ -424,7 +487,7 @@ def test_the_plus_shows_where_a_song_already_is(page):
     row(page, 12).hover()
     row(page, 12).get_by_text('+', exact=True).click()
     menu = page.locator('#listMenu')
-    lines = lambda: page.evaluate('() => [...document.querySelectorAll("#listMenu button")].map(one => [one.textContent.replace(/^[✓–+]/, ""), one.getAttribute("aria-checked")])')
+    lines = lambda: page.evaluate('() => [...document.querySelectorAll("#listMenu button")].map(one => [one.textContent, one.getAttribute("aria-checked")])')
     assert dict(lines()) == {'Friday at the Cellar': 'true', 'Warm-up': 'true', 'Closing': 'false',
                              'Everything from the last three summers that still works': 'false', 'Empty': 'false', 'New playlist': None}
     picture(page, 'menu')
@@ -445,8 +508,19 @@ def test_the_plus_shows_where_a_song_already_is(page):
     expect(menu).to_be_visible()
     plus.click()
     expect(menu).to_be_hidden()
-    # A new one, only with the keyboard.
+    # The arrows go round, and a letter goes to the next line that begins with it.
     page.keyboard.press('Shift+Enter')
+    line = lambda: page.evaluate('document.activeElement.textContent')
+    page.keyboard.press('Home')
+    page.keyboard.press('ArrowUp')
+    assert line() == 'New playlist'
+    page.keyboard.press('ArrowDown')
+    assert line() == 'Friday at the Cellar'
+    page.keyboard.press('e')
+    assert line().startswith('Everything')
+    page.keyboard.press('e')
+    assert line() == 'Empty'
+    # A new one, only with the keyboard.
     page.keyboard.press('End')
     page.keyboard.press('Enter')
     page.keyboard.type('Late <b>hours</b>')
@@ -597,7 +671,7 @@ def test_the_list_stays_under_the_hand_when_songs_arrive(page):
 @opens(songs=0)
 def test_a_library_without_songs(page):
     assert page.locator('.row').count() == 0
-    expect(page.locator('#listNone')).to_be_visible()
+    expect(page.locator('#listNone')).to_contain_text('No songs yet')
     for key in ('ArrowDown', 'End', 'Enter', 'Shift+Space', 'Shift+Enter', 'Backspace', 'Meta+a'):
         page.keyboard.press(key)
     page.get_by_role('button', name='Covers', exact=True).click()

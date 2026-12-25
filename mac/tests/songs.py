@@ -99,7 +99,7 @@ async def run(browser):
         await loc('#screens button', has_text='Library').click()
         await w.until('() => [...app.songs.values()].every(song => song.waiting !== "analysis")', 60)
         await w.covers(192)
-        await expect(row('Dots').locator('.who span')).to_contain_text('no beats')
+        await expect(row('Dots').locator('.note')).to_have_text('No beats')
         await w.shot('list')
 
         # The program and the page together, in each order and both ways.
