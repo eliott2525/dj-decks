@@ -166,6 +166,8 @@ struct Event {
     channel: Option<Channel>,
     /// How much of the sound it was, in frames.
     size: f64,
+    /// The reserve of this player was still short of so many frames.
+    short: f64,
     what: String,
 }
 
@@ -214,6 +216,8 @@ struct Life {
     woke: Nanos,
     /// Frames for which the outputs stay closed, and in which they rise.
     shut: u64,
+    /// How far the delay of each player was from its line in the last block in which it played.
+    far: [f64; 2],
 }
 
 /// Where a hand has a control, and since when.
@@ -363,6 +367,7 @@ impl Judge {
             gone: false,
             woke: now,
             shut: 0,
+            far: [0.0; 2],
         });
     }
 
@@ -396,7 +401,7 @@ impl Judge {
         numbers.pieces += 1;
         // What is missing before this piece was lost at some time since the last one.
         let before = std::mem::replace(&mut numbers.last, now);
-        let event = |from, size, what| Event { from, now, channel: Some(channel), size, what };
+        let event = |from, size, what| Event { from, now, channel: Some(channel), size, short: 0.0, what };
         match numbers.expected {
             Some(expected) if expected != number => {
                 let what = event(
@@ -537,9 +542,13 @@ impl Judge {
                 if seen.ended || seen.faded {
                     let what = if seen.ended { "has ended" } else { "began to fade" };
                     let what = format!("{c:?} {what}");
-                    remember(&mut self.stops, Event { from: now, now, channel: Some(c), size: 0.0, what });
+                    remember(
+                        &mut self.stops,
+                        Event { from: now, now, channel: Some(c), size: 0.0, short: -life.far[i], what },
+                    );
                 }
                 if let Some(far) = seen.far {
+                    life.far[i] = far;
                     let second = (now / 1_000_000_000) as usize;
                     let all = &mut self.delays[i];
                     if all.len() <= second && second < MOST {
@@ -568,7 +577,10 @@ impl Judge {
                             .fold(0.0_f32, |peak, x| peak.max(x[0].abs()).max(x[1].abs()));
                         if peak < 1e-9 && !made.stale {
                             self.unheard.add(now, || {
-                                format!("{c:?} sends, its slider is at {slider}, and the room has {peak:e}")
+                                format!(
+                                    "{c:?} sends, its slider is at {slider}, and the room has {peak:e}, {:?} from its line",
+                                    seen.far
+                                )
                             });
                         } else {
                             self.heard[i] += n as u64;
@@ -630,7 +642,7 @@ impl Judge {
             if hand.since < life.woke && now.saturating_sub(life.woke) < HAND {
                 self.old_hands.add(now, what);
             } else if now > hand.since + HAND {
-                let event = Event { from: hand.since, now, channel: None, size: 0.0, what: what() };
+                let event = Event { from: hand.since, now, channel: None, size: 0.0, short: 0.0, what: what() };
                 // Once for each hand is enough.
                 if self.late_hands.last().is_none_or(|last| last.what != event.what) {
                     remember(&mut self.late_hands, event);
