@@ -141,11 +141,15 @@ impl Panel {
             News::Turned { clicks, at } => self.effect.turn(clicks, at, self.taps()),
             News::Chosen { choice, .. } => self.effect.chosen(choice),
             News::Fault(fault) => {
-                self.blind |= fault == Fault::NoKnobs;
+                if fault == Fault::NoKnobs {
+                    self.blind = true;
+                    self.hold();
+                }
                 self.says.add(Say::Fault(fault));
             }
             News::Gone(away) => {
                 self.down = 0;
+                self.hold();
                 self.says.add(Say::Gone(away));
             }
         }
@@ -196,6 +200,10 @@ impl Panel {
             tempo: (self.effect.tempo * 10.0).round() as u16,
             time,
         }
+    }
+
+    fn hold(&mut self) {
+        self.hands.iter_mut().for_each(Hand::hold);
     }
 
     /// The knob was found at this place. Gives its bit when it walks there.

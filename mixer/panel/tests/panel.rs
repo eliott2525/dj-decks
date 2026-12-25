@@ -250,13 +250,82 @@ fn a_knob_that_moved_unseen_walks_unless_it_gets_quieter() {
     assert_eq!(says, "The knobs are there: Filter A and slider B go to where their knobs stand");
     desk.wait(26);
     assert_eq!((desk.at(Control::Slider(A)), desk.at(Control::Low(A))), (0.0, -1.0));
-    assert!((desk.at(Control::Slider(B)) - 0.526).abs() < 0.002);
+    // Half of the way of a slider that closes at 5%, and 26 ms of a walk.
+    assert!((desk.at(Control::Slider(B)) - 0.500).abs() < 0.002);
     assert!((desk.at(Control::Filter(A)) + 0.052).abs() < 0.002);
     desk.wait(470);
     assert!(desk.panel.is_walking() && desk.at(Control::Slider(B)) < 1.0);
-    desk.wait(10);
+    desk.wait(35);
     assert!(!desk.panel.is_walking());
     assert_eq!((desk.at(Control::Slider(B)), desk.at(Control::Filter(A))), (1.0, -1.0));
+}
+
+/// The cable comes out again while the slider is still on its way up. Then nobody knows whether a hand closes it, so it gets no
+/// louder.
+#[test]
+fn a_walk_stops_when_the_board_goes_again() {
+    for gone in [News::Gone(Away::Unplugged), News::Fault(Fault::NoKnobs)] {
+        let mut desk = Desk::started();
+        desk.news(News::Gone(Away::Unplugged));
+        let mut places = [0; KNOBS];
+        places[Knob::SliderA.number() as usize] = 4095;
+        places[Knob::Blend.number() as usize] = 4095;
+        desk.here(places);
+        desk.wait(300);
+        desk.news(gone);
+        desk.wait(2_000);
+        for control in [Control::Slider(A), Control::Blend] {
+            assert!((desk.at(control) - 0.3).abs() < 1e-6, "{gone:?}: {}", desk.at(control));
+        }
+        // It was closed meanwhile.
+        desk.here([0; KNOBS]);
+        desk.wait(50);
+        assert_eq!(desk.at(Control::Slider(A)), 0.0);
+    }
+}
+
+/// What a hand did just before the cable came out isn't lost.
+#[test]
+fn the_last_move_before_the_board_goes_still_arrives() {
+    let mut desk = Desk::started();
+    desk.here([4095; KNOBS]);
+    desk.wait(2_000);
+    desk.moved(Knob::SliderB, 0);
+    desk.wait(5);
+    desk.news(News::Gone(Away::Unplugged));
+    desk.wait(50);
+    assert_eq!(desk.at(Control::Slider(B)), 0.0);
+}
+
+#[test]
+fn a_knob_that_only_trembled_while_the_board_was_away_is_not_named() {
+    let mut desk = Desk::started();
+    desk.here([2000; KNOBS]);
+    desk.wait(2_000);
+    desk.news(News::Gone(Away::Silent));
+    while desk.panel.says().is_some() {}
+    desk.here([2004; KNOBS]);
+    assert_eq!(desk.panel.says().unwrap().to_string(), "The knobs are there");
+}
+
+/// Four of the six places of the effect switch have no effect yet.
+#[test]
+fn a_place_without_an_effect_turns_it_off() {
+    let mut desk = Desk::started();
+    desk.press(Key::Effect);
+    assert_eq!(desk.at(Control::Echo(A)), 1.0);
+    for effect in 3..=6 {
+        desk.news(News::Chosen { choice: Choice { effect, channel: 1 }, at: desk.now });
+        desk.press(Key::Effect);
+        desk.press(Key::Longer);
+        desk.news(News::Turned { clicks: 5, at: desk.now });
+        let orders = desk.panel.orders([0.0; 6], 0);
+        assert_eq!((orders.on, orders.blink, orders.beat, orders.time, orders.choice.effect), (0, 0, 0, 0, effect));
+        assert_eq!((desk.at(Control::Echo(A)), desk.at(Control::Reverb(A))), (0.0, 0.0));
+    }
+    // Nothing starts by itself, and the time of the echo is still there.
+    desk.news(News::Chosen { choice: Choice { effect: 1, channel: 1 }, at: desk.now });
+    assert_eq!((desk.at(Control::Echo(A)), desk.at(Control::EchoBeats)), (0.0, 0.5));
 }
 
 /// The way of a walk depends on the time, and not on how often somebody calls.
@@ -299,7 +368,7 @@ fn a_hand_takes_over_from_a_walk_without_a_jump() {
     // From then on the hand has it, and there is nothing left to walk.
     desk.moved(Knob::SliderA, 1_000);
     desk.wait(20);
-    assert!((desk.at(slider) - 1_000.0 / 4_095.0).abs() < 1e-6);
+    assert!((f64::from(desk.at(slider)) - Marks::default().value(Knob::SliderA, 1_000)).abs() < 1e-6);
 }
 
 #[test]

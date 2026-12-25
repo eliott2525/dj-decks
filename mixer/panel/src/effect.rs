@@ -20,7 +20,7 @@ const TEMPO: (f64, f64) = (40.0, 250.0);
 
 /// Clicks of `TIME` that follow each other faster than this count ten times.
 const FAST: Micros = 40_000;
-/// One press of `BEAT` moves the reverb by so many percent.
+/// `BEAT` takes the reverb to the next one of 1, 10, 20 and so on up to 100, as the list of the DJM-A9 has them.
 const REVERB_STEP: i32 = 10;
 
 /// After a pause of this length, `TAP` starts to count anew.
@@ -35,6 +35,8 @@ const TAP_NEW: f64 = 0.1;
 
 const ECHO: u8 = 1;
 const REVERB: u8 = 2;
+/// The switch has this many places. Those after the reverb have no effect yet.
+const PLACES: u8 = 6;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Time {
@@ -128,19 +130,27 @@ impl Effect {
         }
     }
 
-    /// The switches stand here. What the board doesn't know, or the mixer doesn't have, stays as it was.
+    /// The switches stand here. What the board doesn't know stays as it was.
+    ///
+    /// A place without an effect turns the effect off, and what is inside rings out. The light never blinks for something
+    /// that nobody can hear, and nothing starts by itself when the switch is turned back.
     pub(crate) fn chosen(&mut self, choice: Choice) {
-        if [ECHO, REVERB].contains(&choice.effect) {
+        if (1..=PLACES).contains(&choice.effect) {
             self.choice.effect = choice.effect;
+            self.on &= self.is_effect();
         }
         if (1..=3).contains(&choice.channel) {
             self.choice.channel = choice.channel;
         }
     }
 
+    fn is_effect(&self) -> bool {
+        [ECHO, REVERB].contains(&self.choice.effect)
+    }
+
     /// `ON/OFF`. As long as nobody knows what to turn on, it does nothing.
     pub(crate) fn press(&mut self) {
-        self.on = !self.on && self.choice.effect > 0 && self.choice.channel > 0;
+        self.on = !self.on && self.is_effect() && self.choice.channel > 0;
     }
 
     /// `BEAT`: one place further in the list, or the next one beside a time that was set by hand. `tapping`: `TAP` is held,
@@ -150,8 +160,9 @@ impl Effect {
         if tapping {
             self.set_tempo(self.tempo + 0.1 * f64::from(way));
         } else if self.choice.effect == REVERB {
-            self.reverb = self.reverb.saturating_add(way * REVERB_STEP).clamp(1, 100);
-        } else {
+            let tens = if longer { self.reverb / REVERB_STEP + 1 } else { (self.reverb - 1) / REVERB_STEP };
+            self.reverb = (tens * REVERB_STEP).clamp(1, 100);
+        } else if self.is_effect() {
             let now = self.beats();
             // A time that is off by less than 1% is that beat.
             let next = if longer {
@@ -174,6 +185,9 @@ impl Effect {
         }
         if self.choice.effect == REVERB {
             self.reverb = self.reverb.saturating_add(clicks).clamp(1, 100);
+            return;
+        }
+        if !self.is_effect() {
             return;
         }
         let fast = since < FAST.saturating_mul(clicks.unsigned_abs().into());
@@ -224,6 +238,9 @@ impl Effect {
         if self.choice.effect == REVERB {
             let part = ((f64::from(self.reverb) / 100.0 - 0.01) / 0.98).clamp(0.0, 1.0);
             return (0, (400.0 * 20.0_f64.powf(part)).round() as u16);
+        }
+        if !self.is_effect() {
+            return (0, 0);
         }
         let beat = match self.time {
             Time::Beat(i) => i as u8 + 1,
@@ -385,7 +402,9 @@ mod tests {
         assert_eq!(e.shown(), (0, 1_789));
         e.turn(4, 0, false);
         e.beat(true, false);
-        assert_eq!(e.value(Control::ReverbLength), Some(0.64));
+        assert_eq!(e.value(Control::ReverbLength), Some(0.6));
+        let steps: Vec<i32> = [false, false, true].map(|longer| (e.beat(longer, false), e.reverb).1).to_vec();
+        assert_eq!(steps, [50, 40, 50]);
         for (longer, ms, part) in [(true, 8_000, 1.0), (false, 400, 0.01)] {
             for _ in 0..12 {
                 e.beat(longer, false);
@@ -402,6 +421,9 @@ mod tests {
         assert!(!e.on);
         e.chosen(Choice { effect: 9, channel: 7 });
         assert_eq!(e.choice, Choice::default());
+        e.chosen(Choice { effect: 3, channel: 3 });
+        e.press();
+        assert!(!e.on, "there is no third effect");
         e.chosen(Choice { effect: REVERB, channel: 3 });
         e.press();
         let on = [Channel::A, Channel::B].map(|c| [Control::Echo(c), Control::Reverb(c)].map(|c| e.value(c).unwrap()));

@@ -9,6 +9,9 @@ pub const HAND_MS: f64 = 50.0;
 /// After the board was away, a control that would get louder walks to the hand. From end to end it needs this time.
 pub const WALK_MS: f64 = 1_000.0;
 
+/// Closer to the hand than this part of the way, nothing walks: a knob that nobody touched trembles by less.
+const TREMBLE: f64 = 0.01;
+
 /// More time than this never counts for one step: for a hand, and for a walk. A program that stood still goes on from where
 /// it was, without a jump.
 pub const LONGEST_STEP: Micros = 5_000;
@@ -59,8 +62,16 @@ impl Hand {
     pub(crate) fn found(&mut self, at: f64) -> bool {
         self.moved(at);
         let quieter = self.kind == Kind::Loudness && at <= self.now;
-        self.behind = if quieter { 0.0 } else { self.now - at };
+        let near = (at - self.now).abs() <= TREMBLE * (self.high - self.low);
+        self.behind = if quieter || near { 0.0 } else { self.now - at };
         self.behind != 0.0
+    }
+
+    /// Nobody sees the knob any more. A walk stops where it is, because the hand may have closed the slider meanwhile, and
+    /// then nothing may get louder by itself. What a hand did before still arrives.
+    pub(crate) fn hold(&mut self) {
+        self.at = self.at.map(|at| at + self.behind);
+        self.behind = 0.0;
     }
 
     /// Whether the control isn't where the hand is.

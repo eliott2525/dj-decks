@@ -13,7 +13,7 @@ pub struct Mark {
     pub right: f64,
 }
 
-/// One [`Mark`] for each knob. Without a file, every knob is perfect.
+/// One [`Mark`] for each knob. Without a file, every knob is perfect, except that what closes a way closes [`EARLY`].
 #[derive(Debug, Clone, PartialEq)]
 pub struct Marks([Mark; KNOBS]);
 
@@ -22,6 +22,16 @@ const APART: f64 = 400.0;
 
 const END: f64 = PLACES as f64;
 
+/// So far above its bottom, a slider or a volume that nobody has measured is closed: 5% of the way. The data sheet of a usual
+/// one (Bourns PTA and PTV09) allows 500 ohms at the end, which is up to 4.9% of the way. At -56 dB, such a slider would still
+/// play when it is closed.
+const EARLY: f64 = 205.0;
+
+/// What is added to the ends that were seen, so that the next time also reaches them: half a percent.
+const SPARE: f64 = 20.0;
+/// The click in the middle may move by so much from one time to the next. The mixer takes 2% of a perfect way for the middle.
+const LOOSE: f64 = 60.0;
+
 pub(crate) fn has_middle(knob: Knob) -> bool {
     use Knob::*;
     matches!(knob, GainA | HighA | MidA | LowA | FilterA | GainB | HighB | MidB | LowB | FilterB)
@@ -29,7 +39,12 @@ pub(crate) fn has_middle(knob: Knob) -> bool {
 
 impl Default for Marks {
     fn default() -> Self {
-        let mark = |knob| Mark { left: 0.0, middle: has_middle(knob).then_some(END / 2.0), right: END };
+        use Knob::{Main, Phones, SliderA, SliderB};
+        let mark = |knob| Mark {
+            left: if matches!(knob, SliderA | SliderB | Main | Phones) { EARLY } else { 0.0 },
+            middle: has_middle(knob).then_some(END / 2.0),
+            right: END,
+        };
         Self(Knob::ALL.map(mark))
     }
 }
@@ -42,6 +57,22 @@ impl Mark {
             Some(middle) => part(middle, self.right) - part(middle, self.left),
             None => part(self.left, self.right),
         }
+    }
+
+    /// From what the board said while the knob stood at its left end, in its click and at its right end, each a few times. A
+    /// knob without a click has no places in the middle. Nothing when they don't fit a knob: the ends too close to each other,
+    /// or a click that is somewhere else each time.
+    pub fn seen(left: &[u16], middle: &[u16], right: &[u16]) -> Option<Self> {
+        let ends = |places: &[u16]| Some((f64::from(*places.iter().min()?), f64::from(*places.iter().max()?)));
+        let ((a, b), (c, d)) = (ends(left)?, ends(right)?);
+        let click = ends(middle);
+        if click.is_some_and(|(from, to)| to - from > LOOSE) {
+            return None;
+        }
+        // The innermost place that was seen at each end, and a little more.
+        let (left, right) = if b < c { (b + SPARE, c - SPARE) } else { (a - SPARE, d + SPARE) };
+        let mark = Mark { left, middle: click.map(|(from, to)| (from + to) / 2.0), right };
+        mark.is_possible().then_some(mark)
     }
 
     fn is_possible(&self) -> bool {
@@ -126,7 +157,11 @@ mod tests {
             // A number that the board can't send does nothing worse than the end.
             assert_eq!(marks.value(knob, u16::MAX), 1.0);
             let all: Vec<f64> = (0..=PLACES).map(|place| marks.value(knob, place)).collect();
-            assert!(all.windows(2).all(|two| two[0] < two[1] && two[1] - two[0] < 0.000_5));
+            assert!(all.windows(2).all(|two| two[0] <= two[1] && two[1] - two[0] < 0.000_5));
+        }
+        // What closes a way is closed a little early, because a real slider may not get to 0.
+        for (knob, first) in [(Knob::SliderA, 206), (Knob::Main, 206), (Knob::Blend, 1), (Knob::Amount, 1)] {
+            assert_eq!((marks.value(knob, first - 1), marks.value(knob, first) > 0.0), (0.0, true), "{knob:?}");
         }
         // The two places next to the middle are within the 0.02 of rule 2.
         assert!(marks.value(Knob::HighA, 2047).abs() < 0.000_3 && marks.value(Knob::HighA, 2048).abs() < 0.000_3);
@@ -143,6 +178,23 @@ mod tests {
         assert_eq!(marks.value(Knob::MidA, 0), -1.0, "the others stay as they were");
         let round = Marks::read("LowA 4000 2000 5").unwrap();
         assert_eq!([4000, 2000, 5].map(|place| round.value(Knob::LowA, place)), [-1.0, 0.0, 1.0]);
+    }
+
+    #[test]
+    fn a_mark_comes_from_what_was_seen() {
+        let mark = Mark::seen(&[3, 201, 40], &[2_130, 2_160], &[4_095, 4_050]).unwrap();
+        assert_eq!(mark, Mark { left: 221.0, middle: Some(2_145.0), right: 4_030.0 });
+        // Every place that was seen counts as what it was.
+        for (places, value) in [([3, 201], -1.0), ([4_095, 4_050], 1.0)] {
+            assert!(places.iter().all(|place| mark.value(f64::from(*place)) == value));
+        }
+        assert!([2_130, 2_160].iter().all(|place| mark.value(f64::from(*place)).abs() < 0.02));
+        let turned = Mark::seen(&[4_090], &[], &[12, 7]).unwrap();
+        assert_eq!(turned, Mark { left: 4_070.0, middle: None, right: 32.0 });
+        assert_eq!(Mark::seen(&[0], &[2_000, 2_100], &[4_095]), None, "a click that is somewhere else each time");
+        assert_eq!(Mark::seen(&[0], &[], &[300]), None, "a hand that never moved it");
+        assert_eq!(Mark::seen(&[0], &[4_000], &[4_095]), None);
+        assert_eq!(Mark::seen(&[], &[], &[4_095]), None);
     }
 
     #[test]
