@@ -1014,9 +1014,6 @@ mod attack;
 #[path = "pull_the_cable.rs"]
 mod pull_the_cable;
 
-#[path = "break_all.rs"]
-mod break_all;
-
 /// The outputs of the Mac, with a pretend CoreAudio below them.
 #[cfg(target_os = "linux")]
 #[path = "sound_tests.rs"]
@@ -1058,3 +1055,6 @@ mod cards {
         assert!(!fresh.slept(5 * MS, 5 * MS) && !fresh.slept(10 * MS, 10 * MS) && fresh.slept(215 * MS, 15 * MS));
     }
 }
+
+#[path = "break_all.rs"]
+mod break_all;
