@@ -1,11 +1,15 @@
 name: Decks preparation
 on:
   push:
-    # A branch export-check/rust/... runs only the Rust tests, which is the fastest answer. export-check/window/...
-    # runs the two jobs on Linux, export-check/app/... builds the Mac app, and
-    # export-check/mac/... builds it and then starts it on a real Mac. After the first and the last, the player on
-    # Linux ARM plays what the window exported. No `paths` here: a new branch with a commit that GitHub has already
-    # would start nothing.
+    # What a branch with one of these names runs:
+    #   export-check/page/...    the new window with a pretend program, in two browsers. No Rust, so it is the fastest
+    #   export-check/rust/...    the Rust tests
+    #   export-check/window/...  everything on Linux
+    #   export-check/app/...     builds the Mac app
+    #   export-check/mac/...     builds it and starts it on a real Mac
+    # The app has the new window there, and the old one for app/old... and mac/old...
+    # After `window` and `mac`, the player on Linux ARM plays what the window exported. No `paths` here: a new branch
+    # with a commit that GitHub has already would start nothing.
     branches: ['t3/mac-music-prep-app', main, 'export-check/**']
   pull_request:
     branches: [main]
@@ -22,6 +26,32 @@ defaults:
   run:
     working-directory: mac
 jobs:
+  # The new window, mac/window. Each part has its own file of tests. Three of them run beside each other on one machine,
+  # because GitHub gives all branches together only a few machines.
+  page:
+    name: New window, ${{ matrix.third }} of 3
+    if: ${{ !startsWith(github.ref, 'refs/heads/export-check/') || startsWith(github.ref, 'refs/heads/export-check/page/') || startsWith(github.ref, 'refs/heads/export-check/window/') }}
+    strategy:
+      fail-fast: false
+      matrix:
+        third: [1, 2, 3]
+    runs-on: ubuntu-24.04
+    # It has both browsers.
+    container: mcr.microsoft.com/playwright/python:v1.56.0-noble
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v5
+      - run: pip install --quiet --break-system-packages playwright==1.56.0 && mkdir -p shots
+      - run: tests/page/beside.sh ${{ matrix.third }}/3
+        env:
+          DECKS_PICTURES: shots
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: Window-pictures-${{ matrix.third }}
+          path: mac/shots
+          retention-days: 7
+          if-no-files-found: ignore
   test:
     name: Library on Linux
     if: ${{ !startsWith(github.ref, 'refs/heads/export-check/') || startsWith(github.ref, 'refs/heads/export-check/window/') || startsWith(github.ref, 'refs/heads/export-check/rust/') }}
@@ -141,6 +171,11 @@ jobs:
     if: ${{ !startsWith(github.ref, 'refs/heads/export-check/') || startsWith(github.ref, 'refs/heads/export-check/app/') || startsWith(github.ref, 'refs/heads/export-check/mac/') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 25
+    env:
+      # Everywhere else, package.sh chooses the page.
+      DECKS_PAGE: ${{ startsWith(github.ref, 'refs/heads/export-check/') && !contains(github.ref, '/old') && 'window' || '' }}
+    outputs:
+      page: ${{ steps.pack.outputs.page }}
     steps:
       - uses: actions/checkout@v5
       - run: rustup toolchain install 1.100.1 --profile minimal --target aarch64-apple-darwin && rustup default 1.100.1
@@ -165,7 +200,11 @@ jobs:
           # The screen of the player, which shows and plays the same export in a window.
           cargo zigbuild --locked --release --target aarch64-apple-darwin -p deck-screen --manifest-path ../screen/Cargo.toml
           ../screen/program/package.sh ../screen/target/aarch64-apple-darwin/release/deck-screen target/Deck-Screen.zip
-      - run: ./package.sh && python3 tests/package.py
+      - id: pack
+        run: |
+          ./package.sh
+          python3 tests/package.py
+          echo "page=$(cat target/page)" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@v4
         with:
           name: Decks-Apple-Silicon
@@ -222,9 +261,13 @@ jobs:
         if: ${{ !cancelled() }}
         timeout-minutes: 2
         run: '"$RUNNER_TEMP/app/decks-tests" export::'
+      - name: The new window, from a folder of music to a deck that plays
+        if: ${{ !cancelled() && needs.package.outputs.page == 'window' }}
+        timeout-minutes: 9
+        run: tests/window_on_a_mac.sh "$RUNNER_TEMP/app/Decks.app" "$RUNNER_TEMP/pictures"
       - name: Prepare, correct, export, find and play
         id: export
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && needs.package.outputs.page == 'ui' }}
         timeout-minutes: 11
         run: tests/export_on_a_mac.sh "$RUNNER_TEMP/app/Decks.app" "$RUNNER_TEMP/app/deck-play" "$RUNNER_TEMP/pictures"
       # After the export, which needs a Mac where Decks was never started. The outputs come before the window, because
@@ -262,7 +305,7 @@ jobs:
         timeout-minutes: 6
         run: tests/on_a_mac.sh sound "$RUNNER_TEMP/app/Decks.app"
       - name: Mix in the same app
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && needs.package.outputs.page == 'ui' }}
         timeout-minutes: 6
         run: tests/on_a_mac.sh window "$RUNNER_TEMP/app/Decks.app" "$RUNNER_TEMP/mix"
       - uses: actions/upload-artifact@v4
