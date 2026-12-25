@@ -68,6 +68,20 @@ jobs:
           echo "DECK_PLAY=$(realpath ../engine/target/debug/deck-play)" >> "$GITHUB_ENV"
           echo "DECK_SCREEN=$(realpath ../screen/target/debug/deck-screen)" >> "$GITHUB_ENV"
       # Each one also runs when another one failed, so that one run says everything.
+      - name: Break the new window with fast hands, slow answers, awkward songs and quitting
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        timeout-minutes: 12
+        env:
+          # On the branch of this test, many seeds. Everywhere else, a normal run.
+          SEEDS: ${{ startsWith(github.ref, 'refs/heads/export-check/window/break-hands') && '1-16' || '1-2' }}
+        run: |
+          for browser in chromium webkit; do
+            python -u tests/break_hands.py --browser $browser --seeds $SEEDS --pages 2 --shots "$RUNNER_TEMP/shots/hands" > "$RUNNER_TEMP/$browser.txt" 2>&1 &
+          done
+          failed=0
+          for job in $(jobs -p); do wait $job || failed=1; done
+          cat "$RUNNER_TEMP/chromium.txt" "$RUNNER_TEMP/webkit.txt"
+          exit $failed
       - name: The page with a pretend library
         run: python -u tests/list.py
       - name: Look, listen and correct in the moving waveform
