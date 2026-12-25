@@ -114,6 +114,23 @@ def test_changes_go_one_after_the_other(page):
     assert 'Two' in names and 'One' not in names
 
 
+def test_a_change_waits_for_the_list_on_its_way(page):
+    """A player corrected a song, and the page hasn't heard of it. A press on the old beats must not take that back."""
+    page.evaluate('''() => {
+      const old = pretend.answers.list
+      pretend.answers.list = async () => {
+        await new Promise(done => setTimeout(done, 300))
+        const all = structuredClone(await old())
+        all.tracks.find(song => song.id === '5').grid = { first: 1, bpm: 99, bar: false }
+        return all
+      }
+      app.refresh()
+      app.change('edit', () => ({ id: '5', field: 'grid', value: { ...app.songs.get('5').grid, bar: true } }))
+    }''')
+    until(page, 'pretend.asks.some(([op]) => op === "edit")')
+    assert asked(page, 'edit') == [{'id': '5', 'field': 'grid', 'value': {'first': 1, 'bpm': 99, 'bar': True}}]
+
+
 def test_an_open_playlist_that_goes_away(page):
     told = page.evaluate("""async () => {
         app.browse('own1')

@@ -85,7 +85,7 @@ const app = (() => {
 
   // The program answers a list, a change and its news about single songs in one line. So whatever comes after this answer
   // is newer than it, and a song that the page doesn't know yet is in the next list.
-  app.refresh = async () => {
+  async function read() {
     let answer
     try { answer = await app.call('list') } catch (error) {
       app.failed = error.message
@@ -106,6 +106,15 @@ const app = (() => {
     app.tell('ready')
   }
 
+  // Changes and lists go one after the other. A player can have corrected a song, and a change that is made from what the
+  // page still shows would take that back. So a change waits for the list that is on its way.
+  let work = Promise.resolve()
+  app.refresh = () => {
+    const done = read(), there = done.catch(() => {})
+    work = work.then(() => there)
+    return done
+  }
+
   app.browse = key => {
     app.open = key
     app.tell('open')
@@ -121,7 +130,7 @@ const app = (() => {
 
   // Changes of playlists and songs, one after the other. `args` can be a function: it works out the arguments when its
   // turn comes, after the changes before it, and gives nothing when there is nothing left to do.
-  let work = Promise.resolve(), unsaved = null
+  let unsaved = null
   app.change = (op, args) => {
     if (app.closing) {
       const late = Promise.reject(Error('Decks is closing.'))
