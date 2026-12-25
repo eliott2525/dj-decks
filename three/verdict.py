@@ -27,9 +27,9 @@ AROUND, JUST_BEFORE, JUST_AFTER = 0.3, 0.06, 0.025
 # together has another reason.
 HEARD_AGAIN = 0.3
 # With each byte of a song a player needs this part of one more, for what it knows about the song. Measured with 146 songs of 227
-# to 305 million bytes in six sets of two hours. What is left differs by 0.7 million at most from the line, up or down.
+# to 305 million bytes in six sets of two hours. Then no life of 29 needed more than 0.48 million bytes more at its end.
 WITH_SONG = 0.031
-SONGS = 1_000_000
+SONGS = 500_000
 # Shorter lives say nothing about growth: so many samples, one a second.
 ENOUGH = 60
 # Of so many seconds of each life there must be a sample. Measured: 0.98 of them at least.
