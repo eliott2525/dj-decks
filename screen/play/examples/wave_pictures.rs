@@ -147,6 +147,14 @@ fn main() -> Any<()> {
     c.photo("x-empty-unreadable", &mut play_with(&broken, 0), &mut window.clone(), &[])?;
     let gone = Source::Gone { name: "MUSIC".into(), kind: SourceKind::Folder };
     c.photo("x-gone", &mut play_with(&gone, 5000), &mut start.clone(), &[])?;
+    let (name, kind) = (String::from("STICK"), SourceKind::Player(1));
+    let there = Source::Ready { name: name.clone(), kind };
+    c.photo("x-other-player", &mut play_with(&there, 5000), &mut start.clone(), &[])?;
+    let silent = Source::Silent { name, kind };
+    c.photo("x-silent-empty", &mut play_with(&silent, 5000), &mut empty.clone(), &[])?;
+    let mut lost = with(&start, |on| on.read = (start.deck.place + 12.0 * f64::from(on.rate)) as u64);
+    lost.fault = Some("Player 1 doesn’t answer".into());
+    c.photo("x-silent", &mut play_with(&silent, 5000), &mut lost, &[])?;
 
     let mut loading = start.clone();
     loading.deck.coming = Some(late.song.clone());
