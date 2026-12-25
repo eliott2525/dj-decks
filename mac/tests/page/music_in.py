@@ -471,6 +471,17 @@ def test_the_open_panel_leaves_the_decks_free(page):
             assert panel['height'] > 200 and panel['y'] + panel['height'] <= height, (width, view, panel)
 
 
+def test_nothing_is_cut_in_a_narrow_window(page):
+    doubt(page, '20', 'The first beat of the bar may be wrong.', 'The key may be wrong.')
+    page.set_viewport_size({'width': 1180, 'height': 760})
+    title = page.evaluate('app.songs.get("20").title')
+    row = folders(page).locator('.have', has=page.get_by_text(title, exact=True))
+    expect(row.get_by_role('button')).to_have_count(3)
+    picture(page, 'narrow')
+    for words in (page.locator('#add span'), row.locator('b')):
+        assert words.evaluate('words => words.scrollWidth <= words.clientWidth'), words.text_content()
+
+
 def test_the_space_bar_stays_play_after_a_click(page):
     page.evaluate('app.load(0, "1")')
     until(page, 'app.decks[0]?.id === "1"')
