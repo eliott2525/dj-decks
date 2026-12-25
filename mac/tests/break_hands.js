@@ -46,9 +46,9 @@ window.hands = (() => {
   function learn({ op, args }, result) {
     if (op === 'mixState') truth.state = result
     if (op === 'search') truth.found = { args, ids: result.ids }
-    if (result?.tracks) truth.songs = new Map(result.tracks.map(song => [song.id, song]))
+    if (Array.isArray(result?.tracks)) truth.songs = new Map(result.tracks.map(song => [song.id, song]))
     if (result?.track) truth.songs.set(result.track.id, result.track)
-    if (result?.playlists) Object.assign(truth, { playlists: result.playlists, deleted: result.deleted })
+    if (Array.isArray(result?.playlists)) Object.assign(truth, { playlists: result.playlists, deleted: result.deleted })
   }
 
   // One part that fails is caught by the page and only written to the console, so a fault there is a fault here.
@@ -385,6 +385,35 @@ window.hands = (() => {
     { title: '%s {0} \\n null undefined NaN', artist: 'constructor' },
     { title: 'A name in many words that goes on and on '.repeat(12).trim(), artist: 'The band with a name that never ends '.repeat(12).trim() },
   ]
+  /* ---------- a window that is broken on purpose, to know that all of this would be seen ---------- */
+
+  const every = (time, fn) => setInterval(() => { try { fn() } catch {} }, time)
+  const between = change => { const real = decks.call; decks.call = (op, args = {}) => change(op, args, real) }
+  const add = style => { const e = document.createElement('div'); e.style.cssText = style; document.body.append(e); return e }
+  const slider = () => document.querySelector('[role=slider][aria-label^="Volume"]')
+  let count = 0
+  const SABOTAGE = {
+    'doubled press': () => between((op, args, real) => { if (op === 'mixPress') real(op, args); return real(op, args) }),
+    'lost press': () => between((op, args, real) => op === 'mixPress' && args.press === 'play' && ++count % 2 ? Promise.resolve(null) : real(op, args)),
+    'nobody asked': () => every(500, () => decks.call('mixTurn', { control: 'low', deck: 1, value: 0 }).catch(() => {})),
+    'wrong song': () => between((op, args, real) => real(op, op === 'mixLoad' ? { ...args, id: String((+args.id + 1) % 40) } : args)),
+    'wrong deck': () => every(10, () => { for (const e of document.querySelectorAll('#decks .name.a')) if (truth.state?.decks[0]) e.textContent = 'Another song' }),
+    'wrong list': () => every(10, () => { const rows = document.querySelectorAll('[role=listbox] [role=option]'); if (rows[4]) rows[4].textContent = 'A song from another playlist' }),
+    'wrong knob': () => every(10, () => slider()?.setAttribute('aria-valuenow', '.777')),
+    'jumps back': () => addEventListener('pointerup', () => setTimeout(() => slider()?.setAttribute('aria-valuenow', '.05'), 60), true),
+    covered: () => every(200, () => { if (!document.querySelector('#veil')) add('position:fixed;inset:20% 0 0 0;z-index:99').id = 'veil' }),
+    'outside the window': () => every(50, () => { document.querySelector('#screens').style.transform = 'translateX(120px)' }),
+    'words over words': () => every(50, () => { const e = document.querySelector('#music h1'); if (e) Object.assign(e.style, { overflow: 'visible', width: '20px' }); const c = document.querySelector('#count'); if (c) c.style.marginLeft = '-40px' }),
+    moved: () => every(200, () => { if (!document.querySelector('#tall')) add('position:absolute;top:0;height:4000px;width:1px').id = 'tall'; document.body.scrollTop = document.scrollingElement.scrollTop = 40 }),
+    'no name': () => every(100, () => document.querySelector('#side button:last-of-type')?.replaceChildren()),
+    html: () => every(300, () => { if (!document.querySelector('#injected')) add('display:none').id = 'injected' }),
+    error: () => addEventListener('pointerdown', () => { throw Error('A fault on purpose') }),
+    hangs: () => every(20, () => { window.decksBeforeQuit = () => new Promise(() => {}) }),
+  }
+  const broken = new URLSearchParams(location.search).get('sabotage')
+  if (broken) addEventListener('load', () => SABOTAGE[broken]())
+  hands.sabotage = Object.keys(SABOTAGE)
+
   if (program && new URLSearchParams(location.search).has('awkward')) AWKWARD.forEach((more, n) => program.tracks[n] && Object.assign(program.tracks[n], { available: true, waiting: null }, more))
 
   return hands

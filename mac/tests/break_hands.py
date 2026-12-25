@@ -400,16 +400,18 @@ class Robot:
                 if CHANGES.match(one['op']) and not self.explained(one, now):
                     w.fault('nobody asked', f"{one['op']} {json.dumps(one['args'])[:120]} after {burst[-1][0]}", 'Shared', way)
             await w.settle(way=way)
-        w.held('robot steps')
+        w.run.report.held['robot actions'] += len(self.done)
 
 
-async def robot(run, seed, steps, plan=None, slow=0, name=None):
+async def robot(run, seed, steps, plan=None, slow=0, name=None, **query):
     w = Window(run, name or f'robot {seed}' + (f' slow {slow}' if slow else ''))
     bot = Robot(w, seed, steps)
     try:
         await w.open(size=random.Random(seed).choice(SIZES[:3]), slow=slow, songs=random.Random(seed).choice([40, 700, 5000]),
-                     **({'awkward': 1} if seed % 3 == 0 else {}))
+                     **({'awkward': 1} if seed % 3 == 0 else {}), **query)
         await bot.play(plan)
+        if run.options.say:
+            print(f'{w.name}:', '; '.join(w.log))
     except Error as error:
         w.fault('stopped', f'the robot couldn’t go on: {str(error)[:160]}', 'Shared', f'{bot.where}, step {len(bot.done)}: ' + '; '.join(w.log[-4:]))
     finally:
@@ -420,12 +422,13 @@ async def robot(run, seed, steps, plan=None, slow=0, name=None):
 # ---------- 2. slow answers, and answers that fail ----------
 
 async def slow(run, wait):
-    w = await Window(run, f'answers after {wait} ms').open(slow=wait, songs=600)
+    w = await Window(run, f'answers after {wait} ms').open(size=(1440, 900), slow=wait, songs=600)
     patient = 6 * wait + 1500
     try:
         rows = await w.rows()
         # A double click while pictures of the covers arrive, on one song after the other.
         for n in range(1, 5 if wait < 1000 else 2):
+            n %= len(rows)
             row, since = rows[n], await w.mark()
             w.log.append(f'double-click the song in row {n + 1}')
             await w.mouse.dblclick(row['x'], row['y'])
@@ -682,8 +685,8 @@ async def sizes(run, size, scale, folder, words):
                 room = await w.js("(() => { const box = document.querySelector('[role=listbox]').getBoundingClientRect(); return Math.round(box.height) })()")
                 if room < 116:
                     w.fault('no room', f'the list of songs is {room} pixels high: less than two songs', 'Window')
-                if folder := run.shots:
-                    await w.page.screenshot(path=str(folder / f'{run.engine}-{words}-{screen}{"-awkward" if awkward else ""}.png'.replace(' ', '_')))
+                if run.shots:
+                    await w.page.screenshot(path=str(run.shots / f'{run.engine}-{words}-{screen}{"-awkward" if awkward else ""}.png'.replace(' ', '_')))
                 w.held('screens in a size')
         except Error as error:
             w.fault('stopped', str(error)[:160], 'Shared')
@@ -1170,6 +1173,42 @@ async def keyboard(run):
         await w.close()
 
 
+# ---------- would it see a fault? ----------
+
+async def sabotaged(run, kind):
+    """A window that is broken on purpose. The same robot must say so."""
+    quiet, run.report, first = run.report, Report(), None
+    for seed in [1, 2, 4]:
+        w = Window(run, f'broken on purpose: {kind}')
+        try:
+            await w.open(songs=40, sabotage=kind)
+            if kind == 'hangs':
+                await quit_now(w, 'broken on purpose', 1200)
+            elif kind == 'jumps back':
+                at = await w.find('slider', 'Volume, deck A')
+                await w.mouse.move(at['x'], at['y'])
+                await w.mouse.down()
+                await w.mouse.move(at['x'], at['top'] + at['h'] * .3)
+                await w.mouse.up()
+                if (await w.js("hands.drift('Volume, deck A', 400)"))['most'] > .012:
+                    w.fault('jumps back', 'seen', 'Mixer')
+            else:
+                await Robot(w, seed, 14).play()
+        except Error as error:
+            w.fault('stopped', str(error)[:100], 'Shared')
+        finally:
+            await w.close()
+        kinds = {key[0] for key in run.report.faults}
+        # Another song on the deck than the hand chose was not asked for by anybody.
+        if kind in kinds or (kind == 'wrong song' and kinds & {'nobody asked', 'lost press'}):
+            first = seed
+            break
+    quiet.held[f'kinds of faults on purpose that were seen'] += bool(first)
+    if not first:
+        quiet.fault('self-test', 'blind', f'a window that is broken on purpose ({kind}) looked fine', 'Breaker of hands', f'--only self, {kind}')
+    run.report = quiet
+
+
 # ---------- all of it ----------
 
 class Run:
@@ -1227,6 +1266,11 @@ def attacks(run, o):
     add('keys', 'keyboard', lambda: keyboard(run))
     for case in QUITS:
         add('quit', case, lambda case=case: quitting(run, case))
+    if o.only and 'self' in o.only:
+        kinds = re.findall(r"^    '?([\w ]+)'?: \(\) => ", (HERE / 'break_hands.js').read_text(), re.M)
+        for kind in kinds:
+            # Its own run, because each one has a report of its own.
+            add('self', kind, lambda kind=kind: sabotaged(Run(o, run.engine, run.browser, run.folders, run.report), kind))
     if Path(run.program).is_file() and not o.ref:
         for seed in o.seeds[:max(1, len(o.seeds) // 4)]:
             add('real', f'sorting {seed}', lambda seed=seed: sorting(run, seed))
@@ -1256,98 +1300,128 @@ async def shrink(run, bot, seed, slow, key, most=14):
     return plan
 
 
-async def main():
+async def whole(o, engine, browser, made):
+    """All attacks in one browser, and each one that found something once more. Returns the report."""
+    start, report = time.monotonic(), Report()
+    run, gate, bots = Run(o, engine, browser, made, report), asyncio.Semaphore(o.pages), {}
+
+    async def one(group, name, begin):
+        async with gate:
+            begun = time.monotonic()
+            ATTACK.set(name)
+            try:
+                bots[name] = await asyncio.wait_for(begin(), 100)
+            except asyncio.TimeoutError:
+                run.report.fault(name, 'stopped', f'{name} took more than 100 s', 'Breaker of hands', name)
+            except Exception as error:
+                # A part that isn't there yet must not end the whole run.
+                run.report.fault(name, 'stopped', f'{type(error).__name__}: {str(error)[:200]}', 'Breaker of hands', name)
+            if time.monotonic() - begun > 25:
+                run.report.numbers.append(f'{name} took {time.monotonic() - begun:.0f} s')
+
+    piece, pieces = map(int, o.part.split('/'))
+    # With several branches, each machine takes some of the branches, and not some of the attacks.
+    plan = attacks(run, o)[piece - 1::pieces] if len(o.ref) < 2 else attacks(run, o)
+    await asyncio.gather(*[one(*what) for what in plan])
+    if report.faults and not o.shrink and not o.once:
+        run.report, gate = Report(), asyncio.Semaphore(max(1, o.pages // 2))
+        names = {fault['plan'] for fault in report.faults.values()}
+        await asyncio.gather(*[one(*what) for what in plan if what[1] in names])
+        for key, what in report.faults.items():
+            what['again'] = key in run.report.faults
+    for key, what in report.faults.items():
+        bot = bots.get(what['plan'])
+        if o.shrink and isinstance(bot, Robot):
+            shorter = await shrink(run, bot, int(re.search(r'\d+', what['plan'])[0]), 0, key)
+            what['way'] = f'{bot.where}, only: ' + '; '.join(' '.join(map(str, step)) for step in shorter)
+    report.took, report.count = time.monotonic() - start, len(plan)
+    return report
+
+
+def show(engine, report, faults):
+    print(f'\n== {engine}: {report.count} attacks in {report.took:.0f} s, {len(faults)} faults')
+    for what in sorted(faults.values(), key=lambda what: (what['part'], what['kind'])):
+        again = {True: 'again: yes', False: 'again: no', None: 'again: not tried'}[what['again']]
+        print(f"[{what['part']}] {what['kind']}: {what['what']}\n    {what['times']}×, {again}. {what['attack']}. {what['way'][:420]}")
+    for what, part in report.missing.items():
+        print(f'[{part}] not there yet: {what}')
+    for words in report.numbers:
+        print('  ', words)
+    print('   held:', ', '.join(f'{n:,} {what}' for what, n in report.held.most_common()), flush=True)
+
+
+def options():
     ask = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ask.add_argument('--mac', type=Path, default=HERE.parent, help='the folder `mac` to break')
-    ask.add_argument('--ref', help='take the window of this branch from git')
+    ask.add_argument('--ref', default='', help='take the window of these branches from git: names with commas, or `all` for every pushed t3/mac-*')
     ask.add_argument('--browser', default='chromium,webkit')
-    ask.add_argument('--only', type=lambda text: text.split(','), help='robot, slow, refused, amount, names, sizes, keys, quit, real')
+    ask.add_argument('--only', type=lambda text: text.split(','), help='robot, slow, refused, amount, names, sizes, keys, quit, real, and self: does it see a window that is broken on purpose?')
     ask.add_argument('--seeds', default='1-2', type=lambda text: [n for piece in text.split(',') for n in range(int(piece.split('-')[0]), int(piece.split('-')[-1]) + 1)])
     ask.add_argument('--steps', type=int, default=40)
-    ask.add_argument('--part', default='1/1', help='2/3 is the second third of the attacks, for three machines')
-    ask.add_argument('--pages', type=int, default=4, help='how many windows at the same time')
+    ask.add_argument('--part', default='1/1', help='2/3 is the second third of the work, for three machines')
+    ask.add_argument('--pages', type=int, default=3, help='how many windows at the same time in each browser')
     ask.add_argument('--program', default=os.getenv('DECKS_PROGRAM') or HERE.parent / 'target/debug/decks-prep')
     ask.add_argument('--shots', type=Path, help='a folder for pictures')
-    ask.add_argument('--json', type=Path)
     ask.add_argument('--shrink', action='store_true', help='look for the shortest way to each fault of the robot')
     ask.add_argument('--once', action='store_true', help='don’t try each fault again')
+    ask.add_argument('--say', action='store_true', help='print what the robot did')
     o = ask.parse_args()
+    if o.ref == 'all':
+        names = subprocess.run(['git', 'for-each-ref', '--format=%(refname:short)', 'refs/remotes/origin/t3/mac-*'], cwd=HERE, capture_output=True, text=True, check=True).stdout.split()
+        has = lambda ref: not subprocess.run(['git', 'cat-file', '-e', ref + ':mac/window/core.js'], cwd=HERE, capture_output=True).returncode
+        o.ref = [ref for ref in names if '/mac-break' not in ref and has(ref)]
+        o.ref.sort(key=lambda ref: ref != 'origin/t3/mac-app')
+        piece, pieces = map(int, o.part.split('/'))
+        # Every machine needs the common state, to say what a branch changes.
+        o.ref = o.ref[:1] + o.ref[1:][piece - 1::pieces]
+    else:
+        o.ref = [ref for ref in o.ref.split(',') if ref]
     if o.shots:
         o.shots.mkdir(parents=True, exist_ok=True)
-    began, all, stopped = time.monotonic(), {}, 0
+    return o
+
+
+async def main():
+    o, began, failed, common = options(), time.monotonic(), 0, {}
     with tempfile.TemporaryDirectory(prefix='break-hands-') as tmp:
-        tmp = Path(tmp)
-        if o.ref:
-            files = subprocess.run(['git', 'archive', o.ref, 'mac/window', 'mac/ui', 'mac/tests/pretend.js'], cwd=HERE.parents[1], capture_output=True, check=True).stdout
-            subprocess.run(['tar', '-x', '-C', tmp], input=files, check=True)
-            o.mac = tmp / 'mac'
-        (tmp / 'pages').mkdir()
-        made = folders(o.mac, tmp / 'pages')
         async with async_playwright() as pw:
+            browsers = {}
             for engine in o.browser.split(','):
                 kind, more = getattr(pw, engine), {}
                 if engine == 'chromium':
                     chrome = os.getenv('DECKS_CHROMIUM') or ('/usr/bin/google-chrome' if not Path(kind.executable_path).exists() and Path('/usr/bin/google-chrome').exists() else None)
                     more = {'executable_path': chrome} if chrome else {}
                 try:
-                    browser = await kind.launch(**more)
+                    browsers[engine] = await kind.launch(**more)
                 except Error as error:
-                    print(f'{engine} doesn’t start here: {str(error).strip().splitlines()[0]}')
-                    stopped = 1
-                    continue
-                start, report = time.monotonic(), Report()
-                run, gate, bots = Run(o, engine, browser, made, report), asyncio.Semaphore(o.pages), {}
-
-                async def one(group, name, begin):
-                    async with gate:
-                        begun = time.monotonic()
-                        ATTACK.set(name)
-                        try:
-                            bots[name] = await asyncio.wait_for(begin(), 240)
-                        except asyncio.TimeoutError:
-                            run.report.fault(name, 'stopped', f'{name} took more than 240 s', 'Shared', name)
-                        except Exception as error:
-                            # A part that isn't there yet must not end the whole run.
-                            run.report.fault(name, 'stopped', f'{type(error).__name__}: {str(error)[:200]}', 'Shared', name)
-                        if time.monotonic() - begun > 25:
-                            run.report.numbers.append(f'{name} took {time.monotonic() - begun:.0f} s')
-
-                piece, pieces = map(int, o.part.split('/'))
-                plan = attacks(run, o)[piece - 1::pieces]
-                await asyncio.gather(*[one(*what) for what in plan])
-                first = dict(report.faults)
-                if first and not o.shrink and not o.once:
-                    run.report, gate = Report(), asyncio.Semaphore(2)
-                    todo = [what for what in plan if any(fault['plan'] == what[1] for fault in first.values())]
-                    await asyncio.gather(*[one(*what) for what in todo])
-                    for key, what in first.items():
-                        what['again'] = key in run.report.faults
-                    run.report = report
-                if o.shrink:
-                    for key, what in list(first.items()):
-                        bot = bots.get(what['attack'].split(' slow')[0])
-                        if isinstance(bot, Robot):
-                            shorter = await shrink(run, bot, int(re.search(r'\d+', what['attack'])[0]), 0, key)
-                            what['way'] = f'{bot.where}, only: ' + '; '.join(' '.join(map(str, step)) for step in shorter)
+                    print(f'NOT TRIED in {engine}, it doesn’t start here: {str(error).strip().splitlines()[0]}')
+            for n, ref in enumerate(o.ref or [None]):
+                place = Path(tmp) / str(n)
+                place.mkdir()
+                mac = o.mac
+                if ref:
+                    files = subprocess.run(['git', 'archive', ref, 'mac/window', 'mac/ui', 'mac/tests/pretend.js'], cwd=HERE.parents[1], capture_output=True, check=True).stdout
+                    subprocess.run(['tar', '-x', '-C', place], input=files, check=True)
+                    mac = place / 'mac'
+                    commit = subprocess.run(['git', 'log', '-1', '--format=%h %s', ref], cwd=HERE, capture_output=True, text=True).stdout.strip()
+                    print(f'\n######## {ref}, {commit}')
+                (place / 'pages').mkdir()
+                made = folders(mac, place / 'pages')
+                reports = await asyncio.gather(*[whole(o, engine, browser, made) for engine, browser in browsers.items()])
+                for engine, report in zip(browsers, reports):
+                    faults, old = report.faults, common.get(engine)
+                    if old is None:
+                        common[engine] = report
+                    else:
+                        faults = {key: what for key, what in faults.items() if key not in old.faults}
+                        print(f'\n{engine}: {len(report.faults) - len(faults)} faults of {o.ref[0]} are here too. Gone here: '
+                              + ('; '.join(f'[{what["part"]}] {what["kind"]}, {what["what"][:90]}' for key, what in old.faults.items() if key not in report.faults) or 'none'))
+                    failed += len(faults)
+                    show(engine, report, faults)
+            for browser in browsers.values():
                 await browser.close()
-                show(engine, report, first, time.monotonic() - start, len(plan))
-                all[engine] = {'faults': list(first.values()), 'numbers': report.numbers, 'missing': report.missing, 'held': report.held}
-    if o.json:
-        o.json.write_text(json.dumps(all, indent=1, ensure_ascii=False))
-    print(f'{time.monotonic() - began:.0f} s in all, {o.ref or o.mac}')
-    return stopped or any(one['faults'] for one in all.values())
-
-
-def show(engine, report, faults, took, count):
-    print(f'\n== {engine}: {count} attacks in {took:.0f} s, {len(faults)} faults')
-    for what in sorted(faults.values(), key=lambda what: (what['part'], what['kind'])):
-        again = {True: 'again: yes', False: 'again: no', None: 'again: not tried'}[what['again']]
-        print(f"[{what['part']}] {what['kind']}: {what['what']}\n    {what['times']}×, {again}. {what['attack']}. {what['way']}")
-    for what, part in report.missing.items():
-        print(f'[{part}] not there yet: {what}')
-    for words in report.numbers:
-        print('  ', words)
-    print('   held:', ', '.join(f'{n:,} {what}' for what, n in report.held.most_common()))
+    print(f'\n{time.monotonic() - began:.0f} s in all, {failed} faults')
+    return 1 if failed or not browsers else 0
 
 
 if __name__ == '__main__':
