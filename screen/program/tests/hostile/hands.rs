@@ -367,8 +367,10 @@ impl Hands {
                     assert!(near(far - by) || !fits && near(far), "{}", story("a jump that doesn't go by its beats"));
                     0.0
                 }
-                // Half a loop takes the place along, by whole laps, and quantize brings it to a beat.
-                _ if !before.at("/deck/loop").is_null() || seen.yes("/deck/quantize") => 0.0,
+                // A loop takes the place along: to its start when it is made, and by whole laps when it gets shorter. Quantize
+                // brings it to a beat.
+                _ if [&before, &seen].iter().any(|deck| !deck.at("/deck/loop").is_null()) => 0.0,
+                _ if seen.yes("/deck/quantize") => 0.0,
                 _ => place - before.place(),
             };
             assert!(far.abs() <= slack + 0.0001, "{}", story("the edge moves it after a press"));
