@@ -27,7 +27,7 @@ card-check: is the Behringer UMC404HD connected right, before anything loud is h
 
   --log FILE       where the log goes. Otherwise card-check.log, with a number when that exists
   --sound FILE     also writes what the card played and heard into a sound file (.wav, 2 MB for each second)
-  --block 128      frames in one block, 16 to 256. A card that takes another number is refused
+  --block 128      frames in one block, 16 to 1024. A card that takes another number is refused
   --blocks 3       how many blocks the card has, for the outputs and for the inputs
   --other OUT IN   ANOTHER card, by its ALSA names (hw:...). Only for a test of this program
 
@@ -86,7 +86,7 @@ fn options(all: impl Iterator<Item = String>) -> Result<Options, String> {
             _ => return Err(format!("{word} isn't known. See --help")),
         }
     }
-    may_ask(o.block, o.blocks, o.other.is_none())?;
+    may_ask(o.block, o.blocks)?;
     Ok(o)
 }
 

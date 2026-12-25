@@ -62,22 +62,19 @@ impl fmt::Display for Format {
 pub const BLOCK: usize = 128;
 pub const BLOCKS: usize = 3;
 
-/// Our mixer reads its knobs once in each block, and with longer blocks they are heard as steps: rule 123 of
-/// `../SPEC.md`, measured there with 256 and 512 frames.
-pub const LONGEST: usize = 256;
+/// The longest block that our mixer was measured with (`../SPEC.md`, "What was measured"). It lasts 21 ms.
+pub const LONGEST: usize = 1_024;
 
-/// Whether such blocks may be asked for. `ours` is the real card; another one, for a test, may have longer blocks.
-pub fn may_ask(block: usize, blocks: usize, ours: bool) -> Result<(), String> {
-    let longest = if ours { LONGEST } else { 1024 };
-    if (16..=longest).contains(&block) && (2..=16).contains(&blocks) {
+/// Whether such blocks may be asked for.
+pub fn may_ask(block: usize, blocks: usize) -> Result<(), String> {
+    if (16..=LONGEST).contains(&block) && (2..=16).contains(&blocks) {
         return Ok(());
     }
-    let why = if ours { ". Our mixer isn't made for longer blocks" } else { "" };
-    Err(format!("A block has 16 to {longest} frames, and there are 2 to 16 of them{why}"))
+    Err(format!("A block has 16 to {LONGEST} frames, and there are 2 to 16 of them"))
 }
 
 /// Whether one direction of a card took what was asked. A card may round it, and then nothing is played: with other blocks the
-/// inputs and the outputs run apart, or the mixer is heard in steps.
+/// inputs and the outputs run apart, or the delay is another one than was said.
 pub fn took(way: &str, asked: [usize; 3], got: [usize; 3]) -> Result<(), String> {
     if asked == got {
         return Ok(());
@@ -166,13 +163,13 @@ mod tests {
     use crate::guard::Guard;
 
     #[test]
-    fn longer_blocks_than_the_mixer_is_made_for_are_not_asked_of_the_real_card() {
-        assert_eq!(may_ask(BLOCK, BLOCKS, true), Ok(()));
-        assert_eq!(may_ask(LONGEST, 2, true), Ok(()));
-        for (block, blocks) in [(LONGEST + 1, 3), (512, 3), (15, 3), (0, 3), (128, 1), (128, 17)] {
-            assert!(may_ask(block, blocks, true).is_err(), "{blocks} blocks of {block}");
+    fn only_blocks_that_the_mixer_was_measured_with_are_asked_for() {
+        for (block, blocks) in [(BLOCK, BLOCKS), (16, 16), (512, 6), (LONGEST, 2)] {
+            assert_eq!(may_ask(block, blocks), Ok(()));
         }
-        assert_eq!((may_ask(512, 6, false), may_ask(1025, 6, false).is_err()), (Ok(()), true));
+        for (block, blocks) in [(LONGEST + 1, 3), (15, 3), (0, 3), (128, 1), (128, 17)] {
+            assert!(may_ask(block, blocks).is_err(), "{blocks} blocks of {block}");
+        }
     }
 
     #[test]
