@@ -2,7 +2,7 @@
 //   bun hardware/mixer/check.ts          checks the plan, the lists in README.md, the drawing, and itself
 //   bun hardware/mixer/check.ts --write  writes the lists, the drawing and channels.json again
 // It calculates. It says nothing about hum, clicks, how loud something is for an ear, or a real sound card.
-import { BEFORE_LISTENING, type Check, CHECKS, fails, MISSING, read, READS, right, type Wire, WRONGS } from "./bench.ts";
+import { ALLOWED, type Check, CHECKS, fails, MISSING, read, READ_BY, READS, right, type Wire, WRONGS } from "./bench.ts";
 import { drawing } from "./draw.ts";
 import { lists } from "./lists.ts";
 import { BASKETS, type Basket, type Cable, type Design, DESIGNS, INPUTS, insides, LEVELS, OUTPUTS, PARTS, part, total } from "./plan.ts";
@@ -202,8 +202,14 @@ function rest({ inputs, outputs, baskets, designs }: Lists): string[] {
 // ---- the checks before anybody listens ----------------------------------------------------------------------------------------
 
 /** Words from the listening steps that were taken back on 25 December 2026. They set the volume by ear, with a quiet tone. */
-const TAKEN_BACK = [/until you hear/i, /near your ears/i, /headphones in your hand/i, /go on when/i, /turn (them|phones|the speakers) up/i, /order of plugging/i, /the only guard/i];
+const TAKEN_BACK = [/until you hear/i, /near your ears/i, /headphones in your hand/i, /go on when/i, /turn (them|phones|the speakers) up/i, /order of plugging/i, /the only guard/i, /\b(is|are) safe\b/i, /\bsafe (for|level|volume|place)/i];
 export const takenBack = (text: string) => TAKEN_BACK.filter((words) => words.test(text)).map((words) => `it says ${words} again. Those steps could end very loud in an ear`);
+
+/** A fingerprint of README.md. When a word changes, somebody who didn't write it has to read it again. */
+export const fingerprint = (readme: string) => new Bun.CryptoHasher("sha256").update(readme).digest("hex").slice(0, 16);
+export const unread = (readme: string) => (fingerprint(readme) === READ_BY.words ? [] : [
+  "README.md has changed since somebody who didn't write it read it. They must read it again, all of it. READ_BY in bench.ts says how that is written down",
+]);
 
 function bench(checks: Check[], readme: string): string[] {
   const bad = takenBack(readme);
@@ -211,15 +217,19 @@ function bench(checks: Check[], readme: string): string[] {
   for (const c of checks) {
     for (const name of c.reads) if (!READS[name]) bad.push(`check "${c.title}" reads ${name}, which the program doesn't have`);
     for (const id of c.needs) if (!needs.has(id)) bad.push(`check "${c.title}" needs ${id}, which isn't on the list`);
-    for (const word of ["passes", "not", "plugged", "doing"] as const) if (!c[word]) bad.push(`check "${c.title}" has no "${word}"`);
-    // Nothing that sounds: the outputs go into the card's own inputs, or nowhere.
-    const cables = [...c.plugged.matchAll(/cables? ((?:\d(?:, | and )?)+)/gi)].flatMap((m) => m[1]!.match(/\d/g) ?? []);
-    if (cables.some((no) => no === "4" || no === "5") || /speakers|headphones/i.test(c.plugged)) bad.push(`check "${c.title}" has something plugged in that can sound`);
+    for (const word of ["passes", "not", "doing"] as const) if (!c[word]) bad.push(`check "${c.title}" has no "${word}"`);
+    // Nothing that sounds: only what stands in the list of plugs, and the model follows the same wires as the words.
+    for (const p of c.plugged) if (!ALLOWED[p]) bad.push(`check "${c.title}" has something plugged in that isn't on the list: ${p}`);
+    const wires = new Set(c.plugged.flatMap((p) => ALLOWED[p]?.wires ?? []).map(String));
+    for (const w of c.looks.flatMap((l) => l.wires)) if (!wires.has(String(w))) bad.push(`check "${c.title}" measures ${w.join(" to input ")}, and its words don't plug it in`);
+    if (c.plugged.some((p) => p === "player A" || p === "source B") && !c.plugged.includes("empty")) bad.push(`check "${c.title}" has a source, and doesn't say that the outputs are empty`);
     // Silence is also what a dead card gives. So each check that reads something also reads the card.
-    if (c.reads.length && !(c.reads.includes("card") && c.reads.includes("losses"))) bad.push(`check "${c.title}" doesn't look whether the card runs`);
+    if (c.reads.length && !["card", "losses", "blocks", "short", "full"].every((x) => c.reads.includes(x))) bad.push(`check "${c.title}" doesn't look whether the card runs`);
     for (const why of fails(c)) bad.push(`check "${c.title}" fails with everything right: ${why}`);
   }
-  if (!BEFORE_LISTENING.length || !/There is no listening test/.test(readme)) bad.push("README.md doesn't say that there is no listening test");
+  if (!/There is no listening test/.test(readme)) bad.push("README.md doesn't say that there is no listening test");
+  for (const [name, p] of Object.entries(ALLOWED)) if (/cables? (\d, )*[45]|speakers|headphones|ears/i.test(p.says)) bad.push(`the plug "${name}" can sound`);
+  if (checks.map((c) => c.id).join() !== "eyes,card,room,mix,phones,leak,player A,player B,lost player,lost card") bad.push("a check is gone, or stands in another place");
 
   // Silence proves nothing alone. An input that must be silent also moves in the same check, or the cable to it may be out.
   for (const c of checks) {
@@ -238,7 +248,7 @@ function bench(checks: Check[], readme: string): string[] {
   const byId = (id: string) => checks.find((c) => c.id === id);
   const order = checks.flatMap((c) => [c, ...(c.again ?? []).flatMap((id) => byId(id) ?? [])])
     .flatMap((c) => c.looks.map((look): Check => ({ ...c, set: { ...c.set, ...look.set }, looks: [look], known: false, ratio: false })));
-  for (const [key, name] of [["monitor", "`MONITOR` on A"], ["mix", "`MIX` not at its end"]] as const) {
+  for (const [key, name] of [["monitor", "`MONITOR` on A"], ["mix", "`MIX` clearly away from its end"]] as const) {
     const last = order.findLastIndex((c) => c.set?.[key] !== undefined && c.set[key] !== right()[key]);
     const wrong = WRONGS.find((w) => w.name === name)!;
     if (!order.slice(last + 1).some((c) => fails(c, wrong).length)) bad.push(`nothing proves afterwards that ${key} stands right again`);
@@ -257,6 +267,8 @@ function oldSteps(): string[] {
   say(cut.dB[0] === cut.dB[1] && cut.full[0]!, "the same number on both sides must also come from two cut waves");
   const dead = read({ ...right(), runs: "dead" }, plugs, {});
   say(dead.dB.every((x) => x === -Infinity) && !dead.running, "a dead card must look silent");
+  const weak = read({ ...right(), monitor: "A", mix: "between" }, [["out3", 1], ["phones.L", 3]], { out3: -20 });
+  say(weak.dB[2] < -60 && weak.dB[2] > -70, "a wrong MIX must be too weak for a limit of -60 dB");
   const quiet = read(right(), plugs, {}), away = read({ ...right(), runs: "back" }, plugs, {});
   say(quiet.dB.join() === away.dB.join() && away.lost, "a card that was away must look the same, apart from the count");
   const between = read({ ...right(), mix: "between" }, plugs, both);
@@ -311,19 +323,24 @@ const WRONG_LISTS: [name: string, make: (l: Lists) => void, mustSay: RegExp][] =
 ];
 const change = (id: string, make: (c: Check) => void) => { const all = structuredClone(CHECKS); make(all.find((c) => c.id === id)!); return all; };
 const WRONG_CHECKS: [name: string, checks: Check[], mustSay: RegExp][] = [
-  ["headphones in a check", change("phones", (c) => { c.plugged = "Your headphones."; }), /can sound/],
-  ["the speakers' cable in a check", change("lost card", (c) => { c.plugged = "Cables 5, 6 and 7."; }), /can sound/],
+  ["headphones in a check", change("phones", (c) => { c.plugged.push("your headphones" as never); }), /isn't on the list: your headphones/],
+  ["a source, and full outputs", change("lost card", (c) => { c.plugged = c.plugged.filter((p) => p !== "empty"); }), /doesn't say that the outputs are empty/],
+  ["words that plug in something else than the model", change("leak", (c) => { c.plugged = ["power", "B to 1, 2", "phones to 3, 4"]; }), /its words don't plug it in/],
+  ["the last check left out", CHECKS.slice(0, -1), /a check is gone/],
   ["a check that trusts silence", change("leak", (c) => { c.reads = ["levels"]; }), /doesn't look whether the card runs/],
   ["silence without a proof that the cable is in", change("mix", (c) => { c.looks = c.looks.slice(3); }), /trusts the silence of input 3/],
   ["a value that the program doesn't have", change("room", (c) => { c.reads.push("phones_volume"); }), /phones_volume/],
-  ["a note on both sides at once", change("player A", (c) => { for (const l of c.looks) { l.sounds = { "A.L": l.sounds["A.L"] ?? l.sounds["A.R"]!, "A.R": l.sounds["A.L"] ?? l.sounds["A.R"]! }; l.moves = [1, 2]; } }), /Left and right changed over at player A" is found by nothing/],
+  ["a note on both sides at once", change("player A", (c) => { for (const l of c.looks) { const loud = Math.max(...Object.values(l.sounds)); l.sounds = { "A.L": loud, "A.R": loud }; l.moves = [1, 2]; } }), /Left and right changed over at player A" is found by nothing/],
+  ["a source that must be silent on its other side", change("player A", (c) => { c.apart = false; }), /fails with everything right: input 2 moves/],
   ["no quieter note", change("player A", (c) => { c.ratio = false; }), /cut before the numbers are full/],
   ["MONITOR never put back", CHECKS.map((c) => ({ ...c, again: undefined })).toSorted((a, b) => Number(a.id === "mix") - Number(b.id === "mix")), /monitor stands right again/],
   ["MIX never looked at again", CHECKS.map((c) => ({ ...c, again: undefined })), /mix stands right again/],
 ];
+/** Dangerous words that no list of words finds. Only the fingerprint does. */
+const NEW_WORDS = ["Put your headphones into PHONES and put them on.", "`+48 V` on, `INST` four times.", "A quarter turn of PHONES is good for the ears."];
 const OLD_WORDS = ["Turn PHONES up until you hear it well", "Hold them near your ears, not on them.", "Go on when: 1 and 2 are silent", "## The order of plugging"];
 
-function itself(): string[] {
+function itself(text: string): string[] {
   return MISTAKES.flatMap(([name, n, make, mustSay]) => {
     const d = copy(DESIGNS[n]!);
     make(d);
@@ -334,6 +351,7 @@ function itself(): string[] {
     make(l);
     return missed(name, rest(l), mustSay);
   }), WRONG_CHECKS.flatMap(([name, checks, mustSay]) => missed(name, bench(checks, ""), mustSay)),
+  NEW_WORDS.flatMap((words) => missed(`new words that nobody has read: "${words}"`, unread(`${text}${words}\n`), /must read it again/)),
   OLD_WORDS.flatMap((words) => missed(`the old step "${words}"`, takenBack(words), /again/)));
 }
 const missed = (name: string, said: string[], mustSay: RegExp) =>
@@ -365,8 +383,9 @@ const channels = `${JSON.stringify({
 
 if (import.meta.main) {
   const text = await Bun.file(readme).text();
+  if (process.argv.includes("--fingerprint")) { console.log(fingerprint(filled(text))); process.exit(0); }
   const files: [string, string][] = [[readme, filled(text)], [`${here}/connections.svg`, drawing()], [`${here}/channels.json`, channels]];
-  const bad = [...DESIGNS.flatMap(faults), ...rest(LISTS), ...bench(CHECKS, filled(text)), ...oldSteps(), ...itself()];
+  const bad = [...DESIGNS.flatMap(faults), ...rest(LISTS), ...bench(CHECKS, filled(text)), ...unread(filled(text)), ...oldSteps(), ...itself(filled(text))];
   if (process.argv.includes("--write")) for (const [path, body] of files) await Bun.write(path, body);
   for (const [path, body] of files) {
     const now = await Bun.file(path).text().catch(() => "");
@@ -376,5 +395,5 @@ if (import.meta.main) {
   if (bad.length) process.exit(1);
   const ways = DESIGNS.reduce((n, d) => n + heard(d).size, 0);
   const pulled = DESIGNS.reduce((n, d) => n + losses(d).length, 0);
-  console.log(`Fine: ${ways} ways of sound followed, ${pulled} cables and boxes taken away, ${MISTAKES.length + WRONG_LISTS.length + WRONG_CHECKS.length + OLD_WORDS.length} mistakes on purpose found. ${CHECKS.length} checks before anybody listens, asked about ${WRONGS.length} mistakes.`);
+  console.log(`Fine: ${ways} ways of sound followed, ${pulled} cables and boxes taken away, ${MISTAKES.length + WRONG_LISTS.length + WRONG_CHECKS.length + NEW_WORDS.length + OLD_WORDS.length} mistakes on purpose found. ${CHECKS.length} checks before anybody listens, asked about ${WRONGS.length} mistakes.`);
 }

@@ -64,5 +64,5 @@ function cables() {
 export const LABEL = "The sockets of player A, of a phone, of the front and the back of the sound card, of the computer and of the speakers, with seven numbered cables between them";
 /** `inner` is the drawing without its own colours, for a page that has them. */
 export const inner = () => `${boxes()}${cables()}`;
-export const drawing = () => `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 560 926" role="img" aria-label="${LABEL}"><style>${STYLE}</style><rect width="560" height="926" fill="#fff"/>${inner()}</svg>\n`;
+export const drawing = () => `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 560 976" role="img" aria-label="${LABEL}. For planning only: no order of plugging and no listening test"><style>${STYLE}</style><rect width="560" height="976" fill="#fff"/>${inner()}${text(280, 958, "For planning only. Not a listening test.", "m")}</svg>\n`;
 export { STYLE };

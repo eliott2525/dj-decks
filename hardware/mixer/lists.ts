@@ -1,5 +1,5 @@
 // The tables of README.md, made from the plan.
-import { BEFORE_LISTENING, CHECKS, fails, MISSING, type Need, READS, STOPS, WRONGS } from "./bench.ts";
+import { ALLOWED, BEFORE_LISTENING, CHECKS, fails, MISSING, type Need, READS, STOPS, WRONGS } from "./bench.ts";
 import { analogue, BASKETS, type Cable, type Design, INPUTS, network, OUTPUTS, PARTS, part, total } from "./plan.ts";
 
 const row = (...cells: (string | number)[]) => `| ${cells.join(" | ")} |`;
@@ -29,7 +29,7 @@ const cables = (design: Design) => table(["No.", "Cable", "From", "To", "Carries
 const needs = (list: Need[]) => table(["", "What", "On 25 December"], list.map((n, i) => [i + 1, n.what, n.now]));
 const checks = () => ["", ...CHECKS.flatMap((c, i) => [
   `**${i + 1}. ${c.title}**`, "",
-  `- *Plugged in:* ${c.plugged}`, `- *Do:* ${c.doing}`, `- *Passes only when:* ${c.passes}`, `- *It can't tell:* ${c.not}`, "",
+  `- *Plugged in:* ${c.plugged.map((p) => ALLOWED[p].says).join(" ")}`, `- *Do:* ${c.doing}`, `- *Passes only when:* ${c.passes}`, `- *It can't tell:* ${c.not}`, ...(c.expected ? [`- *No reason to stop here:* ${c.expected}`] : []), "",
 ])].join("\n");
 /** Which check finds which mistake, asked of the model. */
 const finds = () => table(["Mistake", "Found by check"], WRONGS.map((w) => {
