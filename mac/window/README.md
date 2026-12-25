@@ -14,7 +14,19 @@ bash tests/try.sh /tmp/decks-window
 
 Then open `/tmp/decks-window/index.html`. [A pretend program](../tests/pretend.js) answers, with 5,000 invented songs and no sound. Songs 4 to 9 are the awkward ones: no beats, no key, a very long title, a missing file, and two that aren't prepared yet. `?songs=0` starts empty. In a test, `pretend.asks` has every message that the window sent, `pretend.slow` makes the answers late, and `pretend.desk` is the state of the decks.
 
-The tests of each part are one file in [tests/page](../tests/page/hand.py), which belongs to the same owner as the part: `songs.py`, `decks.py` and so on. Push a commit to `export-check/page/<part>`, and GitHub runs all of them in Chromium and WebKit, without Rust.
+## Tests
+
+The tests of each part are one file in [tests/page](../tests/page/hand.py), which belongs to the same owner as the part: `songs.py`, `decks.py` and so on. Add yours there. [tests/program](../tests/program/session.py) has those with the real program behind the page, also with what comes out of its pretend sound cards. A new file in either folder runs by itself.
+
+GitHub runs them for a branch with one of these names:
+
+| Push to | What runs | About |
+|---|---|---|
+| `export-check/page/<part>` | The page with the pretend program, in Chromium and WebKit | 1 minute |
+| `export-check/rust/<part>` | The Rust tests | 3 minutes |
+| `export-check/window/<part>` | Everything on Linux, also the page with the real program | 15 minutes |
+| `export-check/app/<part>` | Builds the app. The zip is under Artifacts, `Decks-Apple-Silicon` | 6 minutes |
+| `export-check/mac/<part>` | Builds it, and starts it on a Mac | 15 minutes |
 
 ## Parts
 
@@ -39,7 +51,8 @@ A part makes its own elements, in its own place, and never touches those of anot
 
 - `app.songs`: a Map from id to [track](../BRIDGE.md#ui-contract). `app.playlists`, `app.deleted`, `app.folders`, `app.canUndo`. `app.playlist(key)` finds one, without a key the open one.
 - `app.open`: `"all"`, or the key of a playlist. `app.view`: `"one"`, `"two"` or `"music"`. `app.active`: the deck that the keys work on.
-- `app.state`: the last `mixState`. `app.decks`: its two decks, or null. `app.stale`: the decks don't answer any more.
+- `app.state`: the last `mixState`. `app.decks`: its two decks, or null. `app.stale`: the decks don't answer any more. `app.loading`: the id of the song that is on its way to each deck, or null.
+- `app.failed`: why the library couldn't be read, or null. `app.refresh()` tries again.
 - `app.place(deck)`: where that deck is heard at this moment, in seconds. `app.moving(deck)`.
 - `app.waves.get(id)` is `{data, rate}` or `{error}`, `app.covers.get(id)` is `{data}`, an address for an image. First say what you show with `.want(who, ids)`. It replaces what you wanted before.
 
@@ -54,7 +67,9 @@ A part makes its own elements, in its own place, and never touches those of anot
 
 **What changed: `app.on(what, fn)`**
 
-`songs`, `song` (id), `playlists`, `open`, `view`, `decks` (another song on a deck), `state` (30 times a second, with the time of the question), `frame` (each picture), `wave` (id), `cover` (id), `hearing`, `progress`, `listening`, `ready`, `closing`.
+`songs`, `song` (id), `playlists`, `open`, `view`, `decks` (another song on a deck), `loading` (deck), `state` (30 times a second, with the time of the question), `stale`, `frame` (each picture), `wave` (id), `cover` (id), `hearing`, `progress`, `listening`, `ready` (once, after the first list), `closing`. A part that still has something to save calls `app.change` in `closing`, before it returns.
+
+The core says by itself that the decks don't answer, that a song didn't load and that a change wasn't saved. No other part repeats it.
 
 ## Agreed, and not in the program yet
 

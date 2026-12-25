@@ -52,6 +52,42 @@ jobs:
           path: mac/shots
           retention-days: 7
           if-no-files-found: ignore
+  program:
+    name: New window with the real program
+    if: ${{ !startsWith(github.ref, 'refs/heads/export-check/') || startsWith(github.ref, 'refs/heads/export-check/window/') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+      - run: rustup toolchain install 1.100.1 --profile minimal && rustup default 1.100.1
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+        with:
+          workspaces: mac
+      - run: cargo build --locked
+      - run: |
+          python3 -m venv "$RUNNER_TEMP/window"
+          "$RUNNER_TEMP/window/bin/pip" install --quiet playwright==1.56.0
+          "$RUNNER_TEMP/window/bin/playwright" install --with-deps webkit chromium
+          mkdir -p shots
+      # Each one also runs when another one failed. One after the other, because they measure sound as it comes.
+      - run: |
+          failed=()
+          for file in tests/program/*.py; do
+              [[ $file == */session.py ]] && continue
+              echo "== $file"
+              "$RUNNER_TEMP/window/bin/python" -B -u "$file" || failed+=("$file")
+          done
+          echo "Failed: ${failed[*]:-nothing}"
+          ((${#failed[@]} == 0))
+        env:
+          DECKS_PICTURES: shots
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: Window-pictures-program
+          path: mac/shots
+          retention-days: 7
+          if-no-files-found: ignore
   test:
     name: Library on Linux
     if: ${{ !startsWith(github.ref, 'refs/heads/export-check/') || startsWith(github.ref, 'refs/heads/export-check/window/') || startsWith(github.ref, 'refs/heads/export-check/rust/') }}
