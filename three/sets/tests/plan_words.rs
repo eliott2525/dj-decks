@@ -167,3 +167,48 @@ fn random_fails_as_often_as_it_says() {
         assert!((least..1.1).contains(&share), "random:{per_hour} fails {share:.2} times as often as it says");
     }
 }
+
+/// The numbers of "What a set is made of" in three/README.md.
+#[test]
+fn numbers_of_the_readme() {
+    let middle = |mut all: Vec<usize>| {
+        all.sort();
+        (all[0], all[all.len() / 2], all[all.len() - 1])
+    };
+    let mut songs = Vec::new();
+    let mut fun = Vec::new();
+    for seed in seeds(200) {
+        let plan = Plan::make(seed, 120.0, Trouble::None);
+        let many = |like: &[&str]| plan.diary.iter().filter(|(_, w)| like.iter().any(|l| w.starts_with(l))).count();
+        songs.push(many(&["Blends from"]) + 1);
+        fun.push(many(&[
+            "Turns the filter",
+            "Loops",
+            "Sets a loop",
+            "Jumps",
+            "Scratches",
+            "Takes the bass",
+            "The echo",
+            "The reverb",
+            "Moves the tempo",
+            "Key lock",
+        ]));
+    }
+    let (mut failures, mut half, mut round) = (Vec::new(), 0, 0);
+    for seed in seeds(200) {
+        let plan = Plan::make(seed, 120.0, Trouble::Worst);
+        let most = plan.failures.iter().filter(|f| f.moment.contains("a clock of 32 bits")).map(|f| f.lasts);
+        let most = most.fold(0.0, f64::max);
+        failures.push(plan.failures.len());
+        half += usize::from(most > 36.0 * 60.0);
+        round += usize::from(most > 71.6 * 60.0);
+    }
+    let (songs, fun, failures) = (middle(songs), middle(fun), middle(failures));
+    println!("least, middle, most: songs {songs:?}, things in between {fun:?}, failures of worst {failures:?}");
+    println!("of 200 worst sets one player is away in {half} for more than 36 min, in {round} for more than 71.6 min");
+    // The README has the numbers of 2,400 sets, from twelve starts. Whoever leaves these must count again and change it.
+    assert!(songs.0 >= 22 && songs.2 <= 34 && (28..=30).contains(&songs.1), "{songs:?} songs");
+    assert!((100..150).contains(&fun.1), "{fun:?} things in between");
+    assert!((80..90).contains(&failures.1), "{failures:?} failures");
+    assert!((60..130).contains(&half) && (22..80).contains(&round), "{half} and {round} long absences");
+}
