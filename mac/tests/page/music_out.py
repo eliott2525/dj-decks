@@ -283,6 +283,8 @@ def test_only_the_owner_chooses_another_stick(page):
 
 
 def test_a_double_click_on_copy_starts_one_copy_and_stops_nothing(page):
+    # Long enough for the Stop at the end, also on a slow machine.
+    page.evaluate('pretend.pace = 400')
     plug(page)
     copy = look(page, 'Warm-up').get_by_role('button', name=COPY)
     expect(copy).to_be_enabled()
@@ -452,6 +454,43 @@ def test_a_copy_costs_the_moving_pictures_nothing(page):
     print(f'        {pictures:.0f} pictures in a second, {mean:.1f} ms each, 99% within {slowest:.1f} ms, {news:.2f} ms for each news')
     says(page, re.compile(r'\d+ of \d+|Reading it again'))
     assert mean < 8 and news < 1, (mean, slowest, news)
+
+
+def test_nothing_moves_under_the_hand(page):
+    """A real stick takes a moment to answer, and just then the hand is on its way to a playlist."""
+    plug(page, more=HAS)
+    page.evaluate('pretend.slow = 700')
+    panel = look(page)
+    expect(panel).to_contain_text('Looking')
+    boxes = panel.locator('.ticks label')
+    was = [one.bounding_box() for one in boxes.all()[:5]]
+    cancel = panel.get_by_role('button', name='Cancel')
+    left = cancel.bounding_box()['x']
+    aim = boxes.filter(has_text='All music').bounding_box()
+    # The window ticks what the stick had before. A click that was on its way already doesn't take that off again.
+    assert page.evaluate('''at => new Promise(done => {
+      const ticks = document.querySelector('#send .ticks')
+      new MutationObserver((_, watch) => {
+        if (!ticks.classList.contains('calm')) return
+        watch.disconnect()
+        done(!document.elementFromPoint(at.x + 20, at.y + 10)?.closest('label'))
+      }).observe(ticks, { attributes: true }) })''', aim)
+    expect(panel.get_by_role('checkbox', name='Friday at the Cellar')).to_be_checked()
+    expect(panel.locator('.plan')).not_to_be_empty()
+    expect(panel.locator('.ticks.calm')).to_have_count(0)
+    page.evaluate('pretend.slow = 0')
+    assert [one.bounding_box() for one in boxes.all()[:5]] == was
+    page.mouse.click(aim['x'] + aim['width'] / 2, aim['y'] + aim['height'] / 2)
+    expect(panel.get_by_role('checkbox', name='All music')).to_be_checked()
+    expect(panel).to_contain_text('to copy')
+    # Copy has the name of thousands of songs now, and isn't where Cancel was.
+    expect(panel.get_by_role('button', name=re.compile(r'^Copy [\d.,]{4,} songs$'))).to_be_visible()
+    assert cancel.bounding_box()['x'] == left
+    picture(page, 'still')
+    # A stick that comes makes the other side longer.
+    plug(page, 'OLD')
+    expect(panel.get_by_role('radio', name='OLD')).to_be_visible()
+    assert [one.bounding_box() for one in boxes.all()[:5]] == was
 
 
 @opens(size=(1180, 760))
