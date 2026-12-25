@@ -369,14 +369,14 @@ def test_uncertain_answers_dont_shake_the_picture(page):
 
 
 @few
-def test_a_zoom_leaves_no_gap(page):
-    """How much of the big waveforms has no piece, in each picture after a click on a zoom button."""
+def test_no_gaps_after_a_zoom_or_a_jump(page):
+    """How much of the big waveforms has no piece, in each picture after a click on a zoom button, or a jump far away."""
     # In their middle, because before a song and after it there is nothing to draw.
     song(page, 0, 0, 5400, bpm=126, seconds=10800)
     song(page, 1, 1, 113, bpm=126, seconds=227)
     play(page, 0, 1)
     page.wait_for_timeout(700)
-    for button, name in [(0, 'out')] * 4 + [(1, 'in')] * 4 + [(2, 'whole song'), (2, 'beats')]:
+    for button, name in [(0, 'out')] * 4 + [(1, 'in')] * 4 + [(2, 'whole song'), (2, 'beats'), (None, 'jump')]:
         bare = page.evaluate("""async button => {
           const seen = []
           let on = true
@@ -394,14 +394,16 @@ def test_a_zoom_leaves_no_gap(page):
             requestAnimationFrame(look)
           }
           requestAnimationFrame(look)
-          document.querySelectorAll('.zoom button')[button].click()
+          if (button === null) await press('seek', 3000)
+          else document.querySelectorAll('.zoom button')[button].click()
           await wait(900)
           on = false
           return seen
         }""", button)
         gaps = [part for part in bare if part > .002]
         print(f'        {name}: {len(bare)} pictures, {len(gaps)} with a gap, at most {max(bare) * 100:.0f}% of the width')
-        assert len(gaps) <= 1 and max(bare) < .2 and bare[-1] < .002, (name, [round(part, 2) for part in bare[:12]])
+        # There, everything is new: two pieces for each picture.
+        assert (len(gaps) <= 3 if button is None else len(gaps) <= 1 and max(bare) < .2) and bare[-1] < .002, (name, [round(part, 2) for part in bare[:12]])
 
 
 @few
