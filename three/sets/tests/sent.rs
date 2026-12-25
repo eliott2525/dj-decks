@@ -66,6 +66,10 @@ fn compare(plan: &Plan, pieces: &[Piece]) -> Sent {
 fn compare_on(plan: &Plan, pieces: &[Piece], stood: &[(f64, f64)]) -> Sent {
     let players = Players::new(plan);
     stood.iter().for_each(|(from, to)| players.stood(*from, *to));
+    with(players, plan, pieces)
+}
+
+fn with(players: Players, plan: &Plan, pieces: &[Piece]) -> Sent {
     players.starts(Channel::A, 1, plan.lives[0][0].at - 0.1);
     for (number, at, sound) in pieces {
         players.piece(Channel::A, 1, *number, sound, *at);
@@ -253,6 +257,20 @@ fn a_hand_that_was_read_too_late_is_found_out() {
         );
         assert!(sent.is_right() && sent.same == sent.frames, "seed {seed}: {sent:?}");
         late += sent.late_hands.len();
+        // The system knows for how long the thread waited, but not exactly when. And not what the other player did.
+        for (channel, longer, right) in [(Channel::A, 0.0, true), (Channel::B, 0.0, false), (Channel::A, -0.02, false)]
+        {
+            let players = Players::new(&plan);
+            for (from, to) in &stood {
+                players.waited(channel, from - 0.011, to + 0.007, (to - from + longer).max(0.0));
+            }
+            let all = with(players, &plan, &pieces);
+            assert_eq!(
+                all.is_right(),
+                right || sent.late_hands.is_empty(),
+                "seed {seed}, {channel:?} {longer}: {all:?}"
+            );
+        }
         // When nothing was seen from outside, it is a fault of the player.
         assert_eq!(compare(&plan, &pieces).right(), Some(sent.late_hands.is_empty()), "seed {seed}");
         // A number that no hand can have made is still found, in the middle of the same scratch.

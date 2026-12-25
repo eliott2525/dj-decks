@@ -73,6 +73,18 @@ enum Does {
     Stick(Channel, bool),
 }
 
+/// Why a player may have been late: from, to.
+#[derive(Debug)]
+enum News {
+    Stood(f64, f64),
+    Busy(f64, f64),
+    /// Only this player, and for how long at most.
+    Waited(Channel, f64, f64, f64),
+}
+
+/// The system is asked so often how long each player had to wait, in seconds.
+const ASKED: f64 = 0.02;
+
 #[derive(Debug)]
 pub struct Events {
     events: Lines,
@@ -96,8 +108,8 @@ pub struct Events {
     last: f64,
     /// When a processor of the computer stood still: from, to.
     stood: Vec<(f64, f64)>,
-    /// The same for the players, who haven't heard of it yet. The last one says that other programs were the reason.
-    news: Vec<(f64, f64, bool)>,
+    /// What the players have to know about the computer, and haven't heard of yet.
+    news: Vec<News>,
 }
 
 fn number(value: &Value, name: &str) -> Result<f64, String> {
@@ -259,15 +271,21 @@ impl Events {
                     self.times.insert(place()?, (at, None));
                     self.stick(place()?, at, true);
                     if self.failures.get(place()?).is_some_and(|f| f.what == What::Busy) {
-                        self.news.push((at, f64::INFINITY, true));
+                        self.news.push(News::Busy(at, f64::INFINITY));
                     }
                 }
                 "stands" => {
                     let from = at - number(&event, "late")?;
-                    self.news.push((from, at, false));
+                    self.news.push(News::Stood(from, at));
                     // Shorter ones cost neither a block nor a piece.
                     if at - from > 0.0024 {
                         self.stood.push((from, at));
+                    }
+                }
+                "waits" => {
+                    let (who, late) = (text(&event, "who")?, number(&event, "late")?);
+                    for channel in Channel::ALL.into_iter().filter(|c| who == format!("{c:?}")) {
+                        self.news.push(News::Waited(channel, at - ASKED - late, at, late));
                     }
                 }
                 "failed" if event["proof"] == false => self.never.push(place()?),
@@ -275,7 +293,7 @@ impl Events {
                     if let Some(times) = self.times.get_mut(&place()?) {
                         times.1 = Some(at);
                         if self.failures.get(place()?).is_some_and(|f| f.what == What::Busy) {
-                            self.news.push((times.0, at, true));
+                            self.news.push(News::Busy(times.0, at));
                         }
                     }
                     self.stick(place()?, at, false);
@@ -297,8 +315,12 @@ impl Events {
     /// Tells the judge, and whoever knows the calculated decks, everything that was done until this moment of the judge.
     pub fn tell(&mut self, judge: &mut Judge, players: Option<&Players>, until: Nanos) {
         if let Some(players) = players {
-            for (from, to, busy) in self.news.drain(..) {
-                if busy { players.busy(from, to) } else { players.stood(from, to) }
+            for news in self.news.drain(..) {
+                match news {
+                    News::Stood(from, to) => players.stood(from, to),
+                    News::Busy(from, to) => players.busy(from, to),
+                    News::Waited(channel, from, to, most) => players.waited(channel, from, to, most),
+                }
             }
         }
         while let Some((at, does)) = self.next.pop_front_if(|(at, _)| *at <= until) {
