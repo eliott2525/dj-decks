@@ -306,20 +306,21 @@ These are for [`deck-mixer --knobs`](program/README.md). No DJM has them, becaus
 
 ### What was measured
 
-Calculated hands, from the converter to the card: the knob trembles by 3 places both ways, the board tells steps of 4, each message comes up to 1 ms late, the card asks for 128 frames at 48,000. Notes of 50 and 100 Hz, both ways, measured as in ["Clicks"](#how-we-measure). The numbers are the loudest moments above 3 kHz, and the limit is -80 dB.
+Calculated hands, from the converter to the card: the knob trembles by 3 places both ways, the board tells steps of 4, each message comes up to 1 ms late, the program looks at the panel every 10 ms and every millisecond while something is on its way, the card asks for 128 frames at 48,000. Notes of 50 and 100 Hz, both ways, measured as in ["Clicks"](#how-we-measure). The numbers are the loudest moments above 3 kHz, and the limit is -80 dB.
 
 | | Worst number, without the filter | Filter, against its limit |
 |---|---|---|
-| Every knob, hands of 1, 10, 50, 300 and 2,000 ms from end to end | -84 dB (`LEVEL/DEPTH`), -89 dB (Gain), -91 dB (EQ), -94 dB (slider) | 3.8 dB below |
+| Every knob, hands of 1, 10, 50, 300 and 2,000 ms from end to end | -84 dB (`LEVEL/DEPTH`), -89 dB (Gain), -91 dB (EQ), -94 dB (slider) | 4.3 dB below |
 | A hand of 50 ms, with nothing for 10 ms in the middle | -87 dB (`LEVEL/DEPTH`) | 5.0 dB below |
 | Nothing for 100 ms, then all of it at once | -88 dB (`LEVEL/DEPTH`) | 3.3 dB below |
 | Blocks of 256 frames | -82 dB (`LEVEL/DEPTH`) | 6.3 dB below |
-| Blocks of 480, 512 and 1,024 frames, hands of 1, 50 and 300 ms | -87 dB (slider, 1 ms), -88 dB (`LEVEL/DEPTH`), -89 dB (Gain) | 4.1 dB below |
+| Blocks of 480, 512 and 1,024 frames, hands of 1, 50 and 300 ms | -86 dB (slider and `LEVEL/DEPTH`, 1 ms), -89 dB (Gain) | 2.7 dB below |
 | Fault on purpose: the same without the steps of a long block | **-75 dB** (Gain, 1 ms), **-79 dB** (`LEVEL/DEPTH`) | **8.4 dB above** |
-| The board comes back, and one knob stands at its other end | -97 dB (slider), -98 dB (Gain), -99 dB (EQ) | -114 dB, far below |
+| The board comes back, and one knob stands at its other end | -95 dB (slider), -98 dB (Gain), -99 dB (EQ) | -113 dB, far below |
+| Gain goes from the middle to its end while the cable is out for 14 ms. High up, Blend in the middle, 50 Hz, blocks of 64, at 40 moments of the note | -92 dB | |
 | A press or a turned switch, also while the echo or the reverb is on | -92 dB (the effect switch, when only the effect is heard) | |
 | Fault on purpose: without rule 123, after a gap of 100 ms | -68 dB (`LEVEL/DEPTH`) | 11.6 dB above |
-| Fault on purpose: every knob as quick as a slider, Gain closed behind a cable that was out for 14 ms, High up | -76 dB (Gain). With rule 123 it is -97 | |
+| Fault on purpose: the same with every knob as quick as a slider | **-77 dB** (Gain) | |
 
 - **The steps of the board aren't heard.** With perfect places and a card that asks eight times as often, Gain, the bass and the filter change by less than 2 dB with a hand of 50 ms. The followers of rule 5 smooth both.
 - **Long blocks.** The mixer reads its controls once in each block of the card, because a block is made in one go. In a block of more than 128 frames, Gain, the filter and the amount of an effect go to their new place in equal steps, one for each 128 frames. They arrive later by that: 8 ms with 512 frames, and 19 ms with 1,024, at 48,000 (calculated). All other controls are quiet enough without steps and go at once, so no slider closes later. Up to 128 frames, no bit changes. Behind the closed outputs of rule 114 everything goes at once.

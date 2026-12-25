@@ -86,7 +86,7 @@ fn hand(wire: Wire, knob: Knob, [from, to]: [u16; 2], hand: f64) -> Script {
     script
 }
 
-/// What comes out of the card: a program gives the news to the panel and ticks every millisecond, and the callback reads the
+/// What comes out of the card: a program gives the news to the panel and tells it the time, and the callback reads the
 /// newest number of each control at the start of a block. Doubled, because the mixer halves everything.
 fn heard(wire: Wire, script: &Script, note: &[Frame]) -> Heard {
     let marks = Marks::default();
@@ -107,7 +107,10 @@ fn heard(wire: Wire, script: &Script, note: &[Frame]) -> Heard {
                     panel.tick(*at, &mut turn);
                 }
             }
-            panel.tick(tick, &mut turn);
+            // As the program does: every 10 ms, and every millisecond while something is on its way.
+            if panel.is_walking() || tick % 10_000 == 0 {
+                panel.tick(tick, &mut turn);
+            }
             tick += 1_000;
         }
         let sound: Vec<f32> = note.iter().flat_map(|x| [x[0], x[1], 0.0, 0.0]).collect();
@@ -237,6 +240,31 @@ fn a_long_block_is_not_heard() {
 fn a_gap_makes_no_click() {
     within_the_limit(Wire { gap: (0.02, 0.01), ..REAL }, &[0.05]);
     within_the_limit(Wire { gap: (0.02, 0.1), ..REAL }, &[0.05, 0.3]);
+}
+
+/// The click that the long evenings found. The cable is out for 14 ms when a hand closes Gain in 25 ms, and the board is only
+/// met again when the hand is done. So all of its way comes at once, while the high knob is up and Blend in the middle. With knobs that may go from
+/// end to end in 10 ms instead of 50, this is over the limit.
+#[test]
+fn gain_that_closes_while_the_cable_is_out_makes_no_click() {
+    let wire = Wire { block: 64, ..REAL };
+    let others = [(Knob::HighA, PLACES), (Knob::Blend, 2_048)];
+    let mut closed = places(&others);
+    closed[usize::from(Knob::GainA.number())] = 0;
+    let choice = Choice { effect: 1, channel: 1 };
+    let mut worst = f64::NEG_INFINITY;
+    // The board is met at any moment of the note, and of the 10 ms after which the program looks by itself.
+    for half_ms in 0..40 {
+        let mut script = start(&others, None);
+        let out = micros(BEFORE);
+        let at = out + (14 + 50) * 1_000 + half_ms * 500;
+        script.push((out, News::Gone(Away::Unplugged)));
+        script.push((at, News::Here { again: true, waiting: 0, flags: Flags(0), places: Some(closed), choice, at }));
+        let db = loudest(wire, &script, 0.5, 50.0);
+        worst = worst.max(db);
+    }
+    println!("Gain from the middle to 0 while the cable was out: {worst:.1} dB");
+    assert!(worst < -80.0, "{worst} dB");
 }
 
 /// Without the panel's rule for the fastest hand, the measure hears a click after a gap and with a hand of 1 ms.

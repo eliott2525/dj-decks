@@ -72,8 +72,10 @@ struct World {
 fn fastest(control: Control) -> Option<f32> {
     use Control::*;
     match control {
-        Gain(_) | Low(_) | Mid(_) | High(_) | Slider(_) | Blend | Phones | Main => Some(10.0),
-        Filter(_) | EchoAmount | ReverbAmount => Some(50.0),
+        Slider(_) => Some(10.0),
+        Gain(_) | Low(_) | Mid(_) | High(_) | Filter(_) | Blend | Phones | Main | EchoAmount | ReverbAmount => {
+            Some(50.0)
+        }
         _ => None,
     }
 }
