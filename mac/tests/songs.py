@@ -138,6 +138,8 @@ async def run(browser):
         for _ in range(5):
             await keys.press('Alt+ArrowDown')
         await keys.press('Alt+ArrowUp')
+        # The same order was there for a moment on the way, so wait until all moves are answered.
+        await w.page.evaluate('() => app.change("playlists", () => null)')
         await w.shows('Fjord', 'Cœur', 'Lima', 'Kilo')
         await keys.press('Shift+ArrowUp')
         await w.carry(row('Cœur'), row('Kilo'), .9)
@@ -171,7 +173,8 @@ async def run(browser):
 
         # The wall has sharp covers. Then the program is killed.
         await w.page.get_by_role('button', name='Covers', exact=True).click()
-        await w.covers(400)
+        # The covers in these files have 300 pixels, and nothing makes them larger.
+        await w.covers(300)
         await w.shot('covers')
         copies = [one for one in (Path(root) / 'catalog/covers').iterdir()]
         assert len(copies) >= 2 * (len(TITLES) - 1), copies
