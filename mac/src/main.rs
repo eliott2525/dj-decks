@@ -79,10 +79,6 @@ impl Request {
         self.args["id"].as_str().unwrap_or_default()
     }
 
-    fn progress(&self, progress: Value) {
-        self.tell("progress", progress);
-    }
-
     fn tell(&self, name: &str, news: Value) {
         (self.asker.deliver)(json!({name: news, "session": self.asker.session}));
     }
