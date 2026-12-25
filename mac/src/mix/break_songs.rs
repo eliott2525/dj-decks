@@ -2,7 +2,7 @@
 //! one it hears.
 use super::*;
 use crate::audio::Source;
-use crate::mix::{Ask, answer};
+use crate::mix::{Ask, answer, desk::REPLACED};
 use std::collections::VecDeque;
 use std::io::{Seek, SeekFrom, Write};
 use std::sync::atomic::AtomicIsize;
@@ -308,7 +308,7 @@ fn b1_the_last_wish_is_on_the_screen_and_in_the_speaker() {
         }
     }
     println!("{loads} loads: {replaced} replaced by a newer one, {refused} refused by a playing deck, {plays} heard");
-    println!("{stolen} of them were refused although Play came after them (b7)");
+    assert_eq!(stolen, 0, "loads were refused although every Play came after them");
     assert!(replaced > 20 && refused > 5 && plays > 50, "{replaced} {refused} {plays}");
 }
 
@@ -328,8 +328,8 @@ fn b2_play_right_after_a_load_never_starts_the_old_song() {
 
 /// The old song waits on deck A. Two loads right after each other, because the first was the wrong row, and then Play. The
 /// library has only found the first one, and that one opens.
-/// `tests/break_sound.py` shows it in the program: always, when the second load and Play come before the first song is open.
-/// That takes some milliseconds, and longer when a disk wakes up or when the song was written just before the library saw it.
+/// `tests/break_sound.py` does it in the program. A song is open after some milliseconds, and later when a disk wakes up or
+/// when the song was written just before the library saw it.
 #[test]
 fn b7_play_after_two_loads_starts_the_second_song() {
     let mut t = Trial::new(&[SPEAKERS]);
@@ -391,6 +391,8 @@ fn b9_a_slow_wrong_row_does_not_hold_the_right_song() {
 enum Step {
     Choose(usize),
     Find(usize),
+    /// The library doesn't find it: the file is gone.
+    Miss(usize),
     Open(usize),
     Play,
     /// Held for a moment.
@@ -398,7 +400,7 @@ enum Step {
     /// More than a second, as when a disk wakes up.
     Slow,
 }
-use Step::{Choose, Cue, Find, Open, Play, Slow};
+use Step::{Choose, Cue, Find, Miss, Open, Play, Slow};
 
 /// Every order in which some loads can go. The library finds the songs one after the other, and each file opens when it
 /// likes.
@@ -485,19 +487,35 @@ impl<'a> Side<'a> {
                 let load = Arc::new(());
                 t.desk.coming(self.at, Arc::downgrade(&load));
                 self.loads.push(Some(load));
-                (self.pending, self.eager) = (Some(n), None);
+                (self.pending, self.wished, self.eager) = (Some(n), None, None);
+            }
+            // The library sees that there is a newer one, and doesn't look. Or that one came a moment too late for it.
+            Find(n) if self.pending != Some(n) && (n + self.at).is_multiple_of(2) => {
+                self.wishes.push(None);
+                self.loads[n] = None;
             }
             Find(n) => {
                 let wish = t.desk.wish(self.at, Some(&self.shelf.0[n + 1].0));
                 if wish.is_ok() == self.playing {
                     return Err(format!("{step:?}: {wish:?}"));
                 }
-                self.wishes.push(wish.ok());
-                if self.playing {
+                self.wishes.push(wish.ok().filter(|wish| *wish != REPLACED));
+                if self.wishes[n].is_none() {
                     self.loads[n] = None;
+                }
+                if self.playing {
                     self.pending = self.pending.filter(|newest| *newest != n);
-                } else {
+                } else if self.pending == Some(n) {
                     self.wished = Some(n);
+                }
+            }
+            Miss(n) => {
+                let _ = t.desk.wish(self.at, None);
+                self.wishes.push(None);
+                self.loads[n] = None;
+                if self.pending == Some(n) {
+                    // The song before is still there, and nobody has pressed Play for it.
+                    (self.pending, self.eager) = (None, None);
                 }
             }
             Open(n) => {
@@ -596,7 +614,8 @@ fn both_decks(shelf: &Shelf, steps: [&[Step]; 2], dice: &mut Dice) -> Result<(),
 }
 
 /// Two loads in every order with hands at every point in between, and some of the many more with three. Files open at once
-/// or after more than a second. The other deck does something else at the same time. DECKS_SEEDS=7 takes the whole list.
+/// or after more than a second, or are gone. The other deck does something else at the same time. DECKS_SEEDS=7 takes the
+/// whole list.
 #[test]
 fn b10_loads_and_hands_in_every_order() {
     let hands: [&[Step]; 8] =
@@ -614,6 +633,13 @@ fn b10_loads_and_hands_in_every_order() {
         all.swap(at, dice.next(at + 1));
     }
     let list = all.len();
+    // In each fourth one, a file is gone. More often than not the newest one, because that could wake an older one.
+    for steps in all.iter_mut().step_by(4) {
+        let loads = steps.iter().filter(|step| matches!(step, Choose(_))).count();
+        let gone = if dice.next(3) > 0 { loads - 1 } else { dice.next(loads) };
+        steps.retain(|step| *step != Open(gone));
+        steps.iter_mut().filter(|step| **step == Find(gone)).for_each(|step| *step = Miss(gone));
+    }
     all.truncate(seeds(1) as usize * 500);
     let shelf = Shelf::new(&[4.0; 4]);
     let next = AtomicU64::new(0);
