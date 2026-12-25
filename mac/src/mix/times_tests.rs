@@ -187,7 +187,6 @@ fn i2_the_counts_are_the_truth() {
 fn i3_a_change_of_the_output_is_not_late() {
     let mut t = Trial::new(&[SPEAKERS, FOUR]);
     t.load(0, sound("a", 60.0, noise(1)), grid(120.0, 0.5));
-    let mut blocks = t.desk.state()["blocks"].as_u64().unwrap();
     let changes: [fn(&mut Trial); 6] = [
         |t| t.choose("interface"),
         |t| t.choose("speakers"),
@@ -202,8 +201,9 @@ fn i3_a_change_of_the_output_is_not_late() {
             t.ask("mixOpen", json!({})).unwrap();
         },
         |t| {
+            // The card goes on until the desk sees it, and then the next one does.
             t.plug(&[("interface", 4, 96_000)]);
-            t.wait(LOOK);
+            (0..60).for_each(|_| drop(t.run(0.01)));
         },
         |t| {
             t.bench.clock.fetch_add(3_600_000 * MS, Ordering::Relaxed);
@@ -212,15 +212,15 @@ fn i3_a_change_of_the_output_is_not_late() {
     ];
     for (i, change) in changes.into_iter().enumerate() {
         t.press(0, "play", Value::Null);
-        let heard = t.run(0.5);
+        t.run(0.5);
         change(&mut t);
-        let more = t.run(0.5);
-        blocks += ((heard[0].len() + more[0].len()) / BLOCK) as u64 + u64::from(i == 5);
+        t.run(0.5);
         let state = t.desk.state();
-        assert_eq!((&state["late"], &state["blocks"]), (&json!(0), &json!(blocks)), "change {i}");
+        let asked = t.bench.asked.load(Ordering::Relaxed);
+        assert_eq!((&state["late"], &state["blocks"]), (&json!(0), &json!(asked)), "change {i}");
         if state["decks"][0]["busy"] == true {
             t.press(0, "play", Value::Null);
-            blocks += (t.run(0.1)[0].len() / BLOCK) as u64;
+            t.run(0.1);
         }
     }
     t.ask("mixClose", json!({})).unwrap();

@@ -154,6 +154,50 @@ fn k4_two_outputs_with_one_name_get_numbers() {
     assert_eq!(names(&[("b", "USB Audio"), ("c", "Phones")]), ["USB Audio", "Phones"]);
 }
 
+/// Two loads right after each other, because the first one was the wrong row. The song of the first one never sounds,
+/// however far it had come, and it is never in the way of the second one.
+#[test]
+fn k8_a_play_belongs_to_the_newest_load() {
+    // How far the first one is when the hand chooses the second one, and when it presses Play.
+    for (found, late) in [(false, false), (true, false), (true, true)] {
+        let mut t = Trial::new(&[SPEAKERS]);
+        t.load(0, steady("old", OLD), grid(120.0, 0.25));
+        let (wrong, right) = (steady("wrong", OLD), steady("right", NEW));
+        let [one, two] = [Arc::new(()), Arc::new(())];
+        t.desk.coming(0, Arc::downgrade(&one));
+        let first = found.then(|| t.desk.wish(0, Some(&wrong.0)).unwrap());
+        t.desk.coming(0, Arc::downgrade(&two));
+        assert!(!t.desk.newest(0, &one) && t.desk.newest(0, &two));
+        if !late {
+            play(&mut t);
+        }
+        if let Some(wish) = first {
+            assert_eq!(t.desk.load(0, wish, Ok(wrong)), Ok(false));
+            assert_eq!(t.deck(0)["id"], "old", "it never comes onto the deck");
+        }
+        drop(one);
+        assert_eq!(songs(&t.run(0.2)), (false, false));
+        if late {
+            play(&mut t);
+        }
+        let wish = t.desk.wish(0, Some(&right.0)).unwrap();
+        assert_eq!(t.desk.load(0, wish, Ok(right)), Ok(true));
+        drop(two);
+        assert_eq!(songs(&t.run(0.3)), (false, true), "{found} {late}");
+    }
+    // The library doesn't have the second one. The song on the deck stays, and waits for its own Play.
+    let (mut t, first, wrong) = opening();
+    let load = Arc::new(());
+    t.desk.coming(0, Arc::downgrade(&load));
+    play(&mut t);
+    t.desk.wish(0, None).unwrap();
+    drop(load);
+    assert_eq!(t.desk.load(0, first, Ok(wrong)), Ok(false));
+    assert_eq!(songs(&t.run(0.5)), (false, false));
+    play(&mut t);
+    assert_eq!(songs(&t.run(0.3)), (true, false));
+}
+
 fn device_of(id: &str) -> Device {
     Device { id: id.into(), name: String::new(), channels: 2, default: false, place: Place::Unknown }
 }

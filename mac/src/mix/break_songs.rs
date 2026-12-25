@@ -319,7 +319,6 @@ fn b2_play_right_after_a_load_never_starts_the_old_song() {
 /// `tests/break_sound.py` shows it in the program: always, when the second load and Play come before the first song is open.
 /// That takes some milliseconds, and longer when a disk wakes up or when the song was written just before the library saw it.
 #[test]
-#[ignore = "open: with two loads after each other, the first song takes the Play that was meant for the second"]
 fn b7_play_after_two_loads_starts_the_second_song() {
     let mut t = Trial::new(&[SPEAKERS]);
     let (wrong, right) = (level("wrong", 5.0, 9000), level("right", 5.0, 3000));
@@ -336,7 +335,6 @@ fn b7_play_after_two_loads_starts_the_second_song() {
 
 /// A disk that has to wake up. Play, and nothing happens for more than a second. So Play again, and then the song is there.
 #[test]
-#[ignore = "open: the second Play during a slow load takes the first one back, though that one doesn't count any more"]
 fn b8_a_second_play_after_more_than_a_second_counts() {
     for (pause, starts) in [(0.3, false), (1.3, true)] {
         let mut t = Trial::new(&[SPEAKERS]);

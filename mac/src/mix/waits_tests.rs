@@ -45,38 +45,50 @@ fn ready(slow: Slow) -> Trial {
 #[test]
 fn f1_a_song_that_was_replaced_is_never_heard() {
     let mut wrong = Vec::new();
-    let mut replaced = 0;
+    let mut replaced = [0, 0];
     for slow in [Slow::No, Slow::Blocks, Slow::Clock] {
         for presses in [&["play"][..], &["cueDown"], &["cueDown", "cueUp"], &["play", "play"], &["seek", "play"]] {
-            for wait in (0..12).chain((12..100).step_by(8)) {
+            for (wait, chosen) in (0..12).chain((12..100).step_by(8)).flat_map(|n| [(n, true), (n, false)]) {
                 let mut t = ready(slow);
-                // The file was chosen before the press, and is open after it.
+                // The new song has no sound, so whatever is heard is the old one.
                 let (song, file) = sound("new", 1.0, silence);
-                let wish = t.desk.wish(0, Some(&song)).unwrap();
+                // It was chosen before the presses, or after them.
+                let early = chosen.then(|| t.desk.wish(0, Some(&song)).unwrap());
                 for press in presses {
-                    t.press(0, press, json!(2.0));
+                    let done = t.ask("mixPress", json!({"deck": 0, "press": press, "value": 2.0}));
+                    assert!(done.is_ok() || chosen && *press == "cueDown", "{done:?}");
                 }
                 let mut before = 0.0f32;
                 for number in 0..wait {
                     before = before.max(loudest(&short(&mut t, slow, number)));
                     t.desk.tick();
                 }
-                let done = t.desk.load(0, wish, Ok((song, file)));
+                let done = match early {
+                    Some(wish) => t.desk.load(0, wish, Ok((song, file))),
+                    None => t.desk.wish(0, Some(&song)).and_then(|wish| t.desk.load(0, wish, Ok((song, file)))),
+                };
                 if done == Ok(true) {
-                    replaced += 1;
+                    replaced[usize::from(chosen)] += 1;
                     let heard = loudest(&t.run(0.5)[0]);
-                    // What had begun before may fall for 10 ms.
-                    if heard > 0.0 && before == 0.0 || t.deck(0)["state"] != "paused" {
-                        wrong.push(format!("{slow:?}, {presses:?}, {wait} blocks: {heard} of the old song"));
+                    // What had begun before may fall for 10 ms. After the choice, nothing of the old song begins, and
+                    // only Play starts the new one.
+                    let starts = chosen && presses.iter().filter(|press| **press == "play").count() == 1;
+                    if heard > 0.0 && before == 0.0
+                        || chosen && before > 0.0
+                        || t.deck(0)["state"] != "paused" && !starts
+                    {
+                        wrong.push(format!("{slow:?}, {presses:?}, {wait} blocks, {chosen}: {before} and {heard}"));
                     }
                 } else {
+                    assert!(!chosen, "{done:?}");
                     assert_eq!(done, Err(playing(0)));
                     assert_eq!(t.deck(0)["id"], "old");
                 }
             }
         }
     }
-    assert!(replaced > 10, "only {replaced} songs were replaced");
+    println!("{replaced:?} songs were replaced: chosen after the presses, and before them");
+    assert!(replaced.iter().all(|n| *n > 10), "{replaced:?}");
     assert!(wrong.is_empty(), "{} times:\n{}", wrong.len(), wrong.join("\n"));
 }
 
@@ -110,7 +122,8 @@ fn f3_only_the_song_on_the_deck_is_heard_and_only_after_a_press() {
     for seed in 0..seeds(60) {
         let mut dice = Dice(4000 + seed);
         let mut t = Trial::new(&[SPEAKERS]);
-        let (mut armed, mut coming) = (false, None);
+        // Whether somebody pressed for the song on the deck, and for the one that opens.
+        let (mut armed, mut next, mut coming) = (false, false, None);
         // A song that was paused falls for 10 ms, and the mixer makes everything 1.5 ms later. A new one can come meanwhile.
         let mut falls = 0;
         // Which side of 0 the song on the deck is on.
@@ -118,21 +131,24 @@ fn f3_only_the_song_on_the_deck_is_heard_and_only_after_a_press() {
         let mut log = Vec::new();
         for step in 0..400 {
             match dice.next(12) {
-                0 | 1 => armed |= t.ask("mixPress", json!({"deck": 0, "press": "play"})).is_ok(),
+                0 | 1 => {
+                    let pressed = t.ask("mixPress", json!({"deck": 0, "press": "play"})).is_ok();
+                    *if coming.is_some() { &mut next } else { &mut armed } |= pressed;
+                }
                 2 => armed |= t.ask("mixPress", json!({"deck": 0, "press": "cueDown"})).is_ok(),
                 3 => t.press(0, "cueUp", Value::Null),
                 4 | 5 => {
                     let new = -side;
                     let (song, file) = sound("n", 0.2, |_| (new * 20_000.0) as i16);
                     if let Ok(wish) = t.desk.wish(0, Some(&song)) {
-                        coming = Some((wish, song, file));
+                        (coming, next) = (Some((wish, song, file)), false);
                     }
                 }
                 6 | 7 => {
                     if let Some((wish, song, file)) = coming.take()
                         && t.desk.load(0, wish, Ok((song, file))) == Ok(true)
                     {
-                        (side, falls, armed) = (-side, RATE * 12 / 1000, false);
+                        (side, falls, armed) = (-side, RATE * 12 / 1000, next);
                         loads += 1;
                         log.push(format!("{step}: load"));
                     }
@@ -142,7 +158,7 @@ fn f3_only_the_song_on_the_deck_is_heard_and_only_after_a_press() {
                     wait_for_a_look(&mut t);
                     t.plug(&[SPEAKERS]);
                     t.choose("speakers");
-                    (armed, falls) = (false, 0);
+                    (armed, next, falls) = (false, false, 0);
                     log.push(format!("{step}: lost"));
                 }
                 9 if dice.next(4) == 0 => drop(t.sleep()),

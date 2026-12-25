@@ -445,6 +445,7 @@ fn h9_every_message_gets_its_answer() {
         let (number, wish) = next("mixHear", json!({"id": id}));
         (number, mix.coming(wish))
     });
+    assert_eq!([mix.replaced(&one), mix.replaced(&two)], [true, false]);
     mix.song(one, found(&path, "x"));
     mix.song(two, found(&path, "y"));
     assert_eq!([first, second].map(|n| answer(n)["result"].clone()), [json!(false), json!(true)]);

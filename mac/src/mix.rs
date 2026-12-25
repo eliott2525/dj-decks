@@ -28,7 +28,7 @@ use deck_core::Track;
 use deck_decode::Decoding;
 use deck_live::Nanos;
 use decks_types::Grid;
-use desk::{Desk, Songs};
+use desk::{Desk, LIST, Songs};
 use serde_json::Value;
 use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
@@ -66,6 +66,8 @@ pub struct Mix {
     /// The presses of Play and Cue that are on their way to the decks.
     starts: Arc<AtomicIsize>,
     songs: Arc<Mutex<Songs>>,
+    /// The newest load for each deck, and the newest listen.
+    newest: Arc<Mutex<[Weak<()>; 3]>>,
 }
 
 /// Whether a deck can start with this.
@@ -88,11 +90,22 @@ fn deck(request: &Request) -> Result<usize, String> {
     at.map(|n| n as usize).ok_or_else(|| "Choose a deck.".into())
 }
 
+/// Where the song of a load or a listen goes: a deck, or [`LIST`].
+fn way(request: &Request) -> Option<usize> {
+    if request.op == "mixHear" { Some(LIST) } else { deck(request).ok() }
+}
+
 impl Mix {
     pub fn start() -> Self {
         let (asks, incoming) = mpsc::channel();
         let desk = Desk::new(Box::new(card::System));
-        let mix = Self { asks: asks.clone(), sounding: desk.sounding(), starts: Arc::default(), songs: desk.songs() };
+        let mix = Self {
+            asks: asks.clone(),
+            sounding: desk.sounding(),
+            starts: Arc::default(),
+            songs: desk.songs(),
+            newest: Arc::default(),
+        };
         let ended = Ended(mix.clone());
         thread::spawn(move || {
             // The desk goes first, and its card with it. Then the presses that still wait, so that none is counted later.
@@ -141,15 +154,20 @@ impl Mix {
     /// A load and a listen go to the library first. The desk hears of them at once, so that Play after a load never starts
     /// the song before, and nothing brings back a listen that has ended meanwhile.
     pub fn coming(&self, mut request: Request) -> Request {
+        let Some(way) = way(&request) else { return request };
         let wish = Arc::new(());
-        let ask = match (request.op.as_str(), deck(&request)) {
-            ("mixHear", _) => Ask::Asked(Arc::downgrade(&wish)),
-            (_, Ok(at)) => Ask::Coming(at, Arc::downgrade(&wish)),
-            _ => return request,
-        };
-        self.send(ask);
+        let newest = Arc::downgrade(&wish);
+        self.newest.lock().unwrap()[way] = newest.clone();
+        self.send(if way == LIST { Ask::Asked(newest) } else { Ask::Coming(way, newest) });
         request.coming = Some(wish);
         request
+    }
+
+    /// Whether a newer load of the same deck, or a newer listen, was asked for. The library doesn't have to look at the
+    /// file then: that can take long, and the newer one waits behind it.
+    pub fn replaced(&self, request: &Request) -> bool {
+        let (Some(way), Some(wish)) = (way(request), &request.coming) else { return false };
+        !self.newest.lock().unwrap()[way].ptr_eq(&Arc::downgrade(wish))
     }
 
     /// Called by the thread that also saves corrections, so none can fall between this and [`Mix::regrid`].
@@ -262,6 +280,11 @@ fn answer(desk: &mut Desk, ask: Ask, asks: &mpsc::Sender<Ask>, waiting: &AtomicI
             });
         }
         Ask::Song(request, found) => {
+            if let (Some(load), Ok(at)) = (&request.coming, deck(&request))
+                && !desk.newest(at, load)
+            {
+                return request.reply(Ok(Value::Bool(false)));
+            }
             let song = found.as_ref().ok().map(|(_, song)| song);
             let wish = deck(&request).and_then(|at| desk.wish(at, song));
             let (wish, (source, song)) = match wish.and_then(|wish| Ok((wish, found?))) {
