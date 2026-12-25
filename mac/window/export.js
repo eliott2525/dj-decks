@@ -132,7 +132,7 @@ app.part('export', () => {
   }
 
   // How far it is, in the sidebar and in the dialog. `whole` is null when nobody can say.
-  function say(far, more, whole = null) {
+  function say(far, more, whole = null, left = '') {
     text(words.firstChild, 'Copying')
     text(words.lastChild, far)
     for (const one of [line, sheet.line]) {
@@ -141,7 +141,7 @@ app.part('export', () => {
       one.style.setProperty('--is', whole)
       one.setAttribute('aria-valuenow', Math.round(whole * 100))
     }
-    sheet.far(far, more)
+    sheet.far(far + left, more)
   }
 
   function takeCopying({ stage, done, total, name, bytes, of }) {
@@ -159,7 +159,7 @@ app.part('export', () => {
     const whole = part * WRITING
     // The first songs say little about the others.
     const left = of && now - copy.began > 4000 && whole > .01 ? ' · ' + time((now - copy.began) / 1000 * (1 - whole) / whole) : ''
-    say(`${count(done + 1)} of ${songs(total)}`, name + left, whole)
+    say(`${count(done + 1)} of ${songs(total)}`, name, whole, left)
   }
 
   // The button of the sidebar and the one of the dialog do the same.
@@ -177,12 +177,14 @@ app.part('export', () => {
     if (copy.waits) return copy.waits()
     stopper(act.textContent, act.getAttribute('aria-label'), true)
     say('Stopping…', '')
-    app.call('cancel', { export: true }).catch(error => app.say(error.message))
+    // Before the program has it, there is nothing to cancel there.
+    if (copy.asked) app.call('cancel', { export: true }).catch(error => app.say(error.message))
   }
 
   // Music that is prepared now goes first, and the copy begins when that is done.
   async function begin(wanted) {
-    for (;;) {
+    while (!copy.cancelled) {
+      copy.asked = true
       try { return await app.call('exportStart', wanted) } catch (error) {
         if (!error.message.startsWith('Decks is still preparing')) throw error
       }
@@ -191,9 +193,9 @@ app.part('export', () => {
         copy.waits = next
         setTimeout(next, 1500)
       })
-      if (copy.cancelled) return { stopped: true, never: true }
       copy.waits = null
     }
+    return { stopped: true, never: true }
   }
 
   // `place` is what the program said about it, and `wish` what the owner wanted.
@@ -320,7 +322,7 @@ app.part('export', () => {
         <div><h2 id="sendwhat">What</h2><div class="ticks" role="group" aria-labelledby="sendwhat"></div></div>
         <div><h2 id="sendwhere">Where</h2><div class="where" role="radiogroup" aria-labelledby="sendwhere"></div><button class="folder" tabindex="0">Another folder…</button></div>
       </div><div class="plan" role="status"></div></div>
-      <div class="runs"><div class="job"><span class="cut" role="status"></span><small class="cut"></small>${bar()}</div></div>
+      <div class="runs"><div class="job"><span class="cut"></span><small class="cut"></small>${bar()}</div></div>
       <div class="end"></div>
       <footer><p></p></footer></dialog>`, document.body)
     const [head, choice, runs, over, foot] = root.children
@@ -362,7 +364,7 @@ app.part('export', () => {
       buttons.at(-1).classList.add('main')
       foot.replaceChildren(note, ...buttons)
       if (!isOpen()) root.showModal()
-      if (had && what !== 'choice') (buttons.findLast?.(one => !one.disabled) ?? buttons.filter(one => !one.disabled).at(-1)).focus()
+      if (had && what !== 'choice') buttons.filter(one => !one.disabled).at(-1)?.focus()
       return buttons
     }
 
@@ -394,7 +396,7 @@ app.part('export', () => {
       all = wish ? wish.all : app.open === 'all'
       keys = new Set(wish ? wish.keys : all ? [] : [app.open])
       touched = !!wish
-      goesOn = on && wish && !wish.inParts ? wish : null
+      goesOn = on && !wish.inParts && id && stick(id) ? wish : null
       folder = place = null
       to = id && stick(id) ? { id } : usable().length === 1 ? { id: usable()[0].id } : null
       go = draw('choice', 'Copy to a stick', 'The player reads this stick. Your own files stay as they are.', ['Cancel', close], ['Copy', () => copyNow(false), true])[1]

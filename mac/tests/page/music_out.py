@@ -192,6 +192,42 @@ def test_it_asks_again_when_more_would_go_than_before(page):
     assert len(asked(page, 'exportStart')) == 1
 
 
+def test_it_never_begins_on_another_stick(page):
+    plug(page)
+    page.evaluate('''() => {
+      const { exportStart } = pretend.answers
+      pretend.answers.exportStart = async args => ({ ...await exportStart(args), failed: ['Levan Crow · Late Fever'] }) }''')
+    begin(page, 'Closing')
+    panel = ended(page, 'MY STICK is ready')
+    expect(panel).to_contain_text('MY STICK is ready, without 1 song')
+    expect(panel).to_contain_text('Levan Crow · Late Fever')
+    page.evaluate('pretend.pull("MY STICK")')
+    plug(page, 'OTHER')
+    until(page, 'pretend.sticks[0].name === "OTHER"')
+    panel.get_by_role('button', name='Try these again').click()
+    panel = page.get_by_role('dialog', name='Copy to a stick')
+    expect(panel.get_by_role('radio', name='OTHER')).to_be_checked()
+    expect(panel.get_by_role('button', name=COPY)).to_be_enabled()
+    page.wait_for_timeout(200)
+    assert len(asked(page, 'exportStart')) == 1
+
+
+def test_a_stop_before_it_has_begun(page):
+    # A playlist is still being saved, and the copy waits for that.
+    page.evaluate('''() => {
+      pretend.answers.playlistName = () => new Promise(done => { window.saved = () => done(pretend.answers.list()) }) }''')
+    plug(page)
+    panel = look(page, 'Warm-up')
+    expect(panel.get_by_role('button', name=COPY)).to_be_enabled()
+    page.evaluate('() => { app.change("playlistName", {id: "own2", name: "Last ones"}) }')
+    until(page, 'window.saved')
+    panel.get_by_role('button', name=COPY).click()
+    page.get_by_role('dialog', name='Copying to').get_by_role('button', name='Stop').click()
+    page.evaluate('saved()')
+    expect(page.locator('#say')).to_contain_text('Stopped. MY STICK is as it was before.')
+    assert asked(page, 'exportStart') == [] and asked(page, 'cancel') == []
+
+
 def test_too_full(page):
     plug(page, more='{free: 2e8}')
     panel = look(page, 'Everything from the last')
