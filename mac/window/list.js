@@ -10,18 +10,24 @@ app.part('list', () => {
   // How long the bars may be drawn in one picture, in milliseconds. The rest comes with the next one.
   const DRAW = 4
   const SORTS = { title: 'Title', artist: 'Artist', bpm: 'BPM', key: 'Key', added: 'Date added' }
-  const icon = path => `<svg viewBox="0 0 22 22" aria-hidden="true"><path d="${path}"/></svg>`
-  const PLAY = icon('M6 4l13 7-13 7z'), PAUSE = icon('M5 4h4v14H5zM13 4h4v14h-4z')
+  // Only a fault in the file, which the owner can't repair here.
+  const FAULTS = ['Cut short', 'Damaged audio', 'Analysis failed']
+  const solid = path => `<svg viewBox="0 0 22 22" aria-hidden="true"><path d="${path}"/></svg>`
+  const PLAY = solid('M6 4l13 7-13 7z'), PAUSE = solid('M5 4h4v14H5zM13 4h4v14h-4z')
+  const icon = path => `<svg class="icon" viewBox="0 0 22 22" aria-hidden="true"><path d="${path}"/></svg>`
+  const NOTE = 'M8 16V5l10-2v11M8 16a2.6 2.6 0 1 1-5 0 2.6 2.6 0 0 1 5 0ZM18 14a2.6 2.6 0 1 1-5 0 2.6 2.6 0 0 1 5 0Z'
+  const SIGNS = { true: 'M4 12l5 5 9-11', mixed: 'M5 11h12', plus: 'M11 5v12M5 11h12', false: '' }
 
   const music = document.getElementById('music')
   music.innerHTML = `<div id="bar"><h1 class="cut"></h1><span id="count"></span>
-      <button id="listStop" class="cut" hidden></button>
-      <button id="listSort" aria-haspopup="menu"></button>
+      <button id="listCheck" aria-pressed="false" title="Songs that Decks isn’t sure about" hidden></button>
+      <button id="listAdd" class="opens" aria-haspopup="menu" aria-expanded="false" title="Add to a playlist (+)" hidden>Add to a playlist</button>
+      <button id="listStop" class="main cut" hidden></button>
+      <button id="listSort" class="quiet opens" aria-haspopup="menu" aria-expanded="false"></button>
       <div id="listLook" class="seg" role="group" aria-label="Show as"><button data-look="list">List</button><button data-look="covers">Covers</button></div>
       <input id="search" type="search" placeholder="Search title or artist" aria-label="Search title or artist" autocomplete="off" spellcheck="false"></div>
-    <div id="list" tabindex="0" role="listbox" aria-multiselectable="true" aria-label="Songs"><div id="sheet"><i id="listInsert" hidden></i></div></div>
-    <p id="listNone" hidden></p>
-    <div id="listMenu" role="menu" tabindex="-1" hidden></div>`
+    <div id="list" tabindex="0" role="listbox" aria-multiselectable="true" aria-label="Songs"><div id="listNone" class="nothing" role="status" hidden>${icon(NOTE)}<h2></h2><p></p></div><div id="sheet"><i id="listInsert" hidden></i></div></div>
+    <div id="listMenu" class="menu" role="menu" tabindex="-1" hidden></div>`
   const $ = id => document.getElementById(id)
   const list = $('list'), sheet = $('sheet'), search = $('search'), menu = $('listMenu'), insert = $('listInsert')
   const title = music.querySelector('h1')
@@ -33,19 +39,19 @@ app.part('list', () => {
   // The songs that are shown. `items` has the number of each place in a playlist of the owner, or it is null. `names`
   // tells the rows apart, also when a song is there twice.
   let ids = [], items = null, names = []
-  // What these songs are the answer to: {open, words, by, down}.
+  // What these songs are the answer to: {open, words, by, down, check}.
   let shown = null
   let look = 'list'
   const sorts = new Map([['all', { by: 'added', down: false }]])
   const sorted = (open = app.open) => sorts.get(open) ?? { by: null, down: false }
   const own = () => app.playlist()?.kind === 'own'
   // Whether the rows are in the order of a playlist that the hand can change.
-  const movable = () => own() && !!items && !!shown && shown.open === app.open && !shown.words && !shown.by && !shown.down
+  const movable = () => own() && !!items && !!shown && shown.open === app.open && !shown.words && !shown.by && !shown.down && !shown.check
 
   let wanted = null, asking = null, turn = 0
 
   function find() {
-    const want = { open: app.open, words: search.value.trim(), ...sorted() }
+    const want = { open: app.open, words: search.value.trim(), check: checking, ...sorted() }
     if (!want.words && !want.by) {
       turn++
       wanted = null
@@ -88,6 +94,23 @@ app.part('list', () => {
     return { ids: places.map(n => found.ids[n]), items: found.items && places.map(n => found.items[n]) }
   }
 
+  // Only the songs that Decks isn't sure about. `unsure` is how many of them there are among all that were found.
+  let checking = false, unsure = 0, found = []
+  const doubted = id => {
+    const song = app.songs.get(id)
+    return !!song?.available && !!song.issues.length && song.waiting !== 'analysis' && !FAULTS.includes(song.review)
+  }
+  const countDoubts = () => { unsure = found.reduce((n, id) => n + doubted(id), 0) }
+  $('listCheck').onclick = () => {
+    checking = !checking
+    find()
+    list.focus({ preventScroll: true })
+  }
+
+  // The number of a row in the playlist of the owner, in any order.
+  let numbers = null
+  const rank = n => numbers ? numbers.get(items[n]) : n + 1
+
   function tellApart() {
     if (items) return items
     const seen = new Map()
@@ -102,12 +125,18 @@ app.part('list', () => {
   // Where the hand was in each playlist, for when it comes back.
   const places = new Map()
 
-  function take(want, found) {
+  function take(want, answer) {
     const before = shown, was = names, name = names[lead], held = names[anchor], from = lead, top = list.scrollTop
-    const same = before && ['open', 'words', 'by', 'down'].every(what => before[what] === want[what])
-    if (before && !before.words && !same) places.set(before.open, { name, top, touched })
-    ids = found.ids
-    items = found.items
+    const same = before && ['open', 'words', 'by', 'down', 'check'].every(what => before[what] === want[what])
+    if (before && !before.words && !before.check && !same) places.set(before.open, { name, top, touched })
+    found = answer.ids
+    countDoubts()
+    const only = want.check && found.map((id, n) => n).filter(n => doubted(found[n]))
+    ids = only ? only.map(n => found[n]) : found
+    items = only && answer.items ? only.map(n => answer.items[n]) : answer.items
+    numbers = own() && items && (want.words || want.by || want.check) ? new Map(app.playlist().items.map((item, n) => [item, n + 1])) : null
+    list.classList.toggle('own', own() && !!items)
+    list.classList.toggle('thousands', own() && app.playlist().ids.length > 999)
     names = tellApart()
     long = length()
     shown = want
@@ -131,8 +160,8 @@ app.part('list', () => {
       chosen = new Set(left.length && touched ? left : names.slice(at, at + 1))
     } else {
       // A song that the hand has chosen stays chosen in another order, and after the search.
-      const kept = before?.open === want.open && !want.words && touched
-      const back = !kept && !want.words && (before?.open !== want.open || before.words) ? places.get(want.open) : null
+      const kept = before?.open === want.open && !want.words && !want.check && touched
+      const back = !kept && !want.words && !want.check && (before?.open !== want.open || before.words || before.check) ? places.get(want.open) : null
       at = kept ? names.indexOf(name) : back ? names.indexOf(back.name) : -1
       touched = at >= 0 && (kept || back.touched)
       if (back) to = back.top
@@ -151,18 +180,26 @@ app.part('list', () => {
     const open = app.playlist(), many = chosen.size > 1
     text(title, open?.name ?? 'All music')
     title.title = open?.name ?? ''
-    let count = amount(ids.length)
-    if (open && ids.length && !shown?.words) count += ' · ' + long
-    if (many) count += ` · ${chosen.size.toLocaleString()} selected`
-    text($('count'), count)
+    text($('count'), many ? `${chosen.size.toLocaleString()} of ${ids.length.toLocaleString()} chosen`
+      : amount(ids.length) + (open && ids.length && !shown?.words && !shown?.check ? ' · ' + long : ''))
+    list.classList.toggle('several', many)
+    $('listAdd').hidden = !many
+    $('listCheck').hidden = !unsure && !checking
+    text($('listCheck'), unsure.toLocaleString() + ' to check')
+    $('listCheck').setAttribute('aria-pressed', checking)
     const { by, down } = sorted(), name = SORTS[by] ?? 'Playlist order'
     // New songs come first by themselves, so that arrow points down.
     text($('listSort'), by ? `${name} ${down !== (by === 'added') ? '↓' : '↑'}` : name)
     $('listSort').setAttribute('aria-label', `Order: ${name}`)
-    $('listNone').hidden = !!ids.length || !app.ready && !app.failed
-    text($('listNone'), app.failed ? 'The library didn’t open. ' + app.failed : shown?.words ? 'No song with these words.'
-      : !open ? 'Your songs appear here when you add music.'
-        : own() ? 'Drag songs here, or press + beside a song.' : 'There are no songs here.')
+    const none = $('listNone')
+    none.hidden = !!ids.length || !app.ready && !app.failed
+    const [head, more] = app.failed ? ['The library didn’t open', app.failed]
+      : shown?.words ? ['No song with these words', 'Press Escape to see all songs again.']
+        : shown?.check ? ['Nothing to check here', '']
+          : !open ? ['No songs yet', 'Your songs appear here when you add music.']
+            : own() ? ['No songs yet', 'Drag songs here, or press + next to a song.'] : ['No songs here', '']
+    text(none.querySelector('h2'), head)
+    text(none.querySelector('p'), more)
   }
 
   // How long all of them play.
@@ -194,14 +231,16 @@ app.part('list', () => {
   function make() {
     const covers = look === 'covers'
     const element = app.element(`<div class="${covers ? 'tile' : 'row'}" role="option">
+      ${covers ? '' : '<span class="place"></span>'}
       <div class="pic"><img class="cover" alt="" draggable="false" decoding="async"><button class="listen" tabindex="-1">${PLAY}</button>${covers ? '<em></em>' : ''}</div>
-      <div class="who"><b class="cut"></b><span class="cut"></span></div>
-      ${covers ? '' : '<div class="strip"><canvas></canvas><u hidden></u></div><span class="speed"></span><span class="tone"></span><span class="long"></span>'}
+      <div class="who"><b class="cut"></b><div class="under"><span class="cut"></span><button class="note" tabindex="-1"></button></div></div>
+      ${covers ? '' : '<div class="strip"><canvas></canvas><small hidden></small><u hidden></u></div><span class="speed"></span><span class="tone"></span><span class="long"></span>'}
       <div class="to"><button tabindex="-1" data-deck="0">A</button><button tabindex="-1" data-deck="1">B</button><button tabindex="-1" data-add aria-haspopup="menu" title="Add to a playlist (+)">+</button></div></div>`)
     const part = name => element.querySelector(name)
     const cell = {
       element, look, image: part('img'), listen: part('.listen'), hint: part('em'), title: part('b'), who: part('.who span'),
-      strip: part('.strip'), canvas: part('canvas'), line: part('u'), speed: part('.speed'), tone: part('.tone'), long: part('.long'),
+      note: part('.note'), place: part('.place'),
+      strip: part('.strip'), canvas: part('canvas'), waits: part('small'), line: part('u'), speed: part('.speed'), tone: part('.tone'), long: part('.long'),
       decks: element.querySelectorAll('[data-deck]'), add: part('[data-add]'), playing: null, picture: '', drawn: '',
     }
     element.cell = cell
@@ -243,13 +282,17 @@ app.part('list', () => {
     app.waves.want('list', look === 'list' ? near.filter(id => app.songs.get(id)?.waiting !== 'analysis') : [])
   }
 
-  // What isn't as it should be stands after the artist, in the same quiet words for the list and the covers.
+  // What a song still needs is a small label behind the artist.
   function trouble(song) {
-    if (!song.available) return 'file missing'
-    if (song.waiting === 'analysis' || (song.waiting && !song.grid)) return 'being prepared'
-    if (!song.grid && !song.key) return 'no beats, no key'
-    return !song.grid ? 'no beats found' : !song.key ? 'no key found' : ''
+    if (!song) return 'Not in the library any more'
+    if (!song.available) return 'File is missing'
+    if (song.waiting === 'analysis' || !song.issues.length) return ''
+    return { 'No beat grid': 'No beats', 'Analysis failed': 'Not prepared' }[song.review] ?? song.review ?? ''
   }
+  // The name of the song that the program works on now.
+  let working = ''
+  const waits = song => song?.waiting !== 'analysis' ? ''
+    : song.title === working || app.decks.some(on => on?.id === song.id) ? 'Preparing…' : 'Waiting'
 
   function fill(cell, n) {
     const id = ids[n], song = app.songs.get(id), { element } = cell
@@ -267,22 +310,31 @@ app.part('list', () => {
     element.id = 'song-' + n
     element.setAttribute('aria-posinset', n + 1)
     element.setAttribute('aria-setsize', ids.length)
-    const wrong = song ? trouble(song) : 'not in the library any more'
-    cell.words = [song?.title ?? 'Unknown song', [song?.artist || song?.album, wrong].filter(Boolean).join(' · ')]
+    const wrong = trouble(song), wait = waits(song)
+    cell.words = [song?.title ?? 'Unknown song', song?.artist || song?.album || '', wrong || wait]
     text(cell.title, cell.words[0])
     text(cell.who, cell.words[1])
+    text(cell.note, wrong || (cell.strip ? '' : wait))
+    cell.note.hidden = !cell.note.textContent
+    cell.note.classList.toggle('quiet', !wrong)
+    // The part for new music knows more about each song.
+    cell.note.disabled = !wrong || !song || !app.about
+    cell.note.title = [song?.available && song.issues.join(' '), !cell.note.disabled && '(⌘I)'].filter(Boolean).join(' ')
     cell.title.title = cell.words[0]
     cell.who.title = [song?.artist, song?.album].filter(Boolean).join(' · ')
     element.classList.toggle('gone', !song?.available)
     const bpm = song?.grid ? String(Math.round(song.grid.bpm)) : '–', key = song?.key ?? '–'
     if (cell.strip) {
+      if (own() && items) text(cell.place, (rank(n) ?? '').toLocaleString())
+      text(cell.waits, wait)
+      cell.waits.hidden = !wait
       text(cell.speed, bpm)
       text(cell.tone, key)
       text(cell.long, song ? app.clock(song.seconds) : '')
       cell.speed.classList.toggle('open', song?.waiting === 'model')
-      cell.speed.title = !song?.grid ? '' : song.waiting === 'model' ? 'Still listening for the first beat of the bar'
+      cell.speed.title = !song?.grid ? (song && !wait ? 'No beats found' : '') : song.waiting === 'model' ? 'Still listening for the first beat of the bar'
         : [+song.grid.bpm.toFixed(2) + ' BPM', ...song.issues].join(' · ')
-      cell.tone.title = song?.wheel ?? ''
+      cell.tone.title = song?.wheel ?? (song && !wait ? 'No key found' : '')
       strips.add(cell)
     } else {
       text(cell.hint, song?.grid || song?.key ? [song.grid && bpm, song.key].filter(Boolean).join(' · ') : '')
@@ -291,7 +343,7 @@ app.part('list', () => {
     cell.facts = [song?.grid && bpm + ' BPM', song?.key, song && app.clock(song.seconds)]
     cell.listen.disabled = cell.decks[0].disabled = cell.decks[1].disabled = !song?.available
     cell.decks.forEach((button, deck) => {
-      button.title = `Load on deck ${'AB'[deck]} (⇧${'←→'[deck]})`
+      button.title = song?.available ? `Load on deck ${'AB'[deck]} (⇧${'←→'[deck]})` : 'The file of this song is missing'
       button.setAttribute('aria-label', `Load ${cell.words[0]} on deck ${'AB'[deck]}`)
     })
     cell.add.setAttribute('aria-label', `Add ${cell.words[0]} to a playlist`)
@@ -315,7 +367,9 @@ app.part('list', () => {
     const { element, n, id } = cell, name = names[n], playing = heard() === id
     element.setAttribute('aria-selected', chosen.has(name))
     element.classList.toggle('lead', n === lead)
-    element.classList.toggle('many', n === lead && chosen.size > 1)
+    // Chosen songs that touch are one block.
+    element.classList.toggle('after', n > 0 && chosen.has(name) && chosen.has(names[n - 1]))
+    element.classList.toggle('before', chosen.has(name) && chosen.has(names[n + 1]))
     const there = ['A', 'B'].filter((_, deck) => app.decks[deck]?.id === id)
     cell.decks.forEach((button, deck) => {
       button.classList.toggle('in', app.decks[deck]?.id === id)
@@ -336,11 +390,11 @@ app.part('list', () => {
 
   function bars(cell) {
     const wave = app.waves.get(cell.id)
-    const now = [cell.id, !!wave?.data, cell.playing, wide].join()
+    const there = !!wave?.data && cell.waits.hidden, now = [cell.id, there, cell.playing, wide, list.className].join()
     if (cell.drawn === now) return
     cell.drawn = now
-    cell.canvas.style.visibility = wave?.data ? '' : 'hidden'
-    if (wave?.data) waves.bars(cell.canvas, wave)
+    cell.canvas.style.visibility = there ? '' : 'hidden'
+    if (there) waves.bars(cell.canvas, wave)
   }
 
   app.on('frame', at => {
@@ -411,7 +465,7 @@ app.part('list', () => {
     // Control and a click is the other button on a Mac, and its end never comes.
     if (!cell || event.button || event.ctrlKey) return
     press = { name: names[cell.n], x: event.clientX, y: event.clientY, alone: false }
-    if (event.target.closest('.to')) {
+    if (event.target.closest('.to, .note')) {
       if (!chosen.has(press.name)) choose(cell.n)
       return
     }
@@ -420,8 +474,11 @@ app.part('list', () => {
     // Several rows go into the hand together. Without a carry, the click chooses this one.
     else if (chosen.has(press.name) && chosen.size > 1) press.alone = true
     else choose(cell.n)
+    // Until the next press, the chosen rows are the songs in the hand.
+    list.classList.add('gives')
     app.carry(event, hand(cell.n))
   }
+  addEventListener('pointerdown', () => list.classList.remove('gives'), true)
   const still = event => press && Math.hypot(event.clientX - press.x, event.clientY - press.y) < 5
 
   // The keys stay with the list after a click on one of its buttons.
@@ -436,6 +493,7 @@ app.part('list', () => {
     if (event.shiftKey || event.metaKey) return
     if (button?.dataset.deck) load(+button.dataset.deck, cell.id)
     else if (button && 'add' in button.dataset) choice(button, hand(cell.n))
+    else if (button === cell.note) app.about(cell.id)
     else if (button) listen(cell.id)
     else if (strip && event.detail < 2) {
       const box = strip.getBoundingClientRect(), song = app.songs.get(cell.id)
@@ -521,28 +579,30 @@ app.part('list', () => {
       $('listStop').setAttribute('aria-label', 'Stop ' + name)
     }
   }
+  $('listAdd').onclick = event => choice(event.currentTarget, hand())
   $('listStop').onclick = () => { quiet(); list.focus({ preventScroll: true }) }
 
   /* ---------- a small menu ---------- */
 
-  // The button whose menu this same press has just closed. Its click must not open it again.
-  let shut = null, opener = null
+  // The button whose menu this same press has just closed. Its click must not open it again. `came` had the keys before.
+  let shut = null, opener = null, came = null
 
-  // `near` is a button, or a place {x, y}. Each row is {name, tick, run}, or null for a line. `run` returning true keeps
-  // the menu open.
+  // `near` is a button, or a place {x, y}. Each row is {name, tick, run}, or null for a line. `tick` is true, false or
+  // 'mixed'. `run` returning true keeps the menu open.
   function popup(near, label, rows) {
     menu.setAttribute('aria-label', label)
     menu.replaceChildren(...rows.map(row => {
       if (!row) return app.element('<hr>')
-      const button = app.element('<button tabindex="-1"><i></i><span class="cut"></span></button>')
+      const button = app.element(`<button tabindex="-1">${icon(SIGNS[row.tick ?? row.sign ?? false])}<span class="cut"></span></button>`)
       button.setAttribute('role', 'tick' in row ? 'menuitemcheckbox' : 'menuitem')
-      if ('tick' in row) button.setAttribute('aria-checked', { '✓': 'true', '–': 'mixed' }[row.tick] ?? 'false')
-      button.firstChild.textContent = row.tick ?? row.sign ?? ''
+      if ('tick' in row) button.setAttribute('aria-checked', row.tick)
       button.lastChild.textContent = row.name
       button.onclick = () => { if (row.run(button) !== true) close() }
       return button
     }))
     opener = near instanceof Element ? near : null
+    opener?.setAttribute('aria-expanded', true)
+    came = document.activeElement
     menu.hidden = false
     const box = opener?.getBoundingClientRect() ?? { left: near.x, right: near.x, top: near.y, bottom: near.y - 6 }
     const { offsetWidth, offsetHeight } = menu
@@ -556,8 +616,9 @@ app.part('list', () => {
   function close(back = true) {
     if (menu.hidden) return
     menu.hidden = true
+    opener?.setAttribute('aria-expanded', false)
     opener = null
-    if (back) list.focus({ preventScroll: true })
+    if (back) (came?.closest('#bar button') ?? list).focus({ preventScroll: true })
   }
   const reopened = near => {
     const same = !!near && shut === near
@@ -597,8 +658,8 @@ app.part('list', () => {
     const now = sorted(), choices = Object.entries(SORTS)
     if (app.open !== 'all') choices.unshift([null, 'Playlist order'])
     const change = next => { sorts.set(app.open, next); find(); label() }
-    const rows = choices.map(([by, name]) => ({ name, tick: by === now.by ? '✓' : '', run: () => change({ by, down: false }) }))
-    if (now.by) rows.push(null, { name: 'Other way round', tick: now.down ? '✓' : '', run: () => change({ ...now, down: !now.down }) })
+    const rows = choices.map(([by, name]) => ({ name, tick: by === now.by, run: () => change({ by, down: false }) }))
+    if (now.by) rows.push(null, { name: 'Other way round', tick: now.down, run: () => change({ ...now, down: !now.down }) })
     popup(event.currentTarget, 'Order', rows)
   }
 
@@ -610,16 +671,18 @@ app.part('list', () => {
     const wanted = new Set(held.ids), lists = app.playlists.filter(one => one.kind === 'own')
     const rows = lists.map(({ key, name, ids }) => {
       const there = new Set(ids), n = [...wanted].filter(id => there.has(id)).length
-      const tick = n === wanted.size ? '✓' : n ? '–' : ''
-      return { name, tick, run() { tick === '✓' ? takeOut(key, held) : put(key, held) } }
+      const tick = n === wanted.size || (n ? 'mixed' : false)
+      return { name, tick, run() { tick === true ? takeOut(key, held) : put(key, held) } }
     })
-    rows.push({ name: 'New playlist', sign: '+', run: button => naming(button, held) })
+    if (rows.length) rows.push(null)
+    rows.push({ name: 'New playlist', sign: 'plus', run: button => naming(button, held) })
     if (all) {
       const only = held.ids.length === 1 && app.songs.get(held.ids[0])?.available ? held.ids[0] : null, first = []
       for (const deck of only === null ? [] : app.view === 'one' ? [0] : [0, 1]) {
         first.push({ name: 'Load on deck ' + 'AB'[deck], run() { load(deck, only) } })
       }
       if (held.items) first.push({ name: `Take out of “${app.playlist().name}”`, run() { remove(held) } })
+      if (held.ids.length === 1 && app.about && app.songs.has(held.ids[0])) first.push({ name: 'About this song', run() { app.about(held.ids[0]) } })
       if (first.length) rows.unshift(...first, null)
     }
     popup(near, `Add ${held.label} to a playlist`, rows)
@@ -691,6 +754,10 @@ app.part('list', () => {
     }).then(() => { if (app.open === id && movable()) reveal() }, () => {})
   }
 
+  // Why the hand can't move songs here now.
+  const fixed = () => shown?.words ? 'Clear the search to move songs.' : shown?.check ? 'Show all songs to move them.'
+    : 'Choose “Playlist order” to move songs by hand.'
+
   // One step with the keyboard. Rows that stand apart come together first.
   function step(by) {
     move(app.open, hand().items, (all, going) => {
@@ -701,8 +768,9 @@ app.part('list', () => {
 
   /* ---------- songs that are carried over the list ---------- */
 
-  // Where the hand is, and where the songs would go in.
-  let aim = null, moment = 0
+  // Where the hand is, and where the songs would go in. A hand on its way to a deck passes the edge in less than PASSING.
+  const PASSING = 160
+  let aim = null, moment = 0, since = 0
 
   function place() {
     const box = list.getBoundingClientRect(), { across, stepX, stepY } = grid, y = aim.y - box.top + list.scrollTop
@@ -724,10 +792,11 @@ app.part('list', () => {
   function scrollAlong(at) {
     const passed = Math.min(50, at - moment)
     moment = at
-    if (!aim?.sorts) return
+    if (!aim?.sorts) return void (since = at)
     const box = list.getBoundingClientRect(), zone = Math.min(48, box.height / 4)
     const over = aim.y < box.top + zone ? aim.y - box.top - zone : aim.y > box.bottom - zone ? aim.y - box.bottom + zone : 0
-    if (!over) return
+    if (!over) since = at
+    if (at - since < PASSING) return
     list.scrollTop += over / zone * passed * 1.2
     place()
   }
@@ -751,8 +820,9 @@ app.part('list', () => {
           const last = names[Math.min(n, names.length) - 1]
           move(id, load.items, all => to === null ? all.length : all.includes(to) ? all.indexOf(to) : all.indexOf(last) + 1)
         } else if (names[cellAt(event)?.n] !== press?.name) {
-          app.say(shown?.words ? 'Clear the search to move songs.' : 'Choose “Playlist order” to move songs by hand.')
+          app.say(fixed())
         }
+        if (!ordered) return false
       } else app.change('playlistAdd', { id, ids: load.ids, before: ordered ? to : null }).catch(() => {})
     },
   })
@@ -820,7 +890,7 @@ app.part('list', () => {
       const by = Math.sign(row ?? (covers ? side : 0) ?? 0)
       if (!by || shift || !own()) return false
       if (movable()) step(by)
-      else if (!event.repeat) app.say(shown?.words ? 'Clear the search to move songs.' : 'Choose “Playlist order” to move songs.')
+      else if (!event.repeat) app.say(fixed())
       return true
     }
     if (shift && side) {
@@ -865,7 +935,8 @@ app.part('list', () => {
         chosen = new Set(names)
         marks()
         label()
-      } else return
+      } else if (event.key.toLowerCase() === 'i' && !target && app.about && app.songs.has(ids[lead])) app.about(ids[lead])
+      else return
       return event.preventDefault()
     }
     if (target) return
@@ -906,13 +977,31 @@ app.part('list', () => {
   })
   app.on('open', () => {
     search.value = ''
+    checking = false
     find()
   })
   app.on('ready', label)
   app.on('view', () => { stopper() })
-  app.on('decks', marks)
+  // A song on a deck is prepared before the others.
+  const waiting = () => { for (const cell of cells.values()) if (app.songs.get(cell.id)?.waiting) fill(cell, cell.n) }
+  app.on('decks', () => { waiting(); marks() })
   app.on('loading', marks)
+  app.on('progress', news => {
+    if (news.name === working) return
+    working = news.name ?? ''
+    waiting()
+  })
+  // While Decks prepares, songs change all the time.
+  let counts = 0
   app.on('song', id => {
+    counts ||= setTimeout(() => {
+      counts = 0
+      const before = unsure
+      countDoubts()
+      if (checking && !unsure) checking = false
+      if (shown?.check && before !== unsure) find()
+      else label()
+    }, 250)
     each(id, cell => { cell.drawn = ''; fill(cell, cell.n) })
     if ([...cells.values()].some(cell => cell.id === id)) bring(Math.min(...cells.keys()), Math.max(...cells.keys()) + 1)
   })
