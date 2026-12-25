@@ -1,8 +1,11 @@
 use std::io::{self, Read, Seek, SeekFrom};
 use symphonia::core::io::MediaSource;
 
-/// SoX writes this size when it sends a WAV to another program and can't know the length.
-const SOX_UNKNOWN: u32 = 0x7fff_f000;
+/// Whether a program wrote this size because it couldn't know the length: it sent its sound to another one. SoX has a
+/// number of its own for a WAV, and one for an AIFF, which it makes a whole number of frames, with 8 bytes before them.
+fn is_unknown(size: u32) -> bool {
+    matches!(size, 0x7eff_ff00..=0x7f00_0100 | 0x7fff_f000 | u32::MAX)
+}
 
 /// Maximum chunks scanned before the sound when checking the sizes.
 const MAX_CHUNKS: usize = 64;
@@ -125,7 +128,7 @@ fn find_wav_patches(file: &mut impl MediaSource) -> [Option<Patch>; 2] {
     let Some((pos, size)) = sound else { return [(outer == 0).then_some((4, unknown)), None] };
     let end = pos + 8 + u64::from(size);
     // Only patch a zero `data` size when audio bytes actually follow the chunk header.
-    let no_size = (size == 0 || (size == SOX_UNKNOWN && end > file_len)) && pos + 8 < file_len;
+    let no_size = (size == 0 || is_unknown(size) && end > file_len) && pos + 8 < file_len;
     // Symphonia refuses a chunk that goes past the size of the whole file, and that one is a guess too. A program that adds
     // the length of its head to the largest number writes 35.
     let too_small = no_size || outer == 0 || 8 + u64::from(outer) < end;
@@ -137,11 +140,16 @@ fn find_aiff_patches(file: &mut impl MediaSource) -> ([Option<Patch>; 2], bool) 
     let found = find_sound(file, [b"FORM", b"SSND"], &[b"AIFF", b"AIFC"], u32::from_be_bytes);
     let Some(Found { file_len, outer, sound: Some((pos, size)) }) = found else { return ([None, None], false) };
     let there = file_len - pos - 8;
-    let cut = u64::from(size) > there;
-    let size = u64::from(size).min(there);
+    let too_long = u64::from(size) > there;
+    // The sound comes after 8 bytes of its chunk. A program that never came back to write the sizes leaves 0 there, or those of
+    // a file without any sound. When the size of the whole file is right, there is none.
+    let is_whole = (file_len..=file_len + 1).contains(&(8 + u64::from(outer)));
+    let no_size = size <= 8 && there > 8 && !is_whole || too_long && is_unknown(size);
+    let cut = too_long && !no_size;
+    let size = if no_size { there } else { u64::from(size).min(there) };
     let whole = pos + size;
     // With 8 more bytes than there are, Symphonia looks for one more chunk.
-    if !cut && (whole..file_len).contains(&u64::from(outer)) {
+    if !cut && !no_size && (whole..file_len).contains(&u64::from(outer)) {
         return ([None, None], false);
     }
     let patch = |at, size: u64| Some((at, u32::try_from(size).unwrap_or(u32::MAX).to_be_bytes()));

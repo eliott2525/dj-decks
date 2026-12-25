@@ -152,6 +152,55 @@ fn an_aiff_that_is_cut_plays_what_is_there() {
     }
 }
 
+/// A program that sends its sound to another one can't go back to write the sizes, and neither can a recorder that crashed. All
+/// of the sound is there, and nothing is cut.
+#[test]
+fn a_file_without_its_sizes_plays_whole() {
+    let frames = 44_100_u32;
+    let sound: Vec<u8> = (0..frames * 2).flat_map(|n| ((n * 37 % 20_000) as i16 + 1).to_be_bytes()).collect();
+    let bytes = frames * 4;
+    // The frames, the size of the sound and the size of all, as an AIFF says them.
+    let aiff = |frames: u32, sound_size: u32, all: u32| {
+        let mut file = aiff(2, 16, 0, &sound);
+        file[4..8].copy_from_slice(&all.to_be_bytes());
+        file[22..26].copy_from_slice(&frames.to_be_bytes());
+        file[42..46].copy_from_slice(&sound_size.to_be_bytes());
+        file
+    };
+    let wav = |size: u32, all: u32| {
+        let mut file = wav(2, 16, false, size, &sound);
+        file[4..8].copy_from_slice(&all.to_le_bytes());
+        file
+    };
+    let (sox, hour) = (0x7f00_0000_u32, 3600 * 44_100 * 4_u32);
+    for (name, file, cut) in [
+        ("AIFF, right", aiff(frames, 8 + bytes, 46 + bytes), false),
+        ("AIFF, 0", aiff(0, 0, 0), false),
+        ("AIFF, 0, with its frames", aiff(frames, 0, 0), false),
+        ("AIFF, as without sound", aiff(0, 8, 46), false),
+        ("AIFF, from SoX", aiff(sox / 4, 8 + sox, 46 + sox), false),
+        ("AIFF, from SoX with 24 bits", aiff(sox / 6, 8 + sox / 6 * 6, 46 + sox / 6 * 6), false),
+        ("AIFF, all bits", aiff(u32::MAX, u32::MAX, u32::MAX), false),
+        ("AIFF, twice as long", aiff(2 * frames, 8 + 2 * bytes, 46 + 2 * bytes), true),
+        ("AIFF, an hour", aiff(hour / 4, 8 + hour, 46 + hour), true),
+        ("WAV, right", wav(bytes, 36 + bytes), false),
+        ("WAV, 0", wav(0, 0), false),
+        ("WAV, as without sound", wav(0, 36), false),
+        ("WAV, the size of an AIFF from SoX", wav(sox, 36 + sox), false),
+        ("WAV, from SoX", wav(0x7fff_f000, 0x7fff_f024), false),
+        ("WAV, all bits", wav(u32::MAX, u32::MAX), false),
+        ("WAV, an hour", wav(hour, 36 + hour), true),
+    ] {
+        let (track, outcome) = read(file).unwrap_or_else(|why| panic!("{name}: {why}"));
+        assert_eq!((track.decoded(), outcome.cut), (u64::from(frames), cut), "{name}");
+    }
+    // One that has no sound, and a tag after it.
+    let mut empty = aiff(0, 8, 46 + 20);
+    empty.truncate(54);
+    empty.extend(b"ANNO\0\0\0\x0cabcdefghijkl");
+    assert!(read(empty).is_err());
+}
+
 /// Each byte of each head, with the values that break most: nothing, all, and the largest number with a sign and after it.
 #[test]
 fn any_byte_of_a_head_can_be_wrong() {
