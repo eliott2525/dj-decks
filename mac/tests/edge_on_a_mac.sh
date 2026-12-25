@@ -1,0 +1,189 @@
+#!/bin/bash
+# What only a real Mac can say about the window itself: the three buttons in the sidebar, the top edge that moves the
+# window, the menu, the smallest size, and the screen that is there again after a restart. The page is the real one with
+# the pretend program, so nothing in Rust is built. For the throwaway Macs of GitHub: edge_on_a_mac.sh PICTURES
+set -uo pipefail
+here=$(cd "$(dirname "$0")/.." && pwd)
+to=${1:?Give a folder for the pictures} missed=0
+if [[ ${GITHUB_ACTIONS:-} != true || ${RUNNER_ENVIRONMENT:-} != github-hosted || $(uname -s) != Darwin ]]; then
+    echo "Only for a throwaway Mac of GitHub. This would take over the screen and the mouse of the computer."
+    exit 1
+fi
+export TMPDIR=${TMPDIR:-/tmp}
+work=$(mktemp -d "$TMPDIR/edge.XXXXXX") && mkdir -p "$to"
+app=$work/Edge.app
+inside=$app/Contents said=$work/said.json
+mkdir -p "$inside/MacOS" "$inside/Resources"
+
+# The page says ten times a second what it knows, through the real way to the program.
+bash "$here/tests/try.sh" "$inside/Resources/ui" > /dev/null
+cat > "$inside/Resources/ui/report.js" <<'JS'
+const out = window.webkit.messageHandlers.library, middle = one => {
+  const box = one.getBoundingClientRect()
+  return [Math.round(box.x + box.width / 2), Math.round(box.y + box.height / 2)]
+}
+let presses = 0
+addEventListener('pointerdown', () => { presses++ }, true)
+setInterval(() => {
+  if (!window.pretend || typeof app === 'undefined' || !app.ready) return
+  const at = {}
+  for (const one of document.querySelectorAll('#screens button, #lists .item')) at[one.textContent.replace(/[\d,]+$/, '')] = middle(one)
+  const row = document.querySelector('.row')
+  if (row) at.song = middle(row)
+  out.postMessage(JSON.stringify({ view: app.view, open: app.open, size: [innerWidth, innerHeight], presses, at,
+    lists: app.playlists.map(one => [one.name, one.ids.length]), carrying: document.body.classList.contains('carrying'),
+    typing: document.activeElement.matches('input'), shell: pretend.shell }))
+}, 100)
+JS
+sed -i '' 's|<script src="pretend.js">|<script src="report.js"></script>&|' "$inside/Resources/ui/index.html"
+cat > "$work/program.m" <<OBJC
+#import <AppKit/AppKit.h>
+void decks_run(void);
+void decks_interrupt(void) {}
+void decks_request(const char *json, const char *folder) {
+    [[NSString stringWithUTF8String:json] writeToFile:@"$said" atomically:YES encoding:NSUTF8StringEncoding error:nil];
+}
+int main(void) {
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 2 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+        NSWindow *window = NSApp.mainWindow ?: NSApp.windows.firstObject;
+        NSMutableString *text = [NSMutableString string];
+        for (NSUInteger n = 0; n < 3; n++) {
+            NSView *button = [window standardWindowButton:n];
+            NSRect box = [button convertRect:button.bounds toView:nil];
+            [text appendFormat:@"%.1f %.1f  ", NSMidX(box), window.frame.size.height - NSMidY(box)];
+        }
+        [text writeToFile:@"$work/buttons" atomically:YES encoding:NSUTF8StringEncoding error:nil];
+    });
+    decks_run();
+}
+OBJC
+xcrun clang -fobjc-arc -fblocks -Wall -Wno-undeclared-selector -Werror ${EDGE_FLAGS:-} -o "$inside/MacOS/Decks" \
+    "$here/native/window.m" "$work/program.m" -framework AppKit -framework WebKit || exit 1
+sed 's/dj-decks.prep/dj-decks.edge/' "$here/native/Info.plist" > "$inside/Info.plist"
+cp "$here/native/Decks.icns" "$inside/Resources/"
+codesign --force --sign - "$app"
+
+# A mouse and keys, as a hand uses them. Places are in the window, from its top left.
+cat > "$work/hand.swift" <<'SWIFT'
+import AppKit
+let all = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] ?? []
+guard let mine = all.first(where: { $0[kCGWindowOwnerName as String] as? String == "Decks" && $0[kCGWindowLayer as String] as? Int == 0 }),
+      let box = mine[kCGWindowBounds as String] as? [String: Double] else { print("no window"); exit(1) }
+let words = CommandLine.arguments.dropFirst(), n = words.dropFirst().compactMap { Double($0) }
+func send(_ kind: CGEventType, _ x: Double, _ y: Double, _ clicks: Int64 = 1) {
+    let event = CGEvent(mouseEventSource: nil, mouseType: kind, mouseCursorPosition: CGPoint(x: box["X"]! + x, y: box["Y"]! + y), mouseButton: .left)
+    event?.setIntegerValueField(.mouseEventClickState, value: clicks)
+    event?.post(tap: .cghidEventTap)
+}
+switch words.first {
+case "window": print(mine[kCGWindowNumber as String]!, Int(box["X"]!), Int(box["Y"]!), Int(box["Width"]!), Int(box["Height"]!))
+case "click", "double":
+    send(.mouseMoved, n[0], n[1]); usleep(100_000)
+    for click in 1...(words.first == "double" ? 2 : 1) {
+        send(.leftMouseDown, n[0], n[1], Int64(click)); usleep(60_000)
+        send(.leftMouseUp, n[0], n[1], Int64(click)); usleep(60_000)
+    }
+case "drag", "carry":
+    send(.mouseMoved, n[0], n[1]); usleep(100_000)
+    send(.leftMouseDown, n[0], n[1]); usleep(120_000)
+    for step in 1...20 {
+        send(.leftMouseDragged, n[0] + (n[2] - n[0]) * Double(step) / 20, n[1] + (n[3] - n[1]) * Double(step) / 20)
+        usleep(16_000)
+    }
+    usleep(words.first == "carry" ? 1_500_000 : 150_000)
+    send(.leftMouseUp, n[2], n[3])
+case "key":
+    for down in [true, false] {
+        let event = CGEvent(keyboardEventSource: nil, virtualKey: CGKeyCode(n[0]), keyDown: down)
+        event?.flags = words.contains("command") ? .maskCommand : []
+        event?.post(tap: .cghidEventTap)
+        usleep(50_000)
+    }
+default: exit(2)
+}
+SWIFT
+xcrun swiftc -o "$work/hand" "$work/hand.swift" || exit 1
+hand() { "$work/hand" "$@"; }
+
+result() {
+    echo "RESULT: $1: $2"
+    [[ -n ${GITHUB_STEP_SUMMARY:-} ]] && echo "- $1: **$2**" >> "$GITHUB_STEP_SUMMARY"
+    if [[ $2 != yes* ]]; then
+        echo "::error title=The window on a Mac::$1: $2"
+        missed=1
+    fi
+}
+# The answer to a question about what the page said last, in Python: `s` is all of it.
+ask() { python3 -c "import json; s = json.load(open('$said')); print($1)" 2>&1; }
+# Whether it becomes true within three seconds.
+true_soon() {
+    for _ in $(seq 15); do
+        [[ $(ask "bool($1)") == True ]] && return
+        sleep 0.2
+    done
+    return 1
+}
+check() { if true_soon "$2"; then result "$1" yes; else result "$1" "NO: $(ask "{k: s[k] for k in s if k != 'at'}")"; fi; }
+at() { ask "'%d %d' % tuple(s['at']['$1'])"; }
+shot() { screencapture -x -o -l "$(hand window | cut -d' ' -f1)" "$to/$1.png"; }
+bounds() { hand window | cut -d' ' -f2-; }
+start() {
+    rm -f "$said"
+    open "$app"
+    for _ in $(seq 40); do [[ -s $said ]] && break; sleep 0.25; done
+    sleep 1.5
+}
+quit() {
+    osascript -e 'tell application "Decks" to quit'
+    for _ in $(seq 20); do pgrep -x Decks > /dev/null || return; sleep 0.25; done
+    pkill -x Decks
+    return 1
+}
+moved() {
+    local before after
+    before=$(bounds) && hand drag "$2" "$3" $(($2 + 40)) $(($3 + 60)) && sleep 0.6 && after=$(bounds)
+    echo "$1: from $before to $after"
+    [[ $(python3 -c "a, b = '$before'.split(), '$after'.split(); print(int(b[0]) - int(a[0]) == 40 and int(b[1]) - int(a[1]) == 60 and a[2:] == b[2:])") == "${4:-True}" ]]
+}
+
+system_profiler SPDisplaysDataType | grep -i resolution
+start
+if [[ ! -s $said ]]; then
+    screencapture -x "$to/nothing.png"
+    result "the page opens" NO
+    exit 1
+fi
+echo "Window: $(bounds). Page: $(ask "s['size']"). Middles of the three buttons, from the top left: $(cat "$work/buttons" 2>&1)"
+check "the page has the whole window, also under the title bar" "s['size'][1] == $(bounds | cut -d' ' -f4)"
+shot two
+if moved "the sidebar" 130 20; then result "the top of the sidebar moves the window" yes; else result "the top of the sidebar moves the window" NO; fi
+if moved "the top bar" 420 12; then result "the empty top bar moves the window" yes; else result "the empty top bar moves the window" NO; fi
+hand click $(at Library)
+check "a click on Library in the title bar opens it" "s['view'] == 'music'"
+if moved "the button" $(at Library) False; then result "a button in the title bar doesn’t move the window" yes; else result "a button in the title bar doesn’t move the window" NO; fi
+shot music
+hand key 18 command
+check "Command-1 shows one deck" "s['view'] == 'one'"
+shot one
+hand key 45 command
+check "Command-N begins a new playlist" "s['typing']"
+hand key 53
+check "Escape ends it" "not s['typing'] and len(s['lists']) == 6"
+hand carry $(at song) $(at Warm-up) &
+sleep 1.4 && shot carry
+wait
+check "a song in the hand of a Mac goes into a playlist" "dict(s['lists'])['Warm-up'] == 41"
+hand key 6 command
+check "Command-Z takes it out again, once" "dict(s['lists'])['Warm-up'] == 40 and dict(s['lists'])['Friday at the Cellar'] == 24"
+before=$(bounds)
+hand double 420 12
+sleep 1.5
+echo "A double click: from $before to $(bounds)"
+if [[ $before != "$(bounds)" ]]; then result "a double click on the top edge zooms" yes; else result "a double click on the top edge zooms" NO; fi
+shot zoomed
+if quit; then result "it quits" yes; else result "it quits" NO; fi
+start
+check "after a restart the same screen is there" "s['view'] == 'one'"
+echo "Window after the restart: $(bounds)"
+quit
+exit $missed
