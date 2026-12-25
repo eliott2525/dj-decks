@@ -54,6 +54,9 @@ setInterval(() => {
   const list = document.getElementById('list').getBoundingClientRect(), seen = Array.from(document.querySelectorAll('.row'), row => [row, row.getBoundingClientRect()])
     .filter(([, box]) => box.top >= list.top && box.bottom <= list.bottom).sort(([, a], [, b]) => a.top - b.top)
   if (seen.length) at.song = middle(seen[0][0])
+  // A place in the top edge with nothing to press near it.
+  const free = x => !document.elementFromPoint(x, 12)?.closest('button, input, select, label, canvas, a, [role], [tabindex], #say, #side')
+  for (let x = innerWidth - 40; x > 40 && !at.empty; x -= 20) if ([-40, -20, 0, 20, 40].every(n => free(x + n))) at.empty = [x, 12]
   const volume = document.querySelector('#sound [role=slider]')
   if (volume) at.volume = middle(volume)
   out.postMessage(JSON.stringify({ events, moves, volume: volume?.getAttribute('aria-valuenow'), view: app.view, open: app.open, size: [innerWidth, innerHeight], presses, at, rate,
@@ -235,8 +238,8 @@ if [[ -n ${EDGE_SHORT:-} ]]; then
     gesture "Library, let go in the page" hand drag $lx $ly $((lx - 60)) $((ly + 60))
     gesture "Library, let go by the edge" hand drag $lx $ly $((lx + 40)) $((ly + 60))
     gesture "the sidebar moves the window" hand drag 130 20 170 80
-    gesture "a zoom" hand double 1010 12; sleep 1
-    gesture "a zoom back" hand double 1010 12
+    gesture "a zoom" hand double $(at empty); sleep 1
+    gesture "a zoom back" hand double $(at empty)
     quit
     exit 0
 fi
@@ -245,7 +248,7 @@ rate "two decks"
 shot two
 if moved "the sidebar" 130 20; then result "the top of the sidebar moves the window" yes; else result "the top of the sidebar moves the window" NO; fi
 # Between the sound and the three screens, nothing is there to be pressed.
-if moved "the top bar" 1010 12; then result "the empty top bar moves the window" yes; else result "the empty top bar moves the window" NO; fi
+if moved "the top bar" $(at empty); then result "the empty top bar moves the window" yes; else result "the empty top bar moves the window" NO; fi
 hand click $(at Library)
 check "a click on Library in the title bar opens it" "s['view'] == 'music'"
 if moved "the button" $(at Library) still; then result "a button in the title bar doesn’t move the window" yes; else result "a button in the title bar doesn’t move the window" NO; fi
@@ -266,7 +269,7 @@ check "a song in the hand of a Mac goes into a playlist" "dict(s['lists'])['Warm
 hand key 6 command
 check "Command-Z takes it out again, once" "dict(s['lists'])['Warm-up'] == 40 and dict(s['lists'])['Friday at the Cellar'] == 24"
 before=$(bounds)
-hand double 1010 12
+hand double $(at empty)
 sleep 1.5
 echo "A double click: from $before to $(bounds)"
 if [[ $before != "$(bounds)" ]]; then result "a double click on the top edge zooms" yes; else result "a double click on the top edge zooms" NO; fi
