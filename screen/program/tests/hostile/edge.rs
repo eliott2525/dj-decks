@@ -575,3 +575,39 @@ fn the_drawn_wheel_does_the_same() {
     assert!((moved + TURN / 2.0 - STARTS).abs() < 0.003, "{moved}");
     assert_eq!((back.text("/deck/state"), back.yes("/deck/hand")), ("paused", false));
 }
+
+/// Slip and quantize are switches, so the edge goes on under them. Play then starts where the edge put the track, and Cue
+/// goes to the beat.
+#[test]
+fn a_switch_in_the_middle_of_a_turn_leaves_the_edge_alone() {
+    for (was, presses) in [(false, 1), (true, 1), (true, 2), (false, 2)] {
+        for rest in [0, 300] {
+            let mut card = paused_at(20.0);
+            if was {
+                card.deck.act(Act::Down(Button::Slip), card.now);
+                card.wait(100);
+            }
+            turn(&mut card, 0.5, 500);
+            for _ in 0..presses {
+                card.deck.act(Act::Down(Button::Slip), card.now);
+                turn(&mut card, 0.25, 250);
+            }
+            card.wait(rest);
+            let (place, now) = (card.place(), card.now);
+            let all = 20.0 + (0.5 + 0.25 * f64::from(presses)) * TURN - STARTS;
+            assert!((place - all).abs() < if rest == 0 { 0.03 } else { 0.0001 }, "{was} {presses}: {place}");
+            card.deck.act(Act::Down(Button::Play), card.now);
+            card.wait(1000);
+            let far = card.place() - place - (card.now - now) as f64 / SECOND as f64;
+            assert!(card.state() == State::Playing && far.abs() < 0.03, "slip {was}, {presses}, {rest}: {far}");
+        }
+    }
+    let mut card = paused_at(20.0);
+    turn(&mut card, 0.1, 200);
+    card.deck.act(Act::Down(Button::Quantize), card.now);
+    turn(&mut card, 0.1, 200);
+    card.tap(Button::Cue);
+    card.wait(300);
+    let status = card.deck.deck(card.now).0.status;
+    assert_eq!((status.cue, status.position), (20 * 44_100 + 22_050, 20.5 * 44_100.0));
+}
