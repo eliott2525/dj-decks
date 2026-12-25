@@ -82,7 +82,12 @@ fn wrong(seed: u64, minutes: f64, trouble: Trouble) -> Vec<String> {
                 off -= (off / l.long).round() * l.long;
             }
             looked += 1;
-            if off.abs() > 0.0015 && (off - before[n]).abs() > 0.0005 {
+            // Without slip, a deck goes on from where the hand lets go, and it takes some milliseconds to follow a hand. That
+            // stays until the DJ goes back to the cue point.
+            let back = last[n].iter().rposition(|step| matches!(step.what, Do::CueDown | Do::Load(_))).unwrap_or(0);
+            let hand = last[n][back..].iter().any(|step| matches!(step.what, Do::Scratch(..)));
+            let most = if hand { 0.0035 } else { 0.0015 };
+            if off.abs() > most && (off - before[n]).abs() > 0.0005 {
                 let steps = &last[n][last[n].len().saturating_sub(4)..];
                 wrong.push(format!("seed {seed}: {on:?} is {:.2} ms off at {:.3}, {steps:?}", off * 1000.0, world.now));
                 before[n] = off;
@@ -93,6 +98,7 @@ fn wrong(seed: u64, minutes: f64, trouble: Trouble) -> Vec<String> {
     wrong
 }
 
+/// Four sets of ten minutes, side by side. `PLAN_SEEDS=100` plays others.
 #[test]
 fn the_real_decks_are_where_the_plan_says() {
     let sets = [
