@@ -25,11 +25,13 @@ card-check: is the Behringer UMC404HD connected right, before anything loud is h
   card-check --pretend 7        the same, with mistake number 7
   card-check --mistakes         the list of mistakes, and which check finds each
 
-  --log FILE       where the log goes. Otherwise card-check.log, with a number when that exists
+  --log FILE       where the log goes. Otherwise a new file in the folder card-check of your home
   --sound FILE     also writes what the card played and heard into a sound file (.wav, 2 MB for each second)
   --block 128      frames in one block, 16 to 1024. A card that takes another number is refused
   --blocks 3       how many blocks the card has, for the outputs and for the inputs
   --other OUT IN   ANOTHER card, by its ALSA names (hw:...). Only for a test of this program
+
+To stop at any moment, also while a note plays: type stop, or press Ctrl-C.
 
 It ends with 0 when every check says yes, with 1 after a NO, and with 2 when it couldn't begin or wasn't finished.";
 
@@ -116,8 +118,12 @@ fn log_file(wanted: Option<&Path>) -> std::io::Result<(File, PathBuf)> {
     if let Some(path) = wanted {
         return Ok((File::create_new(path)?, path.into()));
     }
+    // Not in the current folder: that may be a public repo, and the log has what somebody typed.
+    let home = std::env::var_os("HOME").ok_or(std::io::Error::other("there is no home folder. See --log"))?;
+    let folder = Path::new(&home).join("card-check");
+    std::fs::create_dir_all(&folder)?;
     for n in 1..10_000 {
-        let path = PathBuf::from(if n == 1 { "card-check.log".into() } else { format!("card-check-{n}.log") });
+        let path = folder.join(if n == 1 { "card-check.log".into() } else { format!("card-check-{n}.log") });
         match File::create_new(&path) {
             Ok(file) => return Ok((file, path)),
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => (),
@@ -159,18 +165,19 @@ fn real(o: &Options) -> Result<Report, String> {
     let (signal, to) = (catch_signals(), stop.clone());
     std::thread::spawn(move || {
         while !signal() {
-            std::thread::sleep(std::time::Duration::from_millis(20));
+            std::thread::sleep(std::time::Duration::from_millis(5));
         }
         to.store(true, Ordering::Release);
     });
-    let mut desk = Threaded::new(Box::new(card), stop, first).map_err(|e| format!("No thread for the card: {e}"))?;
+    let mut desk =
+        Threaded::new(Box::new(card), stop.clone(), first).map_err(|e| format!("No thread for the card: {e}"))?;
     std::thread::sleep(std::time::Duration::from_millis(50));
     if !FIRST.load(Ordering::Acquire) {
         println!(
             "Linux doesn't serve this program first, because this user may not ask for it. It works, and a gap is more likely."
         );
     }
-    check(o, &mut desk, &mut Terminal::new())
+    check(o, &mut desk, &mut Terminal::new(stop))
 }
 
 #[cfg(not(all(feature = "alsa", target_os = "linux")))]

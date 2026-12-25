@@ -56,7 +56,7 @@ fn sides(s: &mut State, player: usize) {
 }
 
 fn first_cable(x: Socket) -> bool {
-    matches!(x, Socket::Out(_) | Socket::Player(0, _))
+    matches!(x, Socket::Out(_) | Socket::Main(_) | Socket::Player(0, _))
 }
 
 const ALWAYS: &[Id] = &Id::ALL;
@@ -86,7 +86,7 @@ pub const ALL: &[Mistake] = &[
     mistake("MIX a little away from its end, 30 dB get through", &[Mix], Some(Eyes), |s| s.mix = s.mix.max(-30.0)),
     mistake("MIX almost at its end, 45 dB get through", &[], Some(Eyes), |s| s.mix = s.mix.max(-45.0)),
     mistake("MIX also reaches the sockets of the room", &[Leak], None, |s| s.dirty = true),
-    mistake("MONO pressed", &[Mix], Some(Eyes), |s| s.mono = true),
+    mistake("MONO pressed", &[Mix, Leak], Some(Eyes), |s| s.mono = true),
     mistake("Left and right changed over at player A", &[PlayerA], None, |s| sides(s, 0)),
     mistake("Left and right changed over at player B", &[PlayerB], None, |s| sides(s, 1)),
     mistake("Cable 1 isn't in, or is broken", CABLE_1, None, |s| s.wires.retain(|w| !first_cable(w.0))),
@@ -94,6 +94,12 @@ pub const ALL: &[Mistake] = &[
     mistake("Cable 1 in PLAYBACK OUTPUTS B in place of A", &[Room, Leak, Mixer], None, |s| {
         change(s, |x| match x {
             Socket::Out(n @ 1..=2) => Socket::Out(n + 2),
+            x => x,
+        });
+    }),
+    mistake("Cable 1 in MAIN OUT in place of PLAYBACK OUTPUTS A", &[Leak], None, |s| {
+        change(s, |x| match x {
+            Socket::Out(n @ 1..=2) => Socket::Main(n - 1),
             x => x,
         });
     }),
@@ -134,7 +140,13 @@ pub const ALL: &[Mistake] = &[
     }),
     mistake("The card comes back with two outputs", &[CardGone], None, |s| s.outs_later = 2),
     mistake("The volume controls of Linux move while the card is away", &[CardGone], None, |s| {
-        s.volumes_later = vec!["Master 40%".into()];
+        s.volumes_later = vec![(0.0, vec!["Master 40%".into()])];
+    }),
+    mistake("Linux moves the volume controls 2 seconds after the card is back", &[CardGone], None, |s| {
+        s.volumes_later = vec![(2.0, vec!["Master 40%".into()])];
+    }),
+    mistake("Another program takes the card while it is away", &[CardGone], None, |s| {
+        s.refuses = Some("The outputs of hw:1,0 can't be opened. Another program may be using them".into());
     }),
 ];
 

@@ -3,7 +3,7 @@
 // Only for the clock's thread and for Ctrl-C at the end of this file.
 #![allow(unsafe_code)]
 
-use crate::card::{Card, Facts, Fault, Format, may_ask, took};
+use crate::card::{Card, Facts, Fault, Format, Volumes, may_ask, took};
 use crate::find::{USB, the_one};
 use crate::guard::Quiet;
 use crate::{FOUR, Nanos, RATE};
@@ -43,7 +43,7 @@ pub struct RealCard {
     facts: Facts,
     bytes_out: Vec<u8>,
     bytes_in: Vec<u8>,
-    gaps: [u64; 2],
+    gaps: u64,
     began: Instant,
 }
 
@@ -129,7 +129,7 @@ impl RealCard {
             blocks,
             ways: Some(ways),
             facts,
-            gaps: [0; 2],
+            gaps: 0,
             began: Instant::now(),
         };
         it.start().map_err(said("The card doesn't start"))?;
@@ -137,13 +137,13 @@ impl RealCard {
     }
 
     fn connect(which: &Which, block: usize, blocks: usize) -> Result<(Ways, Facts), String> {
-        let (out_name, in_name, name, usb, number) = match which {
+        let (out_name, in_name, name, usb) = match which {
             Which::Ours => {
                 let found = the_one(Path::new(CARDS), USB)?;
                 let hw = format!("hw:{},0", found.number);
-                (hw.clone(), hw, found.id, found.usb, Some(found.number))
+                (hw.clone(), hw, found.id, found.usb)
             }
-            Which::Other { out, into } => (out.clone(), into.clone(), format!("{out} and {into}"), String::new(), None),
+            Which::Other { out, into } => (out.clone(), into.clone(), format!("{out} and {into}"), String::new()),
         };
         let (out, outs, format) = one_way(&out_name, Direction::Playback, block, blocks)?;
         let (into, ins, same) = one_way(&in_name, Direction::Capture, block, blocks)?;
@@ -152,17 +152,7 @@ impl RealCard {
         }
         // Started together, both count the same frames, and the delay is the same each time.
         out.link(&into).map_err(said("The inputs and the outputs can't be started together"))?;
-        let facts = Facts {
-            name,
-            usb,
-            ins,
-            outs,
-            block,
-            blocks,
-            format,
-            volumes: number.map(volumes).unwrap_or_default(),
-            other: *which != Which::Ours,
-        };
+        let facts = Facts { name, usb, ins, outs, block, blocks, format, other: *which != Which::Ours };
         Ok((Ways { out, into }, facts))
     }
 
@@ -187,15 +177,11 @@ impl RealCard {
     /// What an error means. A gap is repaired at once, with silence.
     fn fault(&mut self) -> Fault {
         let states = self.ways.as_ref().map(|w| [w.out.state(), w.into.state()]);
-        let Some(states) = states.filter(|s| !s.contains(&State::Disconnected)) else { return self.gone() };
-        // The other direction stops too, because they are linked. Only the one that had the gap says XRun.
-        for (gaps, state) in self.gaps.iter_mut().zip(states) {
-            *gaps += u64::from(state == State::XRun);
+        if states.is_none_or(|s| s.contains(&State::Disconnected)) {
+            return self.gone();
         }
-        if !states.contains(&State::XRun) {
-            // Something else stopped it. It counts for both.
-            self.gaps = self.gaps.map(|x| x + 1);
-        }
+        // They are linked, so Linux stops both and says XRun of both. Whatever else stopped them counts too.
+        self.gaps += 1;
         match self.start() {
             Ok(()) => Fault::Gap,
             Err(_) => self.gone(),
@@ -239,7 +225,12 @@ impl Card for RealCard {
         let mut done = 0;
         while done < self.block {
             let Some(Ways { out, .. }) = &self.ways else { return Err(Fault::Gone) };
-            let went = out.io_bytes().writei(self.bytes_out.get(done * size..).unwrap_or_default());
+            // As above: when only the outputs stand still, a stop must not wait for them either.
+            let went = match out.wait(Some(PATIENCE)) {
+                Ok(true) => out.io_bytes().writei(self.bytes_out.get(done * size..).unwrap_or_default()),
+                Ok(false) => return Err(self.gone()),
+                Err(e) => Err(e),
+            };
             match went {
                 Ok(frames) => done += frames,
                 Err(_) => return Err(self.fault()),
@@ -248,22 +239,32 @@ impl Card for RealCard {
         Ok(())
     }
 
-    fn again(&mut self) -> bool {
+    fn again(&mut self) -> Result<(), String> {
         self.ways = None;
         std::thread::sleep(Duration::from_millis(200));
-        let Ok((ways, facts)) = Self::connect(&self.which, self.block, self.blocks) else { return false };
+        let (ways, facts) = Self::connect(&self.which, self.block, self.blocks)?;
         self.ways = Some(ways);
         self.bytes_out.resize(facts.outs * self.block * facts.format.bytes(), 0);
         self.bytes_in.resize(facts.ins * self.block * facts.format.bytes(), 0);
         self.facts = facts;
-        if self.start().is_err() {
+        self.start().map_err(|e| {
             self.ways = None;
-        }
-        self.ways.is_some()
+            format!("The card is there and doesn't start: {e}")
+        })
     }
 
-    fn gaps(&self) -> [u64; 2] {
+    fn gaps(&self) -> u64 {
         self.gaps
+    }
+
+    /// The card may have another number each time that it comes back.
+    fn volumes(&self) -> Volumes {
+        match self.which {
+            Which::Ours => {
+                Box::new(|| the_one(Path::new(CARDS), USB).map(|found| volumes(found.number)).unwrap_or_default())
+            }
+            Which::Other { .. } => Box::new(Vec::new),
+        }
     }
 
     fn now(&self) -> Nanos {

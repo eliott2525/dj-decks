@@ -1,6 +1,8 @@
 //! The person at the table: what they are asked, and what they answer.
 
-use std::io::{BufRead, Write};
+use std::io::{BufRead, BufReader, Read, Write};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 
 /// A socket that a cable starts from.
@@ -10,6 +12,8 @@ pub enum Socket {
     Out(usize),
     /// The two sides of `PHONES`: 0 is left.
     Phones(usize),
+    /// `MAIN OUT`, left and right: outputs 1 and 2, and what goes into the inputs when `MIX` lets it through.
+    Main(usize),
     /// A player and its side, both counted from 0.
     Player(usize, usize),
 }
@@ -55,7 +59,7 @@ impl Cables {
             Cables::None => "Nothing in any input, nothing in any output, and nothing in PHONES.",
             Cables::Room => {
                 "Cable 1 goes from PLAYBACK OUTPUTS A to INPUT 1 and 2. White is left: A left to INPUT 1, A right to INPUT 2. \
-                 Nothing else is plugged in, and nothing in PHONES."
+                 Not from MAIN OUT, which looks alike and also plays what goes into the inputs. Nothing else is plugged in, and nothing in PHONES."
             }
             Cables::RoomHigh => {
                 "Only at the inputs, move the two plugs of cable 1: from INPUT 1 to INPUT 3, and from INPUT 2 to INPUT 4."
@@ -65,7 +69,7 @@ impl Cables {
                  INPUT 3 and 4: left to 3, right to 4. This is the only thing that ever goes into PHONES here."
             }
             Cables::RoomAndPhones => {
-                "Cable 1 goes from PLAYBACK OUTPUTS A to INPUT 1 and 2: A left to 1, A right to 2. Cable 2 stays: from PHONES to \
+                "Cable 1 goes from PLAYBACK OUTPUTS A to INPUT 1 and 2: A left to 1, A right to 2. Not from MAIN OUT. Cable 2 stays: from PHONES to \
                  INPUT 3 and 4."
             }
             Cables::PlayerA => {
@@ -96,6 +100,8 @@ pub enum Mix {
     /// At its end marked PB.
     Playback,
     Middle,
+    /// At its other end, marked IN.
+    Input,
 }
 
 /// Where the knob `PHONES` is.
@@ -141,6 +147,7 @@ impl Setup {
             lines.push(match self.mix {
                 Mix::Playback => "Turn MIX to its end marked PB, until it stops.".into(),
                 Mix::Middle => "Turn MIX to its middle.".into(),
+                Mix::Input => "Turn MIX to its end marked IN, until it stops.".into(),
             });
         }
         if phones && self.phones == Knob::Middle {
@@ -189,8 +196,11 @@ pub enum Does {
     HasPlayer(usize),
     /// Plays a note on the players, in dB below the loudest: for each player, left and right. All others are silent.
     Notes([[Option<f64>; 2]; 2]),
-    /// Turns MIX slowly to its other end and back, while the note plays.
-    TurnMix,
+    /// Turns MIX slowly to its end marked IN while the note plays, and leaves it there. `again`: it is there already, and goes
+    /// to PB and back.
+    TurnMix {
+        again: bool,
+    },
     /// Pulls the cable of this player out of the card and puts it back, so many times.
     PullPlayer(usize, usize),
     SwitchOff(usize),
@@ -223,23 +233,30 @@ pub struct Terminal {
     lines: Receiver<String>,
 }
 
+/// Whether this line ends everything, whenever it is typed.
+pub fn is_stop(line: &str) -> bool {
+    ["stop", "quit"].contains(&line.trim().to_lowercase().as_str())
+}
+
 impl Terminal {
-    pub fn new() -> Self {
+    /// The word `stop` sets `stop` at once, and doesn't wait for a question: a sound may be playing.
+    pub fn new(stop: Arc<AtomicBool>) -> Self {
+        Self::with(std::io::stdin(), stop)
+    }
+
+    pub fn with(keys: impl Read + Send + 'static, stop: Arc<AtomicBool>) -> Self {
         let (to, lines) = channel();
         std::thread::spawn(move || {
-            for line in std::io::stdin().lock().lines().map_while(Result::ok) {
+            for line in BufReader::new(keys).lines().map_while(Result::ok) {
+                if is_stop(&line) {
+                    stop.store(true, Ordering::Release);
+                }
                 if to.send(line).is_err() {
                     break;
                 }
             }
         });
         Self { lines }
-    }
-}
-
-impl Default for Terminal {
-    fn default() -> Self {
-        Self::new()
     }
 }
 
@@ -264,6 +281,25 @@ impl Person for Terminal {
             Ok(line) => Some(Answer::Line(line.trim().to_string())),
             Err(TryRecvError::Empty) => None,
             Err(TryRecvError::Disconnected) => Some(Answer::Closed),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    #[test]
+    fn stop_is_heard_without_a_question_and_other_words_are_not_a_stop() {
+        for (typed, stops) in
+            [("stop\n", true), ("\n yes\n  Stop \n", true), ("QUIT\n", true), ("no\n\nstopp\n", false)]
+        {
+            let stop = Arc::new(AtomicBool::new(false));
+            let person = Terminal::with(typed.as_bytes(), stop.clone());
+            // Nobody asks. The channel closes when everything was read.
+            while person.lines.recv_timeout(Duration::from_secs(5)).is_ok() {}
+            assert_eq!(stop.load(Ordering::Acquire), stops, "{typed:?}");
         }
     }
 }

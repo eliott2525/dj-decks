@@ -17,7 +17,7 @@ cargo run --release -p mixer-card --features alsa              # some 20 minutes
 cargo run --release -p mixer-card --features alsa -- --hours 2 # the card runs alone for 2 hours, and every pull is done 20 times
 ```
 
-It says what to plug and which switch to set, and then waits for Enter. **No sound begins without an Enter.** To stop, type `stop` or press Ctrl-C: the note falls within 50 ms. After the first NO nothing is played any more, and it says in which order to put everything away.
+It says what to plug and which switch to set, and then waits for Enter. **No sound begins without Enter alone, after its question.** A word like `no` starts nothing. To stop, type `stop` or press Ctrl-C, at any moment, also while a note plays or the card runs alone for hours. With the usual blocks everything is silent 50 ms later. Longer or more blocks add what waits in them. After the first NO nothing is played any more, and it says in which order to put everything away.
 
 Without a card, `cargo run --release -p mixer-card -- --pretend` shows a whole run. `--pretend 7` makes mistake 7 of `--mistakes`.
 
@@ -30,11 +30,13 @@ Without a card, `cargo run --release -p mixer-card -- --pretend` shows a whole r
 | 3 | Do outputs 1 and 2 come out of `PLAYBACK OUTPUTS A`, and nothing else? How long is a sound on its way? | A to inputs 1 and 2, then to 3 and 4 |
 | 4 | Is `MIX` at its end? | B to 1 and 2, `PHONES` to 3 and 4 |
 | 5 | Does `PHONES` play outputs 3 and 4, and never the room? | The same |
-| 6 | Does turning `MIX` reach the room? Then 4 and 5 again | A to 1 and 2, `PHONES` to 3 and 4 |
-| mixer | Our real mixer plays two notes. Do a closed slider and the headphones stay out of the room? | The same |
+| mixer | Our real mixer plays two notes. Do a closed slider and the headphones stay out of the room? | A to 1 and 2, `PHONES` to 3 and 4 |
+| 6 | Does turning `MIX` reach the room? At the end `MIX` has to show that it was turned. Then 4 and 5 again | The same, and at the end those of 4 |
 | 7, 8 | Is each player on its own inputs, left on the left, and not too loud? | One player |
 | 9 | When one player goes, does the other play on? | Both players |
 | 10 | Does the card come back as the same card after its cables were pulled? Then 3 again | Both players |
+
+**`MAIN OUT` is never used.** Its sockets look like those of `PLAYBACK OUTPUTS A` and play the same, but the maker's guide says that `MIX` also lets the inputs through to them. A cable that is there by mistake shows only in check 6, so the map is only sure about `PLAYBACK OUTPUTS A` after that one.
 
 `--check 3` does only one of them. For 7 to 9 each player needs the notes that `--notes FOLDER` writes. Without players the program leaves these out and says so.
 
@@ -89,12 +91,13 @@ Each mistake was made on the pretended card, with each check on its own and a pe
 | MIX a little away from its end, 30 dB get through | 4, and by eye in 1 |
 | MIX almost at its end, 45 dB get through | **No program.** Only by eye in 1 |
 | MIX also reaches the sockets of the room | 6 |
-| MONO pressed | 4, and by eye in 1 |
+| MONO pressed | 4, 6, and by eye in 1 |
 | Left and right changed over at player A | 7 |
 | Left and right changed over at player B | 8 |
 | Cable 1 isn't in, or is broken | 3, 4, 5, 6, mixer, 7, 9, 10 |
 | Cable 2 isn't in, or PHONES gives nothing | 4, 5, 6, mixer, 8, 9, 10 |
 | Cable 1 in PLAYBACK OUTPUTS B in place of A | 3, 6, mixer |
+| Cable 1 in MAIN OUT in place of PLAYBACK OUTPUTS A | 6 |
 | Cable 2 in PLAYBACK OUTPUTS B in place of PHONES | 4 |
 | INST on one input | 3, 7, and by eye in 1 |
 | INST on all four | 3, 7, 8, and by eye in 1 |
@@ -120,12 +123,14 @@ Each mistake was made on the pretended card, with each check on its own and a pe
 | The card has outputs 1, 2 and 3, 4 changed over | 3, 4, 5, 6, mixer |
 | The card comes back with two outputs | 10 |
 | The volume controls of Linux move while the card is away | 10 |
+| Linux moves the volume controls 2 seconds after the card is back | 10 |
+| Another program takes the card while it is away | 10 |
 
 **What no program can find:** the ones marked in the table, a cable to the speakers, and how loud anything is for an ear. Checks 1 and 7 ask a person to look, and write the answer into the log.
 
 ## What is left afterwards
 
-`card-check.log` has one line for each second and for each change. Its first lines explain every word in it. `--sound FILE.wav` also writes twelve tracks: the four outputs as the card got them, the four inputs, and what the mixer would play from them.
+A log in the folder `card-check` of your home, a new file each time. It has one line for each second and for each change, and also what was typed. Its first lines explain every word in it. `--log FILE` puts it somewhere else. `--sound FILE.wav` also writes twelve tracks: the four outputs as the card got them, the four inputs, and what the mixer would play from them.
 
 ## What was tested
 
@@ -134,8 +139,11 @@ Nothing here was measured on a real card.
 **On the pretended card, in calculated time:**
 
 - A right card passes all checks. Its map is right, the room arrives at -37.0 dB, and the delay is found to the frame: 316, of which 256 wait in two blocks.
-- All 42 mistakes above, each with each of the 11 checks: 462 runs, and the table says what really happened. The five that no program can find pass the whole order of checks when nobody looks, and are found by a person who does.
+- All 46 mistakes above, each with each of the 11 checks: 506 runs, and the table says what really happened. The five that no program can find pass the whole order of checks when nobody looks, and are found by a person who does.
 - Nothing above -20 dB ever got to that card, in any run. The note has no step larger than its own wave: also when the program is stopped, when it panics, when the card goes and comes back, and with blocks from 64 to 1,024.
+- `stop`, typed at 36 moments while a sound rises, is steady or has played for a second: the last of it leaves the card 40 ms later at most, with three blocks of 128. In the long run the card stands still within 0.1 s.
+- The word `no` starts no sound in any check. No question about plugs comes while something still sounds.
+- When nobody turns `MIX` in check 6, it says NO.
 - The last stage was fed infinite and broken numbers and 640,000 random patterns of bits. Nothing above the limit left it.
 - Between two blocks no memory is reserved.
 
@@ -143,11 +151,11 @@ Nothing here was measured on a real card.
 
 - Each of the four outputs arrives on its own input at -20.0 dB, and the others get exactly 0.
 - The delay is the same after each start: 768 frames, four times out of four, with four blocks of 256.
-- When the program is late by 300 ms, a gap is counted for the outputs and for the inputs. The note ends and doesn't begin again, and the card goes on.
+- When the program is late by 300 ms, a gap is counted. Both directions are linked and stop together, so nobody can tell which one it was. The note ends and doesn't begin again, and the card goes on.
 - **On that rented machine, shared with others, three blocks of 128 were too few:** check 2 found gaps that really happened, after pauses of 12 ms. Three blocks of 256 had one gap in 33 seconds. Eight blocks of 128 and three of 512 ran 45 seconds without one. How a computer of our own does is not measured.
 - A card that is in use is refused with a sentence. `snd-aloop` isn't taken in place of the real one.
-- The program itself was run with typed answers: a check that passes, one that says NO, one without the word `silent`, and one that is stopped with Ctrl-C.
+- The program itself was run with typed answers: a check that passes, one that says NO, one without the word `silent`, one with `stop` while the note plays, and one that is stopped with Ctrl-C.
 
 On GitHub, [`mixer.yml`](../../.github/workflows/mixer.yml) makes the whole table with the tests of the mixer. Its job `card` does a whole pretended run and the part with ALSA. When its machine has no `snd-aloop`, it shows a warning, and that part was built and not run.
 
-**Not known before the real card is here:** whether three blocks of 128 run without a gap on the computer of the mixer, how loud `PHONES` is in its middle, whether `MIX` reaches the room, how quiet the inputs are, and how Linux shows the card after its cable was pulled.
+**Not known before the real card is here:** whether three blocks of 128 run without a gap on the computer of the mixer, how loud `PHONES` is in its middle, whether `MIX` reaches the room, how quiet the inputs are, how much one input hears of the one beside it (the pretended card has none of that, so checks 7 and 8 may say NO to a good card), and how Linux shows the card after its cable was pulled.

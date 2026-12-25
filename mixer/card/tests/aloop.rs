@@ -105,10 +105,10 @@ impl Card for Late {
     fn write(&mut self, out: Quiet<'_>) -> Result<(), Fault> {
         self.0.write(out)
     }
-    fn again(&mut self) -> bool {
+    fn again(&mut self) -> Result<(), String> {
         self.0.again()
     }
-    fn gaps(&self) -> [u64; 2] {
+    fn gaps(&self) -> u64 {
         self.0.gaps()
     }
     fn now(&self) -> u64 {
@@ -126,8 +126,8 @@ fn a_gap_is_counted_the_note_ends_and_the_card_goes_on() {
     wait(&mut desk, Playing::Note(1));
     late.store(true, Ordering::Release);
     let after = wait(&mut desk, Playing::Nothing);
-    println!("gaps {:?}, then {:?}, pause {} ms", before.gaps, after.gaps, after.pause / 1_000_000);
-    assert!(after.gaps[0] > before.gaps[0] || after.gaps[1] > before.gaps[1]);
+    println!("gaps {}, then {}, pause {} ms", before.gaps, after.gaps, after.pause / 1_000_000);
+    assert!(after.gaps > before.gaps);
     let later = window(&mut desk);
     assert!(later.blocks > after.blocks, "the card stands still");
     assert!(later.outs.iter().all(|s| s.peak == 0.0), "the note began again by itself");
@@ -172,6 +172,11 @@ fn program(arguments: &[&str], answers: &[&str], interrupt: bool) -> (Option<i32
         all.push(byte[0] as char);
         if all.ends_with("\n> ") {
             match answers.next() {
+                Some(&"Enter, then stop") => {
+                    writeln!(to).unwrap();
+                    std::thread::sleep(Duration::from_millis(1_300));
+                    writeln!(to, "stop").unwrap();
+                }
                 Some(line) => writeln!(to, "{line}").unwrap(),
                 None if interrupt => {
                     let _ = Command::new("kill").args(["-INT", &child.id().to_string()]).status();
@@ -187,7 +192,7 @@ fn program(arguments: &[&str], answers: &[&str], interrupt: bool) -> (Option<i32
     assert!(written.contains("NOT THE REAL ONE"));
     // Without the word it ends before the first measurement. Otherwise there is a line for each second.
     assert_eq!(written.contains("playing=nothing"), first == Some(&"silent"));
-    (code, all)
+    (code, all + &written)
 }
 
 #[test]
@@ -203,6 +208,11 @@ fn the_program_runs_from_its_first_question_to_its_last_line() {
     assert!(all.contains("NO. INPUT 1 hears -20.0 dB. Calculated were -37"), "{all}");
     // Without the word, nothing is played.
     assert_eq!(program(&["--check", "3"], &[""], false).0, Some(2));
+    // `stop` while the note plays. It doesn't wait for a question, and nothing is measured any more.
+    let (code, all) = program(&["--check", "3"], &["silent", "", "Enter, then stop"], false);
+    assert_eq!(code, Some(2));
+    assert!(all.contains("The program was stopped") && !all.contains("arrives"), "{all}");
+    assert!(all.contains("playing=note1") || all.contains("playing=changing in=-2"), "nothing played: {all}");
     // Ctrl-C at a question.
     let (code, all) = program(&["--check", "3"], &["silent"], true);
     assert_eq!(code, Some(2));

@@ -16,8 +16,10 @@ pub const LEVEL: f64 = LIMIT as f64 * 0.9999;
 /// The longest note. It ends by itself.
 pub const LONGEST: u64 = 25 * RATE as u64;
 
-/// How long a sound takes to rise and to fall: 50 ms. And when something is wrong: 5 ms.
-const FADE: f64 = 0.05 * RATE as f64;
+/// How long a sound takes to rise: 50 ms. And to fall: 30 ms. With the usual blocks, everything is then silent within 50 ms
+/// after a stop, also what still waits in the card. And when something is wrong: 5 ms.
+const RISE: f64 = 0.05 * RATE as f64;
+const FADE: f64 = 0.03 * RATE as f64;
 const QUICK: f64 = 0.005 * RATE as f64;
 
 /// From closed to open and back, without a corner.
@@ -29,7 +31,7 @@ pub struct Gate {
 
 impl Gate {
     pub fn open(&mut self) {
-        self.step = 1.0 / FADE;
+        self.step = 1.0 / RISE;
     }
 
     pub fn close(&mut self) {
@@ -146,7 +148,7 @@ mod tests {
             assert!(all.iter().all(|x| x.abs() < LIMIT));
             assert_eq!(all.last(), Some(&0.0));
             // A wave of this pitch and level changes by at most this much from one frame to the next, plus the fade.
-            let most = TAU * PITCHES[0] / f64::from(RATE) * LEVEL + 0.001 * LEVEL;
+            let most = TAU * PITCHES[0] / f64::from(RATE) * LEVEL + TAU / 4.0 / FADE * LEVEL;
             assert!(all.windows(2).all(|w| f64::from((w[1] - w[0]).abs()) <= most));
         }
     }

@@ -3,7 +3,7 @@
 //! The switches do what the maker's guide says. What the guide doesn't say is guessed: how loud `PHONES` is in the middle,
 //! how much is lost on the way through `MIX`, and a floor of -90 dB. **It knows nothing about a real card.**
 
-use crate::card::{Card, Facts, Fault, Format};
+use crate::card::{Card, Facts, Fault, Format, Volumes};
 use crate::find::USB;
 use crate::guard::Quiet;
 use crate::mistakes::Mistake;
@@ -70,7 +70,11 @@ pub struct State {
     pub volume_not_highest: bool,
     /// How many outputs it has when it comes back.
     pub outs_later: usize,
-    pub volumes_later: Vec<String>,
+    /// Where the volume controls of Linux stand when it is back, each with the seconds from then on. Before, there are none.
+    pub volumes_later: Vec<(f64, Vec<String>)>,
+    pub back_at: u64,
+    /// Why it can't be opened again when it is back.
+    pub refuses: Option<String>,
     /// What the players play, how fast their clocks are, and whether they are on.
     pub notes: [[Option<f64>; 2]; 2],
     pub ppm: [f64; 2],
@@ -110,6 +114,8 @@ impl Default for State {
             volume_not_highest: false,
             outs_later: FOUR,
             volumes_later: vec![],
+            back_at: 0,
+            refuses: None,
             notes: [[None; 2]; 2],
             ppm: [120.0, -300.0],
             on: [true; 2],
@@ -178,7 +184,7 @@ pub struct PretendCard {
     /// The inputs one frame ago: what goes through `MIX`.
     before: [f64; FOUR],
     last: [f32; FOUR],
-    gaps: [u64; 2],
+    gaps: u64,
     extra: Nanos,
     noise: u32,
 }
@@ -194,7 +200,6 @@ impl PretendCard {
             block,
             blocks,
             format: Format::S32,
-            volumes: vec![],
             other: true,
         };
         let mut it = Self {
@@ -203,7 +208,7 @@ impl PretendCard {
             queue: VecDeque::new(),
             before: [0.0; FOUR],
             last: [0.0; FOUR],
-            gaps: [0; 2],
+            gaps: 0,
             extra: 0,
             noise: 1,
         };
@@ -237,6 +242,8 @@ impl PretendCard {
         let volts = |socket: Socket| match socket {
             Socket::Out(n @ 1..=2) if s.dirty => played[n - 1] + direct(n - 1),
             Socket::Out(n) => played[n - 1],
+            // The guide says that MIX works on these sockets.
+            Socket::Main(side) => played[side] + direct(side),
             Socket::Phones(side) => {
                 let sound = match s.monitor {
                     Monitor::B => played[2 + side],
@@ -286,7 +293,7 @@ impl Card for PretendCard {
                 Act::Mix(x) => s.mix = x,
                 Act::Pause(long) => self.extra += long,
                 Act::Gap => {
-                    self.gaps = self.gaps.map(|x| x + 1);
+                    self.gaps += 1;
                     self.fill_queue();
                     return Err(Fault::Gap);
                 }
@@ -326,23 +333,36 @@ impl Card for PretendCard {
         Ok(())
     }
 
-    fn again(&mut self) -> bool {
+    fn again(&mut self) -> Result<(), String> {
         self.extra += 100_000_000;
         let table = self.table.clone();
-        let s = open(&table);
+        let mut s = open(&table);
         if s.dead || s.away {
-            return false;
+            return Err("It isn't plugged in".into());
         }
+        if let Some(why) = &s.refuses {
+            return Err(why.clone());
+        }
+        s.back_at = s.frame;
         self.facts.outs = s.outs_later;
-        self.facts.volumes.clone_from(&s.volumes_later);
         self.last = [0.0; FOUR];
         self.before = [0.0; FOUR];
         self.fill_queue();
-        true
+        Ok(())
     }
 
-    fn gaps(&self) -> [u64; 2] {
+    fn gaps(&self) -> u64 {
         self.gaps
+    }
+
+    fn volumes(&self) -> Volumes {
+        let table = self.table.clone();
+        Box::new(move || {
+            let s = open(&table);
+            let gone = (s.frame - s.back_at) as f64 / f64::from(RATE);
+            let now = s.volumes_later.iter().rfind(|(at, _)| s.back_at > 0 && *at <= gone);
+            now.map(|x| x.1.clone()).unwrap_or_default()
+        })
     }
 
     fn now(&self) -> Nanos {
@@ -361,6 +381,10 @@ pub struct PretendPerson {
     pending: Option<String>,
     /// The frame at which the answer comes.
     until: u64,
+    /// Where they think that MIX stands. They only touch it when they are told.
+    mix: Option<Mix>,
+    /// Whether they turn MIX when they are asked to turn it while a note plays.
+    pub turns: bool,
     /// Prints both sides of the talk.
     pub talks: bool,
     pub asked: Vec<Does>,
@@ -368,8 +392,18 @@ pub struct PretendPerson {
 
 impl PretendPerson {
     pub fn new(table: Table, mistake: Option<Mistake>) -> Self {
-        let it =
-            Self { table, mistake, looks: true, players: true, pending: None, until: 0, talks: false, asked: vec![] };
+        let it = Self {
+            table,
+            mistake,
+            looks: true,
+            players: true,
+            pending: None,
+            until: 0,
+            mix: None,
+            turns: true,
+            talks: false,
+            asked: vec![],
+        };
         let mut state = open(&it.table);
         it.err(&mut state);
         drop(state);
@@ -476,7 +510,9 @@ impl Person for PretendPerson {
             Does::Set(Setup { cables, monitor, mix, phones }) => {
                 s.wires = cables.wires();
                 s.monitor = monitor;
-                s.mix = if mix == Mix::Playback { f64::NEG_INFINITY } else { 0.0 };
+                if self.mix.replace(mix) != Some(mix) {
+                    s.mix = if mix == Mix::Playback { f64::NEG_INFINITY } else { 0.0 };
+                }
                 s.phones = if phones == Knob::Lowest { f64::NEG_INFINITY } else { PHONES_MIDDLE };
                 if cables == Cables::None {
                     s.notes = [[None; 2]; 2];
@@ -484,19 +520,15 @@ impl Person for PretendPerson {
                 self.err(&mut s);
             }
             Does::Notes(notes) => s.notes = notes,
-            Does::TurnMix => {
-                let end = s.mix;
-                for i in 0..16 {
-                    let x = if (4..10).contains(&i) {
-                        0.0
-                    } else {
-                        -60.0 + 15.0 * f64::from(if i < 4 { i } else { 13 - i })
-                    };
-                    s.script.push((now + second * (i as u64 + 1) / 2, Act::Mix(x)));
+            Does::TurnMix { again } => {
+                self.mix = Some(Mix::Input);
+                // Four seconds for each way, in steps of 15 dB.
+                let way = |i: u32| if i == 0 { f64::NEG_INFINITY } else { 15.0 * f64::from(i) - 60.0 };
+                let steps: Vec<u32> = if again { (0..=4).rev().chain(1..=4).collect() } else { (1..=4).collect() };
+                for (i, step) in steps.iter().enumerate().filter(|_| self.turns) {
+                    s.script.push((now + second * (i as u64 + 1), Act::Mix(way(*step))));
                 }
-                s.script.push((now + second * 9, Act::Mix(end)));
-                line = "yes".into();
-                long = second * 10;
+                long = second * (steps.len() as u64 + 3);
             }
             Does::PullPlayer(p, times) => {
                 for i in 0..times as u64 {

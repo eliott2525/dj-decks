@@ -24,11 +24,11 @@ impl Card for Silent {
     fn write(&mut self, _: Quiet<'_>) -> Result<(), Fault> {
         Ok(())
     }
-    fn again(&mut self) -> bool {
-        true
+    fn again(&mut self) -> Result<(), String> {
+        Ok(())
     }
-    fn gaps(&self) -> [u64; 2] {
-        [self.1 / 5_000; 2]
+    fn gaps(&self) -> u64 {
+        self.1 / 5_000
     }
     fn now(&self) -> u64 {
         self.1 * 128 * 1_000_000 / 48
@@ -45,7 +45,6 @@ fn nothing_is_reserved_between_two_blocks() {
         block: 128,
         blocks: 3,
         format: Format::S32,
-        volumes: vec![],
         other: true,
     };
     let (mut worker, link) = Worker::new(Box::new(Silent(facts, 0)), Arc::default());

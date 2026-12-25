@@ -128,8 +128,12 @@ fn after_the_first_no_nothing_is_played_any_more() {
     let wrong = ALL.iter().find(|m| m.name == "MIX also reaches the sockets of the room").unwrap();
     let it = run(quick(Id::everything()), Some(*wrong), blind);
     assert_eq!(it.report.no().map(|n| n.0), Some(Id::Leak));
-    assert_eq!(it.report.results.len(), 6);
-    assert!(matches!(it.asked.last(), Some(Does::TurnMix)), "it asked for more: {:?}", it.asked.last());
+    assert_eq!(it.report.results.len(), 7);
+    assert!(
+        matches!(it.asked.last(), Some(Does::TurnMix { again: false })),
+        "it asked for more: {:?}",
+        it.asked.last()
+    );
 }
 
 #[test]

@@ -25,7 +25,7 @@ const WHAT: &str = "\
 #           blocks    blocks that were made
 #           short     frames that the card asked for and didn't bring
 #           full      numbers at full volume that came in, for inputs 1 to 4
-#           gaps      gaps that the driver reported: for the outputs, and for the inputs
+#           gaps      gaps that the driver reported. A gap in one direction stops both, so this can't say which one it was
 #           pause     the longest pause between two blocks since the last line, in milliseconds
 #           playing   what this program plays
 #           in, peak  how loud inputs 1 to 4 are, and their largest number
@@ -100,7 +100,7 @@ impl Log {
             Playing::Changing => "changing".into(),
         };
         let mut line = format!(
-            "card={} losses={} outs={} blocks={} short={} full={} gaps={},{} pause={:.1} playing={playing} in={} peak={} at={} \
+            "card={} losses={} outs={} blocks={} short={} full={} gaps={} pause={:.1} playing={playing} in={} peak={} at={} \
              other={} out={} missed={},{}",
             w.view.card,
             w.view.losses,
@@ -108,8 +108,7 @@ impl Log {
             w.blocks,
             w.short,
             list(w.view.full.map(|x| x.to_string())),
-            w.gaps[0],
-            w.gaps[1],
+            w.gaps,
             w.pause as f64 / 1e6,
             levels(&w.ins, |s| s.loud),
             levels(&w.ins, |s| s.peak),

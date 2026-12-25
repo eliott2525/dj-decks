@@ -4,7 +4,7 @@
 use crate::card::Facts;
 use crate::desk::{Desk, Next};
 use crate::log::Log;
-use crate::person::{Answer, Cables, Does, Eye, Knob, Mix, Monitor, Person, Pull, Setup};
+use crate::person::{Answer, Cables, Does, Eye, Knob, Mix, Monitor, Person, Pull, Setup, is_stop};
 use crate::pretend::{GIVES, LINE};
 use crate::tone::{PATTERN, PITCHES, find_pattern};
 use crate::wav::Tape;
@@ -114,10 +114,10 @@ impl Id {
         }
     }
 
-    /// The whole order. The mixer has the same cables as check 6, so it comes right after it.
+    /// The whole order. The mixer has the same cables as check 6, which ends with those of check 4.
     pub fn everything() -> Vec<Id> {
         use Id::*;
-        vec![Eyes, Card, Room, Mix, Phones, Leak, Mixer, Mix, Phones, PlayerA, PlayerB, PlayerGone, CardGone, Room]
+        vec![Eyes, Card, Room, Mix, Phones, Mixer, Leak, Mix, Phones, PlayerA, PlayerB, PlayerGone, CardGone, Room]
     }
 }
 
@@ -229,7 +229,7 @@ impl Levels {
 struct Base {
     losses: u64,
     short: u64,
-    gaps: [u64; 2],
+    gaps: u64,
     full: [u64; FOUR],
 }
 
@@ -245,6 +245,8 @@ pub struct Bench<'a> {
     log: &'a mut Log,
     tape: Option<Tape>,
     first: Facts,
+    /// Where the volume controls of Linux stood at the beginning. They must not move on their own.
+    volumes: Vec<String>,
     setup: Option<Setup>,
     base: Base,
     windows: u64,
@@ -278,6 +280,7 @@ impl<'a> Bench<'a> {
             log,
             tape,
             first,
+            volumes: vec![],
             setup: None,
             base: Base::default(),
             windows: 0,
@@ -374,8 +377,7 @@ impl<'a> Bench<'a> {
             return no("The card was away and came back", cable);
         }
         if now.gaps != was.gaps {
-            let [out, into] = [0, 1].map(|i| now.gaps[i] - was.gaps[i]);
-            return no(format!("The driver reports gaps: {out} for the outputs, {into} for the inputs"), cable);
+            return no(format!("The driver reports gaps: {}", now.gaps - was.gaps), cable);
         }
         if now.short > was.short {
             return no(format!("The card left out {} frames", now.short - was.short), cable);
@@ -435,8 +437,8 @@ impl<'a> Bench<'a> {
             match self.person.answer() {
                 Some(Answer::Line(line)) => {
                     self.log.note("answer", if line.is_empty() { "(Enter)" } else { &line });
-                    let line = line.to_lowercase();
-                    if ["stop", "quit"].contains(&line.as_str()) {
+                    let line = line.trim().to_lowercase();
+                    if is_stop(&line) {
                         return Err(Stop::Quit("You stopped it.".into()));
                     }
                     return Ok(line);
@@ -450,6 +452,18 @@ impl<'a> Bench<'a> {
                 watch(&w)?;
             }
         }
+    }
+
+    /// Asks for Enter alone. Whoever types a word may mean no, so a word never goes on, and never starts a sound.
+    fn enter(&mut self, text: &str, does: Does) -> Done {
+        self.enter_and_watch(text, does, |_| Ok(()))
+    }
+
+    fn enter_and_watch(&mut self, text: &str, does: Does, mut watch: impl FnMut(&Window) -> Done) -> Done {
+        while !self.ask_and_watch(text, does, &mut watch)?.is_empty() {
+            self.say("Only Enter alone goes on, without a word. To end everything, type stop.");
+        }
+        Ok(())
     }
 
     /// Asks until the answer is one of these words.
@@ -474,10 +488,12 @@ impl<'a> Bench<'a> {
             let _ = writeln!(all, "  - {l}");
             all
         });
+        // Hands go to the plugs only after our last sound has ended.
+        self.wait_for(Playing::Nothing, 1)?;
         // When it ends in the middle, nobody knows how things stand.
         self.setup = None;
         self.hands = [true; FOUR];
-        self.ask(&format!("{text}When it is done, press Enter."), Does::Set(setup))?;
+        self.enter(&format!("{text}When it is done, press Enter."), Does::Set(setup))?;
         self.settle()?;
         self.setup = Some(setup);
         Ok(())
@@ -555,7 +571,7 @@ impl<'a> Bench<'a> {
     /// The note on one output, and what the inputs hear. It starts with a press, and it is over afterwards.
     fn note(&mut self, output: usize) -> Done<Vec<Window>> {
         self.quiet()?;
-        self.ask(
+        self.enter(
             &format!("Press Enter: a note on output {output}, for some seconds, {} dB below the loudest.", -NOTE),
             Does::Start,
         )?;
@@ -701,12 +717,10 @@ impl<'a> Bench<'a> {
         }
         if let Some(w) = self.last {
             self.say(&format!(
-                "The card made {} blocks. The longest pause between two of them was {:.1} ms. The driver reported {} gaps \
-                 for the outputs and {} for the inputs.",
+                "The card made {} blocks. The longest pause between two of them was {:.1} ms. The driver reported {} gaps.",
                 w.blocks,
                 self.longest as f64 / 1e6,
-                w.gaps[0],
-                w.gaps[1]
+                w.gaps
             ));
             if w.missed + w.unwritten > 0 {
                 self.say(&format!(
@@ -752,6 +766,7 @@ impl<'a> Bench<'a> {
         while self.windows <= BEGINNING {
             self.next()?;
         }
+        self.volumes = (self.desk.link().volumes)();
         Ok(())
     }
 
@@ -875,9 +890,7 @@ impl<'a> Bench<'a> {
         }
         let highest = highest.map(|x| format!("{x:.1}")).join(", ");
         self.say(&format!("  The loudest that inputs 1 to 4 heard: {highest} dB. No gap, and nothing missing."));
-        let volumes = &self.first.volumes;
-        let volumes = if volumes.is_empty() { "none".into() } else { volumes.join(", ") };
-        self.say(&format!("  Volume controls that Linux has for this card: {volumes}"));
+        self.say(&format!("  Volume controls that Linux has for this card: {}", names(&self.volumes)));
         Ok(())
     }
 
@@ -926,7 +939,7 @@ impl<'a> Bench<'a> {
     /// How long a sound is on its way: out of this program, through the card and the cable, and back.
     fn measure_delay(&mut self) -> Done {
         self.quiet()?;
-        self.ask(
+        self.enter(
             "Press Enter: a short noise on output 1, 0.02 seconds, to measure how late it comes back.",
             Does::Start,
         )?;
@@ -997,60 +1010,78 @@ impl<'a> Bench<'a> {
         })?;
         self.play(Id::Leak, 1, &[1])?;
         self.play(Id::Leak, 2, &[2])?;
-        for output in [3, 4] {
-            let before = self.play(Id::Leak, output, &[output])?;
-            self.quiet()?;
-            self.order(Order::Note { output, frames: u64::MAX })?;
-            self.wait_for(Playing::Note(output), 1)?;
-            let mut highest = [f64::NEG_INFINITY; 2];
-            let mut turned = 0;
-            let mut watch = |w: &Window| {
-                if w.playing != Playing::Note(output) {
-                    return Ok(());
-                }
-                turned += 1;
-                let level = w.ins.map(|s| db(s.at[0].into()));
-                for i in 0..2 {
-                    highest[i] = highest[i].max(level[i]);
-                    if level[i] > SILENT {
-                        return no(
-                            format!(
-                                "While MIX turns, output {output} reaches INPUT {}, so the room: {:.1} dB",
-                                i + 1,
-                                level[i]
-                            ),
-                            "In this card, MIX also reaches PLAYBACK OUTPUTS A. Then the room isn't clean, and the wiring of the \
-                             mixer has to change",
-                        );
-                    }
-                }
-                if (level[output - 1] - before[output - 1]).abs() > ALIKE {
+        let before = [self.play(Id::Leak, 3, &[3])?, self.play(Id::Leak, 4, &[4])?];
+        self.turn_mix(3, &before[0])?;
+        self.turn_mix(4, &before[1])?;
+        // With MONITOR on B nothing shows where MIX stands. On A, a note of output 3 only reaches PHONES through it.
+        self.say("  Now MIX has to show that it was turned. Leave it where it is.");
+        self.set(Setup { cables: Cables::BackAndPhones, monitor: Monitor::A, mix: Mix::Input, phones: Knob::Middle })?;
+        self.play(Id::Leak, 3, &[1, 3])?;
+        self.say("  It stands at IN, and it stood there while the notes played.");
+        Ok(())
+    }
+
+    /// The note plays while somebody turns `MIX`. The room must hear nothing of it.
+    fn turn_mix(&mut self, output: usize, before: &[f64; FOUR]) -> Done {
+        let again = self.setup.is_some_and(|s| s.mix == Mix::Input);
+        self.quiet()?;
+        self.enter(
+            &format!(
+                "Press Enter: a note on output {output}, for at most 25 seconds, {} dB below the loudest. Put your hand on MIX \
+                 first. You turn it while the note plays.",
+                -NOTE
+            ),
+            Does::Start,
+        )?;
+        self.order(Order::Note { output, frames: u64::MAX })?;
+        self.wait_for(Playing::Note(output), 1)?;
+        let mut highest = [f64::NEG_INFINITY; 2];
+        let mut turned = 0;
+        let mut watch = |w: &Window| {
+            if w.playing != Playing::Note(output) {
+                return Ok(());
+            }
+            turned += 1;
+            let level = w.ins.map(|s| db(s.at[0].into()));
+            for i in 0..2 {
+                highest[i] = highest[i].max(level[i]);
+                if level[i] > SILENT {
                     return no(
                         format!(
-                            "While MIX turns, the headphones change from {:.1} to {:.1} dB",
-                            before[output - 1],
-                            level[output - 1]
+                            "While MIX turns, output {output} reaches INPUT {}, so the room: {:.1} dB",
+                            i + 1,
+                            level[i]
                         ),
-                        "MONITOR isn't on B, or somebody turned PHONES",
+                        "Cable 1 is in MAIN OUT, and it belongs in PLAYBACK OUTPUTS A. If it is in A, then MIX reaches these \
+                         sockets too in this card: the room isn't clean, and the wiring of the mixer has to change",
                     );
                 }
-                Ok(())
-            };
-            let question = format!(
-                "The note plays on output {output} for at most 25 seconds. Turn MIX slowly to its other end, wait 3 seconds, and \
-                 turn it back to PB. Then type yes. If you couldn't do it, type no."
-            );
-            let line = self.ask_and_watch(&question, Does::TurnMix, &mut watch)?;
-            let still = self.last.is_some_and(|w| w.playing == Playing::Note(output));
-            self.order(Order::Silence)?;
-            if line != "yes" || !still || turned < 6 {
-                return Err(Stop::Quit("MIX wasn't turned while the note played. Do this check again.".into()));
             }
-            self.say(&format!(
-                "  While MIX turned, INPUT 1 had at most {:.1} dB and INPUT 2 {:.1} dB.",
-                highest[0], highest[1]
-            ));
+            if (level[output - 1] - before[output - 1]).abs() > ALIKE {
+                return no(
+                    format!(
+                        "While MIX turns, the headphones change from {:.1} to {:.1} dB",
+                        before[output - 1],
+                        level[output - 1]
+                    ),
+                    "MONITOR isn't on B, or somebody turned PHONES",
+                );
+            }
+            Ok(())
+        };
+        let way = if again { "back to PB, and then to IN again" } else { "to its other end, marked IN" };
+        let question = format!("Turn MIX slowly {way}, and leave it there. After 3 more seconds, press Enter.");
+        self.enter_and_watch(&question, Does::TurnMix { again }, &mut watch)?;
+        let still = self.last.is_some_and(|w| w.playing == Playing::Note(output));
+        self.order(Order::Silence)?;
+        if !still || turned < 6 {
+            return Err(Stop::Quit("The note was over before MIX was turned. Do this check again.".into()));
         }
+        self.setup = self.setup.map(|s| Setup { mix: Mix::Input, ..s });
+        self.say(&format!(
+            "  While MIX turned, INPUT 1 had at most {:.1} dB and INPUT 2 {:.1} dB.",
+            highest[0], highest[1]
+        ));
         Ok(())
     }
 
@@ -1071,7 +1102,7 @@ impl<'a> Bench<'a> {
         };
         self.quiet()?;
         turn([0.0; 2], [1.0, 0.0]);
-        self.ask(
+        self.enter(
             "Press Enter: our mixer plays two quiet notes for some 20 seconds, one for each player. The program moves its sliders \
              and its two Cue buttons.",
             Does::Start,
@@ -1208,7 +1239,7 @@ impl<'a> Bench<'a> {
                 let file = format!("{}-{word}{}.wav", name.to_lowercase(), if quieter > 0.0 { "-quiet" } else { "" });
                 let mut notes = [[None; 2]; 2];
                 notes[p][side] = Some(-quieter);
-                self.ask(&format!("Play {file} on player {name}. When it plays, press Enter."), Does::Notes(notes))?;
+                self.enter(&format!("Play {file} on player {name}. When it plays, press Enter."), Does::Notes(notes))?;
                 let windows = self.windows(2)?;
                 let level = Levels::at(&windows, p);
                 let what = format!("The {word} side of player {name}");
@@ -1259,7 +1290,7 @@ impl<'a> Bench<'a> {
     }
 
     fn all_notes_off(&mut self) -> Done {
-        self.ask(
+        self.enter(
             "Stop the note, and put every volume of the player at its lowest place. Then press Enter.",
             Does::Notes([[None; 2]; 2]),
         )?;
@@ -1309,8 +1340,8 @@ impl<'a> Bench<'a> {
                 "Pull both plugs of player {name} out of the card, wait 2 seconds, put them back, wait 2 seconds. {pulls} times. \
                  Then press Enter."
             );
-            self.ask_and_watch(&question, Does::PullPlayer(p, pulls), &mut watch)?;
-            self.ask_and_watch(
+            self.enter_and_watch(&question, Does::PullPlayer(p, pulls), &mut watch)?;
+            self.enter_and_watch(
                 &format!("Now switch player {name} off, or stop it the hard way. Then press Enter."),
                 Does::SwitchOff(p),
                 &mut watch,
@@ -1319,7 +1350,7 @@ impl<'a> Bench<'a> {
                 watch(&w)?;
             }
             let (ended, silent) = (ends.get(), gone.get());
-            self.ask_and_watch(
+            self.enter_and_watch(
                 &format!(
                     "Switch player {name} on again, and play {}-both-quiet.wav. Then press Enter.",
                     name.to_lowercase()
@@ -1353,7 +1384,7 @@ impl<'a> Bench<'a> {
             self.desk.link().listen.turn(Control::Slider(channel), 1.0);
         }
         let quiet = [Some(-20.0); 2];
-        self.ask(
+        self.enter(
             "Play a-both-quiet.wav on player A, and b-both-quiet.wav on player B. Turn their volumes down, but not to nothing. \
              When both play, press Enter.",
             Does::Notes([quiet; 2]),
@@ -1392,7 +1423,7 @@ impl<'a> Bench<'a> {
             self.back = None;
             self.may_go = true;
             self.hands = [true; FOUR];
-            self.ask(&format!("Pull out {what}. Then press Enter."), Does::PullOut(pull))?;
+            self.enter(&format!("Pull out {what}. Then press Enter."), Does::PullOut(pull))?;
             let windows = self.windows(2)?;
             let gone = windows.iter().any(|w| w.view.card != Card::Running);
             if gone && windows.iter().any(|w| w.view.card != Card::Running && w.view.levels.is_some()) {
@@ -1404,7 +1435,7 @@ impl<'a> Bench<'a> {
                     "It was another cable, or this is another card",
                 );
             }
-            self.ask(&format!("Put it back: {what}. Then press Enter."), Does::PutBack(pull))?;
+            self.enter(&format!("Put it back: {what}. Then press Enter."), Does::PutBack(pull))?;
             if gone {
                 let mut patience = 120;
                 while self.back.is_none() {
@@ -1412,10 +1443,10 @@ impl<'a> Bench<'a> {
                         patience -= 1;
                     }
                     if patience == 0 {
+                        let why = self.desk.link().why.lock().map(|w| w.clone()).unwrap_or_default();
                         return no(
                             "The card didn't come back within a minute",
-                            "Look at its supply, its lamp and its USB cable. If Linux shows the card, it gives other blocks now, \
-                             or fewer than four channels, and this program doesn't take it like that",
+                            format!("At the last try: {}", why.trim_end_matches('.')),
                         );
                     }
                 }
@@ -1461,13 +1492,11 @@ impl<'a> Bench<'a> {
                 "Pull it out, wait 10 seconds, and put it back. If it stays like this, the card or its cable is wrong",
             );
         }
-        if back.volumes != self.first.volumes {
+        // Read now, some seconds after it came back: Linux may first have to put them where they were.
+        let now = (self.desk.link().volumes)();
+        if now != self.volumes {
             return no(
-                format!(
-                    "The volume controls of Linux moved: {} before, {} now",
-                    self.first.volumes.join(", "),
-                    back.volumes.join(", ")
-                ),
+                format!("The volume controls of Linux moved. Before: {}. Now: {}", names(&self.volumes), names(&now)),
                 "Another program of this computer sets them. Switch it off",
             );
         }
@@ -1479,16 +1508,26 @@ impl<'a> Bench<'a> {
     }
 }
 
+fn names(volumes: &[String]) -> String {
+    if volumes.is_empty() { "none".into() } else { volumes.join(", ") }
+}
+
 /// The likely reason, from which inputs have the note.
 fn likely(check: Id, output: usize, moves: &[usize], got: [bool; FOUR]) -> &'static str {
     let has = |i: usize| got[i - 1];
     let other_side = |i: usize| if i % 2 == 1 { i + 1 } else { i - 1 };
     let missing = moves.iter().copied().find(|i| !has(*i));
-    if check == Id::Mix && output == 3 && has(4) {
+    // The end of check 6 sees MIX as check 4 does.
+    let sees_mix = check == Id::Mix || (check == Id::Leak && moves == [1, 3]);
+    if sees_mix && output == 3 && has(4) {
         return "The switch MONO is pressed";
     }
     if check == Id::Mix && output >= 3 && moves.len() == 1 && missing.is_none() {
         return "MIX isn't quite at its end PB. Turn it until it stops";
+    }
+    if check == Id::Leak && moves == [1, 3] && missing == Some(3) && has(1) {
+        return "MIX doesn't stand at IN, so nobody turned it while the notes played, and this check knows nothing about the \
+                room. Or MONITOR isn't on A";
     }
     if check == Id::Mix && missing == Some(3) && has(1) {
         return "This check can't see MIX on this card. Nobody turns anything up to make it pass: the plan stops here until \

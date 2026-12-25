@@ -88,10 +88,10 @@ impl Card for Breaks {
     fn write(&mut self, out: Quiet<'_>) -> Result<(), Fault> {
         self.0.write(out)
     }
-    fn again(&mut self) -> bool {
+    fn again(&mut self) -> Result<(), String> {
         self.0.again()
     }
-    fn gaps(&self) -> [u64; 2] {
+    fn gaps(&self) -> u64 {
         self.0.gaps()
     }
     fn now(&self) -> u64 {

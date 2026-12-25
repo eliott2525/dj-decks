@@ -102,8 +102,6 @@ pub struct Facts {
     pub block: usize,
     pub blocks: usize,
     pub format: Format,
-    /// Where the volume controls stand that Linux has for this card. They must not move on their own.
-    pub volumes: Vec<String>,
     /// Not the card that this program is for. Every page then says so.
     pub other: bool,
 }
@@ -137,6 +135,9 @@ pub enum Fault {
     Gone,
 }
 
+/// Reads where the volume controls stand that Linux has for this card. It takes its time, so never between two blocks.
+pub type Volumes = Box<dyn Fn() -> Vec<String> + Send>;
+
 /// One card with inputs and outputs that share a clock. It is used in turns: [`Card::read`], then [`Card::write`].
 pub trait Card: Send {
     fn facts(&self) -> &Facts;
@@ -147,11 +148,18 @@ pub trait Card: Send {
     /// Hands over the next block of the outputs.
     fn write(&mut self, out: Quiet<'_>) -> Result<(), Fault>;
 
-    /// After [`Fault::Gone`]: waits a moment and looks for the same card. It never takes another one.
-    fn again(&mut self) -> bool;
+    /// After [`Fault::Gone`]: waits a moment and looks for the same card. It never takes another one. When it can't be had, it
+    /// says why.
+    fn again(&mut self) -> Result<(), String>;
 
-    /// How many gaps the driver has reported: for the outputs, and for the inputs.
-    fn gaps(&self) -> [u64; 2];
+    /// How many gaps the driver has reported. The outputs and the inputs are linked, so a gap in one of them stops both, and
+    /// Linux says the same of both: nobody can tell which one it was.
+    fn gaps(&self) -> u64;
+
+    /// None, unless the card knows better.
+    fn volumes(&self) -> Volumes {
+        Box::new(Vec::new)
+    }
 
     /// A clock that never jumps back.
     fn now(&self) -> Nanos;

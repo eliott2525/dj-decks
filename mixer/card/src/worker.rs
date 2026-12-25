@@ -5,16 +5,16 @@
 
 #![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::indexing_slicing))]
 
-use crate::card::{Card, Facts, Fault};
+use crate::card::{Card, Facts, Fault, Volumes};
 use crate::guard::{Guard, Refused};
 use crate::measure::{Meters, PART, Sound, Table, WINDOW};
 use crate::tone::{Gate, LEVEL, LONGEST, Note, PATTERN, PITCHES, pattern, wave};
 use crate::{FOUR, Nanos, RATE};
 use mixer_core::{Control, Frame, SILENCE};
 use mixer_live::{Blocks, Feed, LiveMixer, Shared, Source, View, Watch, input};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, SyncSender, TrySendError, sync_channel};
+use std::sync::{Arc, Mutex};
 
 /// Longer than any block of any card that this program opens.
 const LONGEST_BLOCK: usize = 1024;
@@ -84,8 +84,8 @@ pub struct Window {
     pub view: View,
     pub blocks: u64,
     pub short: u64,
-    /// Gaps that the driver reported: outputs, inputs.
-    pub gaps: [u64; 2],
+    /// Gaps that the driver reported, for both directions together.
+    pub gaps: u64,
     /// The longest pause between two blocks in this window.
     pub pause: Nanos,
     pub refused: Option<Refused>,
@@ -143,6 +143,7 @@ pub struct Worker {
     orders: Receiver<Order>,
     events: SyncSender<Event>,
     stop: Arc<AtomicBool>,
+    why: Arc<Mutex<String>>,
 
     input: Vec<f32>,
     out: Vec<f32>,
@@ -172,6 +173,9 @@ pub struct Link {
     pub facts: Facts,
     /// When it is true, every sound falls and the worker ends.
     pub stop: Arc<AtomicBool>,
+    pub volumes: Volumes,
+    /// Why the card couldn't be opened again, at the last try.
+    pub why: Arc<Mutex<String>>,
 }
 
 /// The first four numbers of a frame.
@@ -195,7 +199,17 @@ impl Worker {
             it.turn(Control::Phones, 1.0);
         }
         let size = LONGEST_BLOCK * MOST_CHANNELS;
-        let ends = Link { orders, events, listen: shared.clone(), proof, facts: facts.clone(), stop: stop.clone() };
+        let why = Arc::<Mutex<String>>::default();
+        let ends = Link {
+            orders,
+            events,
+            listen: shared.clone(),
+            proof,
+            facts: facts.clone(),
+            stop: stop.clone(),
+            volumes: card.volumes(),
+            why: why.clone(),
+        };
         let it = Self {
             window_began: card.now(),
             card,
@@ -222,6 +236,7 @@ impl Worker {
             orders: orders_in,
             events: events_out,
             stop,
+            why,
             input: vec![0.0; size],
             out: vec![0.0; size],
             mix: vec![0.0; size],
@@ -370,11 +385,19 @@ impl Worker {
     }
 
     fn look_for_it(&mut self) {
-        if self.card.again() {
-            self.facts.clone_from(self.card.facts());
-            self.gone = false;
-            self.silent_for = 0;
-            self.keep(0, Event::Back(self.facts.clone()));
+        match self.card.again() {
+            Ok(()) => {
+                self.facts.clone_from(self.card.facts());
+                self.gone = false;
+                self.silent_for = 0;
+                self.keep(0, Event::Back(self.facts.clone()));
+            }
+            // There is no card now, so this may take its time.
+            Err(e) => {
+                if let Ok(mut why) = self.why.try_lock() {
+                    *why = e;
+                }
+            }
         }
         let now = self.card.now();
         if now.saturating_sub(self.window_began) >= 500_000_000 {
