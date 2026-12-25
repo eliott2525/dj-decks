@@ -359,9 +359,13 @@ jobs:
   # These build a small app of their own from the real window, so any Mac will do. The ones with Intel are free at once,
   # and the packed app needs the others.
   hands:
-    name: The hands on a Mac
+    name: The hands on a Mac, ${{ matrix.on }}
     if: ${{ startsWith(github.ref, 'refs/heads/export-check/mac/') && !contains(github.ref, '/old') }}
-    runs-on: macos-15-intel
+    strategy:
+      fail-fast: false
+      matrix:
+        on: [macos-15-intel, macos-26-intel]
+    runs-on: ${{ matrix.on }}
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v5
@@ -375,7 +379,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: ${{ !cancelled() }}
         with:
-          name: Mac-hands-pictures
+          name: Mac-hands-pictures-${{ matrix.on }}
           path: ${{ runner.temp }}/pictures
           retention-days: 7
           if-no-files-found: ignore

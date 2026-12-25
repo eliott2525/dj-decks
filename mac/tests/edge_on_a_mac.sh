@@ -179,13 +179,14 @@ quit() {
     pkill -x Decks
     return 1
 }
-# The window goes along with the hand. It starts a few points late, because the page is asked first.
+# The window goes along with the hand. It starts some points late, because the page is asked first: on a slow Mac with
+# macOS 26 the first time it went 43 of the 60.
 moved() {
     local before after
     before=$(bounds) && hand drag "$2" "$3" $(($2 + 40)) $(($3 + 60)) && sleep 0.6 && after=$(bounds)
     echo "$1: from $before to $after"
     if [[ ${4:-} == still ]]; then [[ $before == "$after" ]]; return; fi
-    [[ $(python3 -c "a, b = '$before'.split(), '$after'.split(); print(30 <= int(b[0]) - int(a[0]) <= 40 and 45 <= int(b[1]) - int(a[1]) <= 60 and a[2:] == b[2:])") == True ]]
+    [[ $(python3 -c "a, b = '$before'.split(), '$after'.split(); print(30 <= int(b[0]) - int(a[0]) <= 40 and 35 <= int(b[1]) - int(a[1]) <= 60 and a[2:] == b[2:])") == True ]]
 }
 
 hand screen
