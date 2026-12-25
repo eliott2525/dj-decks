@@ -6,6 +6,8 @@ pub enum Use {
     /// The small display.
     DisplayData,
     DisplayClock,
+    /// Low while the display must forget everything.
+    DisplayReset,
     /// A switch to ground, with a resistor to 3.3 V. Pressed is 0 V.
     Key(Key),
     TimeA,
@@ -60,7 +62,7 @@ pub const PINS: [Pin; 26] = [
     pin(6, 9, Use::Key(Key::Shorter), "BEAT ◀", PULL_UP),
     pin(7, 10, Use::Key(Key::Longer), "BEAT ▶", PULL_UP),
     pin(8, 11, Use::Free, "", ""),
-    pin(9, 12, Use::Free, "", ""),
+    pin(9, 12, Use::DisplayReset, "Display: reset", ""),
     pin(10, 14, Use::LightsClock, "Lights: clock", SERIES),
     pin(11, 15, Use::LightsData, "Lights: data", SERIES),
     pin(12, 16, Use::LightsLatch, "Lights: latch", SERIES),
@@ -91,6 +93,7 @@ pub const fn gp(is: Use) -> u8 {
             (Use::Answer(a), Use::Answer(b)) => a == b,
             (Use::DisplayData, Use::DisplayData)
             | (Use::DisplayClock, Use::DisplayClock)
+            | (Use::DisplayReset, Use::DisplayReset)
             | (Use::TimeA, Use::TimeA)
             | (Use::TimeB, Use::TimeB)
             | (Use::LightsClock, Use::LightsClock)

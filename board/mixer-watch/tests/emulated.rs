@@ -2,7 +2,33 @@
 //! workflow runs this with its place in EMULATED_MIXER_TAPE. What the lights show is checked in the script itself.
 use board_message::mixer::{Choice, Fault::*, Key::*, Knob, Message, News::*, Reader, *};
 use board_message::{Flags, Why};
+use board_mixer_watch::Display;
 use board_tapes::{Line, Tape, play};
+
+#[path = "bench/screen.rs"]
+#[allow(dead_code, reason = "each test uses a part of it")]
+mod screen;
+
+/// The dots that came out of the emulated chip are those that the same orders make here.
+#[test]
+#[ignore = "needs a tape from emulator/run-mixer.ts"]
+fn the_display_shows_what_it_must() {
+    let place = std::env::var("EMULATED_MIXER_TAPE").expect("EMULATED_MIXER_TAPE is the place of the tape");
+    let text = std::fs::read_to_string(format!("{place}.display")).unwrap();
+    let pictures: Vec<&str> = text.split("\n\n").map(|picture| picture.trim_end()).collect();
+    let choice = Choice { effect: 1, channel: 2 };
+    let orders = Orders { choice, beat: 4, tempo: 1280, time: 234, ..Orders::default() };
+    let right = [Some(orders), None].map(|told| {
+        let (mut display, mut screen) = (Display::default(), screen::Screen::new());
+        display.next(0, told.as_ref());
+        while let Some(byte) = display.next(100_000, told.as_ref()) {
+            screen.take(byte);
+        }
+        screen.picture()
+    });
+    println!("{}", pictures[0]);
+    assert!(pictures.len() == 2 && pictures.iter().zip(&right).all(|(is, right)| *is == right.trim_end()));
+}
 
 #[test]
 #[ignore = "needs a tape from emulator/run-mixer.ts"]
@@ -94,7 +120,7 @@ fn the_real_program_says_what_it_must() {
     assert!(begin.has(Flags::WHEEL) && !begin.has(Flags::HUNG));
     assert!(places.iter().all(|place| place.abs_diff(2048) <= 1), "{places:?}");
     for (at, ms) in
-        [(a, 100), (b, 160), (c, 342), (d, 362), (e, 382), (f, 430), (g, 452), (h, 540), (i, 660), (j, 700), (k, 800)]
+        [(a, 100), (b, 160), (c, 338), (d, 362), (e, 382), (f, 430), (g, 452), (h, 540), (i, 660), (j, 700), (k, 800)]
     {
         made(at, ms);
     }

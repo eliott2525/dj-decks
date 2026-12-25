@@ -5,6 +5,7 @@
 // EMULATOR is the folder `dist/cjs` of https://github.com/c1570/rp2350js. The workflow says how to get it.
 import { resolve } from 'node:path'
 
+// The pictures of the pretended display go into the same place, with `.display` behind the name.
 const [emulator, program, out] = process.argv.slice(2)
 if (!emulator || !program || !out) throw new Error('bun emulator/run-mixer.ts EMULATOR knobs.uf2 emulated-mixer.tape')
 const from = (path: string) => require(resolve(emulator, path))
@@ -108,18 +109,56 @@ chip.gpio[LIGHTS_LATCH].addListener((now: number) => {
 /** What an eye sees. */
 const shine = () => (chip.gpio[LIGHTS_OFF].value === 0 ? lit : 0n)
 
+// The display: an SSD1309 at the bus. It keeps its dots, in 8 strips of 128 columns.
+const screen = { there: true, message: [] as number[], dots: Array.from({ length: 8 }, () => Array(128).fill(0xa5)), strip: 0, column: 0, on: false, changed: 0, bytes: 0 }
+const bus = chip.i2c[0]
+bus.onConnect = (address: number) => {
+  if (address !== 0x3c) wrong(`nobody on the bus has the address ${address}`)
+  bus.completeConnect(screen.there)
+}
+bus.onWriteByte = (byte: number) => {
+  screen.message.push(byte)
+  screen.bytes++
+  bus.completeWrite(true)
+}
+bus.onStop = () => {
+  const [kind, ...rest] = screen.message.splice(0)
+  if (kind === 0x40) {
+    for (const dots of rest) {
+      screen.dots[screen.strip]![screen.column] = dots
+      screen.column = (screen.column + 1) % 128
+    }
+    screen.changed = nanos()
+  } else if (kind === 0) {
+    // Words before the first strip are checked in `mixer-watch/tests/display.rs`. Here only the place counts, and on.
+    if (rest.at(-1) === 0xaf) screen.on = true
+    if (rest.length === 3 && rest[0]! >> 4 === 0xb) [screen.strip, screen.column] = [rest[0]! & 7, rest[1]! | (rest[2]! & 15) << 4]
+  } else if (kind !== undefined) wrong(`${kind} says neither words nor dots`)
+  bus.completeStop()
+}
+const picture = () => Array.from({ length: 64 }, (_, y) => screen.dots[y >> 3]!.map((column) => (column >> (y & 7) & 1 ? '#' : '.')).join('')).join('\n') + '\n'
+const pictures: string[] = []
+const look = (what: string, since: number) => () => {
+  if (!screen.on) wrong('the display is off')
+  pictures.push(picture())
+  console.log(`The display shows ${what} ${((screen.changed - start) / MS - since).toFixed(1)} ms after the reason for it.`)
+}
+
 // How long each look takes, and how far apart two of them begin.
 let began = 0
 const looks: number[] = []
 let gaps = { least: Infinity, most: 0 }
+// The look in which the program hangs is ended by the watchdog, and doesn't count.
+let spoiled = false
 chip.gpio[BUSY].addListener((now: number) => {
   if (now === 1) {
+    spoiled = stuck
     if (start && began && nanos() - began < MS) {
       gaps.least = Math.min(gaps.least, nanos() - began)
       gaps.most = Math.max(gaps.most, nanos() - began)
     }
     began = nanos()
-  } else if (now === 0 && start) looks.push(nanos() - began)
+  } else if (start && !spoiled) looks.push(nanos() - began)
 })
 chip.reset()
 
@@ -185,10 +224,10 @@ usb.onEndpointRead = (endpoint: number) => {
   if (endpoint !== 0) ordersGoTo = endpoint
 }
 /** Orders of the mixer: which lights of the buttons, how loud the four columns, and the limiter. */
-const orders = (request: number, on: number, levels: number[] = [0, 0, 0, 0], held = 0) => () => {
+const orders = (request: number, on: number, levels: number[] = [0, 0, 0, 0], held = 0, shows: number[] = []) => () => {
   if (!ordersGoTo) throw new Error('the board takes no orders')
   const bytes = new Uint8Array(20)
-  bytes.set([0x81, 0, request, 0, on, 0, 0, 0, ...levels, held])
+  bytes.set([0x81, 0, request, 0, on, 0, 0, 0, ...levels, held, ...shows])
   usb.endpointReadDone(ordersGoTo, bytes, bytes.length)
   ordersGoTo = 0
 }
@@ -208,13 +247,14 @@ const script: [number, () => void][] = [
   ...tap(CUE_A, 100, 0.4), ...tap(CUE_A, 101, 59),
   [180, orders(1, 0b001)], [190, sees('the mixer said so', CUE_A_LIGHT)],
   // -30 dB, 0 dB, -33 dB, and more than there are lights.
-  [191, orders(2, 0b110, [60, 120, 54, 255], 3)],
+  [191, orders(2, 0b110, [60, 120, 54, 255], 3, [0x21, 4, 0, 1280 & 255, 1280 >> 8, 234, 0])],
   [200, sees('four columns', column(1, 0) | column(11, 1) | column(1, 2) | column(15, 3) | CUE_B_LIGHT | EFFECT_LIGHT | LIMITER_LIGHT)],
   // Slider A goes from the middle to the top and to the bottom, in 20 ms each. Its ends are not quite reached.
   ...Array.from({ length: 200 }, (_, i): [number, () => void] => [210 + i / 10, knob(0, 5, 2048 + Math.round((i + 1) * 10))]),
   ...Array.from({ length: 200 }, (_, i): [number, () => void] => [260 + i / 10, knob(0, 5, 4048 - Math.round((i + 1) * 20))]),
   // One knob at each converter.
   [300, knob(0, 0, 1000)], [300, knob(1, 3, 3000)], [300, knob(2, 1, 500)],
+  [325, look('what the mixer said', 191)],
   // One click of TIME forwards, two back.
   ...[[330, TIME_A, TIME_B], [350, TIME_B, TIME_A], [370, TIME_B, TIME_A]].flatMap(([at, one, two]): [number, () => void][] =>
     [[at!, press(one!, true)], [at! + 4, press(two!, true)], [at! + 8, press(one!, false)], [at! + 12, press(two!, false)]]),
@@ -234,10 +274,13 @@ const script: [number, () => void][] = [
     const now = shine()
     if (now !== 0n && now !== (CUE_A_LIGHT | CUE_B_LIGHT | EFFECT_LIGHT)) wrong(`a silent mixer, and the lights are ${now.toString(16)}`)
   }],
+  [751, look('that the mixer is silent', 691)],
+  // From now on the display doesn't answer. Nothing else may suffer from that.
+  [770, () => { screen.there = false }],
   // Cue A is held, and the program hangs. The chip has to start again by itself.
   [780, orders(3, 0b001, [120, 120, 120, 120])],
   [800, press(CUE_A, true)],
-  [850, () => { stuck = true }], [900, () => { stuck = false }],
+  [850, () => { stuck = spoiled = true }], [900, () => { stuck = false }],
   [1_200, press(CUE_A, false)],
   ...tap(CUE_A, 1_300, 100),
 ]
@@ -259,6 +302,15 @@ if (name !== 'Knob board') throw new Error(`the board says that its name is "${n
 const [vendor, product] = [8, 10].map((at) => answers.device![at]! | answers.device![at + 1]! << 8)
 if (vendor !== 0x1209 || product !== 2) throw new Error(`the board says that it is ${vendor}:${product}`)
 
+await Bun.write(out, [
+  'board-tape 1',
+  "title The real program of the mixer's board, in an emulated Pico 2",
+  'about Everything on the way once. Seven changes go by unseen, the converters are away for a moment, and the program hangs with Cue A held.',
+  'hands SIMULATED: the real file for the board, in an emulator. No real chip, knob or cable.',
+  ...lines, `${END * 1000} end`, '',
+].join('\n'))
+await Bun.write(`${out}.display`, pictures.join('\n'))
+
 // The clock of the converters: at most 1 MHz, 250 ns for each half, 500 ns between two questions.
 if (shortest.clock < 1000 || shortest.high < 250 || shortest.low < 250 || shortest.pause < 500) throw new Error(`too fast for an MCP3208: ${JSON.stringify(shortest)}`)
 if (Math.max(...ways) - Math.min(...ways) > 4) throw new Error(`not all ways are asked equally often: ${ways}`)
@@ -267,11 +319,4 @@ const part = (p: number) => (looks[Math.floor(p * (looks.length - 1))]! / 1000).
 if (looks.at(-1)! > 90_000) throw new Error(`a look takes ${part(1)} of its 100 µs`)
 console.log(`${looks.length} looks: half of them take less than ${part(0.5)} µs, 99% less than ${part(0.99)}, the longest ${part(1)}. They begin ${gaps.least / 1000} to ${gaps.most / 1000} µs apart.`)
 console.log(`The converters: shortest clock ${shortest.clock} ns, high ${shortest.high}, low ${shortest.low}, pause ${shortest.pause}. The lights changed ${latched} times.`)
-await Bun.write(out, [
-  'board-tape 1',
-  "title The real program of the mixer's board, in an emulated Pico 2",
-  'about Everything on the way once. Seven changes go by unseen, the converters are away for a moment, and the program hangs with Cue A held.',
-  'hands SIMULATED: the real file for the board, in an emulator. No real chip, knob or cable.',
-  ...lines, `${END * 1000} end`, '',
-].join('\n'))
 console.log(`${out}: ${lines.length} lines in ${(Date.now() - begun) / 1000} s`)

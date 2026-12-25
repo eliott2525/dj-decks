@@ -15,7 +15,7 @@ use core::sync::atomic::{AtomicU32, Ordering};
 use board_message::mixer::Orders;
 use board_message::{Flags, SIZE};
 use board_mixer_watch::pins::{CONVERTERS, PINS, Use, gp};
-use board_mixer_watch::{Board, LOOK, Looks};
+use board_mixer_watch::{ADDRESS, Board, Display, LOOK, Looks};
 use cortex_m::peripheral::DWT;
 use critical_section::Mutex;
 use fugit::ExtU32;
@@ -77,6 +77,7 @@ const LIGHTS_CLOCK: u32 = 1 << gp(Use::LightsClock);
 const LIGHTS_DATA: u32 = 1 << gp(Use::LightsData);
 const LIGHTS_LATCH: u32 = 1 << gp(Use::LightsLatch);
 const LIGHTS_OFF: u32 = 1 << gp(Use::LightsOff);
+const DISPLAY_RESET: u32 = 1 << gp(Use::DisplayReset);
 const SAW: u32 = 1 << gp(Use::Saw);
 const BUSY: u32 = 1 << gp(Use::Busy);
 
@@ -129,6 +130,8 @@ fn main() -> ! {
     let (io, pads, sio) = unsafe { (pac::IO_BANK0::steal(), pac::PADS_BANK0::steal(), pac::SIO::steal()) };
     wire(&io, &pads, &sio);
 
+    let screen = begin_bus(&mut chip.RESETS, chip.I2C0);
+
     let mut timer = hal::Timer::new_timer0(chip.TIMER0, &mut chip.RESETS, &clocks);
     let mut alarm = timer.alarm_0().unwrap();
     let next = timer.get_counter() + LOOK.micros();
@@ -150,9 +153,16 @@ fn main() -> ! {
         .unwrap()
         .max_packet_size_0(64)
         .unwrap()
-        .max_power(400)
+        .max_power(500)
         .unwrap()
         .build();
+
+    // The display was held in its reset for much longer than the 3 µs that it needs.
+    critical_section::with(|cs| {
+        if let Some(eyes) = EYES.borrow_ref(cs).as_ref() {
+            high(&eyes.sio, DISPLAY_RESET);
+        }
+    });
 
     dog.pause_on_debug(true);
     dog.start(HUNG.millis());
@@ -160,8 +170,9 @@ fn main() -> ! {
     // The crate starts only a part of the chip again: its list is from the older RP2040. This is Raspberry Pi's own list
     // for the RP2350, everything but the two clocks. SAFETY: nothing else uses this register.
     unsafe { pac::PSM::steal().wdsel().write(|w| w.bits(0x01ff_fff3)) };
-    let mut looks = 0;
+    let (mut looks, mut display) = (0, Display::default());
     loop {
+        speak(&screen, &mut display, timer.get_counter_low());
         cable.poll(&mut [&mut hid]);
         if cable.state() == UsbDeviceState::Configured {
             let mut orders = [0; SIZE];
@@ -300,6 +311,46 @@ fn low(sio: &pac::SIO, pins: u32) {
     sio.gpio_out_clr().write(|w| unsafe { w.bits(pins) });
 }
 
+/// The bus of the display: 400,000 bits in a second. The chip sends by itself from a store of 16 bytes.
+fn begin_bus(resets: &mut pac::RESETS, bus: pac::I2C0) -> pac::I2C0 {
+    resets.reset().modify(|_, w| w.i2c0().set_bit());
+    resets.reset().modify(|_, w| w.i2c0().clear_bit());
+    while resets.reset_done().read().i2c0().bit_is_clear() {}
+    bus.ic_enable().write(|w| w.enable().disabled());
+    bus.ic_con().write(|w| {
+        w.master_mode().enabled().ic_slave_disable().slave_disabled().speed().fast().ic_restart_en().enabled();
+        w.tx_empty_ctrl().enabled()
+    });
+    // SAFETY: an address of 7 bits, and a bit of 375 steps of the chip: 140 high and 235 low. The bus asks for 0.6 µs and
+    // 1.3 µs, and a data line that holds for 0.3 µs.
+    unsafe {
+        bus.ic_tar().write(|w| w.ic_tar().bits(ADDRESS.into()));
+        bus.ic_fs_scl_hcnt().write(|w| w.ic_fs_scl_hcnt().bits(140));
+        bus.ic_fs_scl_lcnt().write(|w| w.ic_fs_scl_lcnt().bits(235));
+        bus.ic_fs_spklen().write(|w| w.ic_fs_spklen().bits(7));
+        bus.ic_sda_hold().modify(|_, w| w.ic_sda_tx_hold().bits(45));
+    }
+    bus.ic_enable().write(|w| w.enable().enabled());
+    bus
+}
+
+/// Gives the bus one byte for the display, if there is room and something to say. It never waits.
+fn speak(bus: &pac::I2C0, display: &mut Display, now: u32) {
+    if bus.ic_raw_intr_stat().read().tx_abrt().bit_is_set() {
+        // Nobody answered. Reading this makes the bus ready again.
+        let _ = bus.ic_clr_tx_abrt().read().bits();
+        display.failed(now);
+        return;
+    }
+    if bus.ic_status().read().tfnf().bit_is_clear() {
+        return;
+    }
+    let told = with_board(|board| board.told().copied());
+    let Some(byte) = display.next(now, told.as_ref()) else { return };
+    // SAFETY: a byte, and the bit that ends the message.
+    bus.ic_data_cmd().write(|w| unsafe { w.dat().bits(byte.value).stop().bit(byte.last) });
+}
+
 /// Gives each pin its work, from the table in `board-mixer-watch`.
 fn wire(io: &pac::IO_BANK0, pads: &pac::PADS_BANK0, sio: &pac::SIO) {
     for pin in PINS {
@@ -309,9 +360,17 @@ fn wire(io: &pac::IO_BANK0, pads: &pac::PADS_BANK0, sio: &pac::SIO) {
             // isn't there as ones only.
             Use::Key(_) | Use::TimeA | Use::TimeB | Use::Answer(_) => (true, true, false),
             Use::LightsClock | Use::LightsData | Use::LightsLatch | Use::LightsOff => (false, false, true),
-            Use::Select | Use::Clock | Use::Question | Use::Saw | Use::Busy => (false, false, true),
+            Use::Select | Use::Clock | Use::Question | Use::Saw | Use::Busy | Use::DisplayReset => (false, false, true),
             // An input that nobody reads. Its resistor keeps it still.
-            Use::Free | Use::DisplayData | Use::DisplayClock => (false, true, false),
+            Use::Free => (false, true, false),
+            // The bus has its own resistors, and the part of the chip that drives it.
+            Use::DisplayData | Use::DisplayClock => {
+                pads.gpio(pin.gp.into()).modify(|_, w| {
+                    w.ie().set_bit().od().clear_bit().pue().set_bit().pde().clear_bit().iso().clear_bit()
+                });
+                io.gpio(pin.gp.into()).gpio_ctrl().modify(|_, w| w.funcsel().i2c());
+                continue;
+            }
         };
         // The lights stay dark until they were told something, and the converters wait.
         if matches!(pin.is, Use::LightsOff | Use::Select) {
