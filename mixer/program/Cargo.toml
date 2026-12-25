@@ -32,6 +32,8 @@ board-cable = { path = "../../board/cable" }
 # The real rules of the board, behind pretended knobs.
 board-mixer-watch = { path = "../../board/mixer-watch" }
 board-watch = { path = "../../board/watch" }
+# The measure of a click, and numbers that look random, for the long evenings.
+mixer-bench = { path = "../bench" }
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 # Pretends to be a board, with sockets or in the kernel.
