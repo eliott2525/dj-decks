@@ -2,33 +2,75 @@
 
 use deck_core::{Frame, Track};
 use std::ops::RangeInclusive;
-use std::sync::OnceLock;
+use std::sync::{Arc, Mutex, OnceLock, PoisonError, Weak};
 
 /// Samples a second that a music file can have. A damaged one can say 4 billion.
 const RATES: RangeInclusive<u32> = 4_000..=768_000;
 /// So much of the start of a file is looked at.
 pub const START: usize = 4096;
 
-/// Why this song can't be on a deck of a computer with so much memory. `length` is that of the file, and `start` its first
-/// bytes.
-pub fn too_much(track: &Track, length: u64, start: &[u8], memory: u64) -> Option<String> {
+/// The memory of a computer, and the tracks that are in it. A program has one for all its songs.
+#[derive(Debug)]
+pub struct Room {
+    memory: u64,
+    /// Each with the frames that it needs.
+    tracks: Mutex<Vec<(Weak<Track>, u64)>>,
+}
+
+impl Room {
+    pub fn new(memory: u64) -> Room {
+        Room { memory, tracks: Mutex::default() }
+    }
+
+    /// That of this computer.
+    pub fn here() -> Arc<Room> {
+        static HERE: OnceLock<Arc<Room>> = OnceLock::new();
+        Arc::clone(HERE.get_or_init(|| Arc::new(Room::new(memory()))))
+    }
+
+    /// Two songs of a third each always fit: the one that plays and the one that comes. The rest of the program and the
+    /// computer need the last third.
+    pub fn most_frames(&self) -> u64 {
+        self.memory / 3 / size_of::<Frame>() as u64
+    }
+
+    /// Whether this track fits beside all the others that are still in memory. From then on, it counts too. A song that
+    /// left the deck stays until the last one lets go of it, and whoever looks for its beats holds it for seconds.
+    pub fn takes(&self, track: &Arc<Track>, frames: u64) -> bool {
+        let mut tracks = self.tracks.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut others = 0_u64;
+        tracks.retain(|(other, needs)| {
+            let Some(other) = other.upgrade() else { return false };
+            others = others.saturating_add(other.len().unwrap_or_else(|| other.decoded().max(*needs)));
+            true
+        });
+        let fits = others.saturating_add(frames) <= 2 * self.most_frames();
+        if fits {
+            tracks.push((Arc::downgrade(track), frames));
+        }
+        fits
+    }
+}
+
+/// How many frames this song needs, or why it can't be on a deck of this computer. `length` is that of the file, and
+/// `start` its first bytes.
+pub fn needs(track: &Track, length: u64, start: &[u8], room: &Room) -> Result<u64, String> {
     let rate = track.rate();
     if !RATES.contains(&rate) {
-        return Some(format!("it says that it has {rate} samples a second"));
+        return Err(format!("it says that it has {rate} samples a second"));
     }
     let frames = match track.expected_len() {
         // A damaged head can promise any length, and a small file has room for it.
         Some(says) => says.min(at_most(rate, length, start)),
         None => roughly(rate, length, start),
     };
-    (frames > most_frames(memory)).then(|| {
-        format!("it is {} minutes long, and this computer has no room for that", frames / u64::from(rate) / 60)
-    })
-}
-
-/// The track before it is there too for a moment, and the rest of the program and the computer need the third part.
-pub fn most_frames(memory: u64) -> u64 {
-    memory / 3 / size_of::<Frame>() as u64
+    if frames > room.most_frames() {
+        return Err(format!(
+            "it is {} minutes long, and this computer has no room for that",
+            frames / u64::from(rate) / 60
+        ));
+    }
+    Ok(frames)
 }
 
 /// No music is longer than this in a file of this length, in frames. When some is, it still ends at the third
@@ -70,23 +112,26 @@ fn roughly(rate: u32, length: u64, start: &[u8]) -> u64 {
     in_frames(rate, length, packed.filter(|bytes| *bytes > 0).unwrap_or(16_000))
 }
 
-/// The memory of this computer, in bytes.
-pub fn memory() -> u64 {
-    static MEMORY: OnceLock<u64> = OnceLock::new();
+/// The memory of this computer, in bytes, or less when this program may not have all of it.
+fn memory() -> u64 {
     /// As much as our player has, when the computer doesn't say.
     const USUAL: u64 = 4 << 30;
-    *MEMORY.get_or_init(|| {
-        let said = if cfg!(target_os = "macos") {
-            let asked = std::process::Command::new("/usr/sbin/sysctl").args(["-n", "hw.memsize"]).output();
-            asked.ok().and_then(|told| String::from_utf8(told.stdout).ok()?.trim().parse().ok())
-        } else {
-            std::fs::read_to_string("/proc/meminfo").ok().and_then(|told| {
-                let kilobytes = told.lines().find_map(|line| line.strip_prefix("MemTotal:"))?;
-                kilobytes.trim().trim_end_matches("kB").trim().parse::<u64>().ok()?.checked_mul(1024)
-            })
-        };
-        said.filter(|bytes| *bytes > 0).unwrap_or(USUAL)
-    })
+    let said = if cfg!(target_os = "macos") {
+        let asked = std::process::Command::new("/usr/sbin/sysctl").args(["-n", "hw.memsize"]).output();
+        asked.ok().and_then(|told| String::from_utf8(told.stdout).ok()?.trim().parse().ok())
+    } else {
+        std::fs::read_to_string("/proc/meminfo").ok().and_then(|told| {
+            let kilobytes = told.lines().find_map(|line| line.strip_prefix("MemTotal:"))?;
+            kilobytes.trim().trim_end_matches("kB").trim().parse::<u64>().ok()?.checked_mul(1024)
+        })
+    };
+    said.filter(|bytes| *bytes > 0).unwrap_or(USUAL).min(limit().unwrap_or(u64::MAX))
+}
+
+/// What `ulimit -v` allows. Linux only: nobody can set it on a Mac.
+fn limit() -> Option<u64> {
+    let limits = std::fs::read_to_string("/proc/self/limits").ok()?;
+    limits.lines().find_map(|line| line.strip_prefix("Max address space"))?.split_whitespace().next()?.parse().ok()
 }
 
 #[cfg(test)]
@@ -100,7 +145,7 @@ mod tests {
         move |length, start, memory| {
             // Without its writer, it would be finished, and empty.
             let _open = &writer;
-            too_much(&track, length, start, memory)
+            needs(&track, length, start, &Room::new(memory)).err()
         }
     }
 
@@ -116,6 +161,27 @@ mod tests {
             assert!(says(rate, Some(10))(1, b"", PLAYER).unwrap().contains("samples a second"), "{rate}");
         }
         assert!(memory() > 256 << 20);
+    }
+
+    #[test]
+    fn a_third_long_song_has_to_wait_for_the_first_one() {
+        let room = Room::new(PLAYER);
+        let hour = 3600 * 44_100;
+        let songs: Vec<_> = (0..4).map(|_| Track::new(44_100, Some(hour))).collect();
+        assert!(room.takes(&songs[0].1, hour) && room.takes(&songs[1].1, hour));
+        assert!(!room.takes(&songs[2].1, hour));
+        // A short one still fits beside them.
+        assert!(room.takes(&songs[3].1, 60 * 44_100));
+        let mut songs = songs.into_iter();
+        let (first, second, third) = (songs.next().unwrap(), songs.next().unwrap(), songs.next().unwrap());
+        // Nobody holds the first one any more.
+        drop(first);
+        assert!(room.takes(&third.1, hour));
+        let another = Track::new(44_100, Some(hour));
+        assert!(!room.takes(&another.1, hour));
+        // The second one was stopped, so it only needs what it has.
+        second.0.finish();
+        assert!(room.takes(&another.1, hour));
     }
 
     #[test]

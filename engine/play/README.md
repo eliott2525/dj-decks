@@ -82,6 +82,7 @@ The song can play as soon as its first second is unpacked. The rest is read and 
 - **The stick is needed until the last byte was read.** After that, the song is in memory. When the stick goes earlier, the song plays as far as it was read, without beats. A note says both.
 - **The next song never costs you the one that plays.** That one stays on the deck, and plays on, until the next one can sound. It stays when the next one is damaged, when the stick is gone, also within the first second of the next song, and when the stick never answers. When you choose another song meanwhile, only the newest choice comes, and the stick stops working for the others. Only the first song of a script with more than one round is still read, because it comes back.
 - A file above 256 MB, about 25 minutes of WAV, isn't kept whole in memory. It is read as fast as it is unpacked, so its beats come late.
+- One song may take a third of the memory of the computer, and all of them together two thirds (rule D12 of the [screen](../../screen/SPEC.md)). So a script with three or more very long songs can be refused.
 
 With `--to nowhere`, loading takes no time: every song is read to its end before the first block, so each run is the same. With `clock` and `card`, it takes the time that it takes. Then the report says when each song was chosen, when it could sound, and when its beats came.
 
@@ -120,6 +121,21 @@ The player before this one waited for the whole file. Until the first sound of a
 | ALAC | 4.10 s | 0.01 s | 1.11 s | 0.01 s |
 | AAC | 1.21 s | 0.12 s | 0.31 s | 0.01 s |
 | MP3 | 1.40 s | 0.01 s | 0.39 s | 0.01 s |
+
+**The program with the screen has the same loader now.** Its own one read each song twice: once to decode it, and once for the checksum that says whether it is the right file. The same test, also only simulated, with the slowest cell of two file systems and two kinds of processors. Until the first sound:
+
+| | 10 MB/s, before | 10 MB/s, now | 35 MB/s, before | 35 MB/s, now | Chosen while another song is read, 10 MB/s, before | now |
+|---|---|---|---|---|---|---|
+| WAV | 49 ms | 52 ms | 50 ms | 52 ms | not measured | not measured |
+| FLAC | 156 ms | 139 ms | 51 ms | 52 ms | 6.04 s | 0.29 s |
+| ALAC | 127 ms | 246 ms | 52 ms | 54 ms | 5.97 s | 0.36 s |
+| AAC | 133 ms | 243 ms | 51 ms | 54 ms | 4.06 s | 0.39 s |
+| MP3 | 129 ms | 134 ms | 51 ms | 52 ms | 3.68 s | 0.29 s |
+
+- **It asks for half as much:** 64 MB for the WAV and not 127, 44 for FLAC and ALAC and not 87. When there was enough memory, Linux gave the second half without the stick, so all of a song comes as soon as before.
+- **A song chosen while another one is read no longer waits for it.** That is where the time went.
+- **Slower than before:** ALAC and AAC at 10 MB/s, by about 0.1 s. A song that nobody prepared starts up to 0.1 s later too, and at the latest after 0.2 s.
+- **It needs 14 to 64 MB more memory,** because the file stays there until all of it is decoded. The most was 227 MB.
 
 In the same test, one bit of a file was changed: the song played, without beats. A stick was pulled out before the next song: the song before played on. And one was pulled out while a song was loading: what was read played on, without beats. No frame was missing in any of them.
 

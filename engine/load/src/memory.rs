@@ -47,6 +47,8 @@ struct Inside {
     stopped: bool,
     /// Something else needs the stick first.
     paused: bool,
+    /// The decoder waits until there is room for the sound.
+    full: bool,
     /// The thread that reads is at work, and somebody decodes.
     reading: bool,
     decoding: bool,
@@ -90,6 +92,7 @@ impl Memory {
             asked: true,
             stopped: false,
             paused: false,
+            full: false,
             reading: true,
             decoding: false,
         };
@@ -142,6 +145,17 @@ impl Memory {
         if std::mem::replace(&mut self.inside().paused, paused) != paused {
             self.changed.notify_all();
         }
+    }
+
+    /// With `true`, the decoder gets nothing until `false` comes. The stick goes on being read.
+    pub fn hold(&self, full: bool) {
+        self.inside().full = full;
+        self.changed.notify_all();
+    }
+
+    /// Nobody wants to hear it any more.
+    pub fn is_stopped(&self) -> bool {
+        self.inside().stopped
     }
 
     /// The decoder gets nothing more once this track has more than so many frames. The track is only looked at, because
@@ -307,6 +321,10 @@ impl Source {
         let mut inside = self.memory.inside();
         inside.place = at;
         let block = loop {
+            if inside.full && !inside.stopped {
+                inside = self.memory.wait(inside);
+                continue;
+            }
             if let Some(block) = inside.blocks[at].as_ref().filter(|_| !inside.stopped) {
                 break Arc::clone(block);
             }
