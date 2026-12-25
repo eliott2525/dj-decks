@@ -29,7 +29,11 @@ HEARD_AGAIN = 0.3
 # So many bytes more or less can a player need with another song. Measured: 0.5 million at most.
 SONGS = 1_000_000
 # Shorter lives say nothing about growth: so many samples, one a second.
-ENOUGH = 240
+ENOUGH = 60
+# Of so many seconds of each life there must be a sample. Measured: 0.98 of them at least.
+SAMPLED = 0.8
+# So much of one processor can a program need, over half a minute. Measured: 0.09 for the mixer, and 0.04 for a player.
+SHARE = 0.5
 
 # What is missing when no player is: the card itself, and the outputs that the mixer keeps closed.
 CARD = "card"
@@ -126,6 +130,9 @@ class Evening:
                 over = (one["at"] for one in self.ends if (one["who"], one["life"]) == (start["who"], start["life"]))
                 self.lives[start["who"]].append((start["at"], next(over, self.end)))
         self.mixers = [one["at"] for one in of("starts") if one["who"] == "mixer"]
+        # The same for every program: (who, life): (from, to).
+        over = {(one["who"], one["life"]): one["at"] for one in self.ends}
+        self.ran = {(one["who"], one["life"]): (one["at"], over.get((one["who"], one["life"]), self.end)) for one in of("starts")}
         self.failures = [Failure(number, one, events) for number, one in enumerate(plan["failures"])]
         for one in self.failures:
             # A mixer that starts or wakes up plays nothing and takes nothing until the hands have said where they are.
@@ -310,9 +317,58 @@ def _some(found):
     return "; ".join(lines[:5]) + (f"; and {len(lines) - 5} more" if len(lines) > 5 else "") or "nothing"
 
 
-def judge(plan, events, samples=(), reports=None):
+def _needs(evening, samples):
+    """What the programs need: memory, threads, files and time. `samples` has a line for each second of each program."""
+    lives, asked = {}, {}
+    for one in samples:
+        lives.setdefault((one["who"], one["life"]), []).append(one)
+        if one["who"] != "mixer":
+            # A song needs a hundred times more memory than everything else, and each one has another length.
+            if one.get("songs") is None:
+                continue
+            one = {**one, "private": one["private"] - one["songs"]}
+        asked.setdefault((one["who"], one["life"]), []).append(one)
+
+    holes = []
+    for (who, life), (since, until) in sorted(evening.ran.items()):
+        many = len(lives.get((who, life), ()))
+        if many < SAMPLED * (until - since) - 2:
+            holes.append(f"{name(who)}, life {life}: {many} of {until - since:.0f} seconds")
+    checks = [Check("Somebody looked at each program once a second", not holes, "; ".join(holes) or f"{len(evening.ran)} lives")]
+
+    grown, judged, least = [], {"mixer": 0, "A": 0, "B": 0}, {}
+    for (who, life), some in sorted(lives.items()):
+        if len(some) >= ENOUGH:
+            # Threads and files have nothing to do with the songs.
+            grown += [(who, life, *one) for one in watch.grows([{**one, "private": 0} for one in some])]
+    for (who, life), some in sorted(asked.items()):
+        if len(some) >= ENOUGH:
+            judged[who] += 1
+            songs = SONGS if who != "mixer" else 0
+            grown += [(who, life, *one) for one in watch.grows([{**one, "threads": 0, "files": 0} for one in some], songs)]
+            # Half of the life lies between the two quarters that are compared.
+            least[who] = min(least.get(who, math.inf), (watch.MORE["private"] + songs) / (len(some) / 2))
+    # Both players are the same program, so one of them says enough about it.
+    never = [who for who, many in [("the mixer", judged["mixer"]), ("any player", judged["A"] + judged["B"])] if not many]
+    text = "; ".join(f"{name(who)}, life {life}: {what} from {before:,.0f} to {after:,.0f}" for who, life, what, before, after in grown)
+    text = text or ", ".join(f"{name(who)}: {judged[who]} lives long enough, and {least[who] / 1000:.1f} kB more each second would be found" for who in judged if judged[who])
+    text += f"{'. ' if text else ''}Not judged, because no life was long enough: {', '.join(never)}" if never else ""
+    checks.append(Check("No program needs more and more memory, threads or files", False if grown else None if never else True, text))
+
+    most, hungry = {}, []
+    for (who, life), some in sorted(lives.items()):
+        share = max(((after["cpu"] - before["cpu"]) / (after["at"] - before["at"]) for before, after in zip(some, some[30:])), default=0)
+        most[who] = max(most.get(who, 0), share)
+        if share > SHARE:
+            hungry.append(f"{name(who)}, life {life}: {share:.0%} of a processor")
+    checks.append(Check("No program needs much time of a processor", not hungry,
+                        "; ".join(hungry) or ", ".join(f"{name(who)} {share:.1%}" for who, share in most.items()) + " at most, over half a minute"))
+    return checks
+
+
+def judge(plan, events, samples=None, reports=None):
     """Gives the failures and the checks. `reports` are what the players said about themselves, as (player, life): report, with
-    None for one that couldn't be written because the disk was full."""
+    None for one that couldn't be read. Without `samples` or `reports` nothing is said about them."""
     evening, checks = Evening(plan, events), []
 
     def check(what, right, measured):
@@ -379,21 +435,8 @@ def judge(plan, events, samples=(), reports=None):
     lost = max((at["look"]["not_saved"] for at in evening.seen), default=0)
     check("The mixer has kept everything on its tapes", lost == 0, f"{lost} entries are missing")
 
-    grown, judged = [], 0
-    by_life = {}
-    for one in samples:
-        if one["who"] != "mixer":
-            # A song needs a hundred times more memory than everything else, and each one has another length.
-            if one.get("songs") is None:
-                continue
-            one = {**one, "private": one["private"] - one["songs"]}
-        by_life.setdefault((one["who"], one["life"]), []).append(one)
-    for (who, life), some in sorted(by_life.items()):
-        if len(some) >= ENOUGH:
-            judged += 1
-            grown += [f"{name(who)}, life {life}: {what} from {before:,.0f} to {after:,.0f}" for what, before, after in watch.grows(some, SONGS if who != "mixer" else 0)]
-    check("No program needs more and more memory, threads or files", not grown if judged else None if plan["seconds"] >= 2 * ENOUGH else True,
-          "; ".join(grown) or (f"{judged} lives of at least {ENOUGH // 60} minutes" if judged else "every life was too short to say it"))
+    if samples is not None:
+        checks += _needs(evening, samples)
     return evening.failures, checks
 
 

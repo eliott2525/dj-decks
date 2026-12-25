@@ -319,11 +319,52 @@ class Growth(unittest.TestCase):
         for step, right in [(0, True), (1500, True), (8000, False)]:
             # Another song every five minutes, and 20 s in which two of them are there.
             samples = [
-                {"who": "A", "life": 1, "threads": 7, "files": 12, "private": 9_000_000 + size + at * step, "songs": None if at % 300 < 20 else size}
+                {"at": at, "cpu": at / 40, "who": "A", "life": 1, "threads": 7, "files": 12, "private": 9_000_000 + size + at * step, "songs": None if at % 300 < 20 else size}
                 for at in range(1200) for size in [100_000_000 + at // 300 * 7_000_000]
             ]
-            check = verdict.judge(plan, evening(plan), samples)[1][-1]
+            check = self.needs(plan, samples + self.lives("mixer", "B"))[self.MORE]
             self.assertEqual(check.right, right, check)
+
+    MORE, SHARE, LOOKED = ("No program needs more and more memory, threads or files", "No program needs much time of a processor",
+                           "Somebody looked at each program once a second")
+
+    def lives(self, *who, seconds=1200, **change):
+        """Samples of programs that need nothing more. `change` says what is otherwise: a value for each second."""
+        one = {"cpu": lambda at: at / 40, "private": lambda _: 9_000_000, "songs": lambda _: 0, "threads": lambda _: 7, "files": lambda _: 12, **change}
+        return [{"at": at, "who": name, "life": 1, **{what: value(at) for what, value in one.items()}} for name in who for at in range(seconds)]
+
+    def needs(self, plan, samples):
+        return {check.what: check for check in verdict.judge(plan, evening(plan), samples)[1]}
+
+    def test_it_says_for_whom_it_was_judged(self):
+        plan, both = small.plan(SONGS, 1200), self.lives("mixer", "B")
+        fine = self.needs(plan, self.lives("mixer", "A", "B"))
+        self.assertEqual([fine[what].right for what in (self.MORE, self.SHARE, self.LOOKED)], [True] * 3)
+        # Every life of a player has a song that isn't known.
+        found = self.needs(plan, self.lives("mixer") + self.lives("A", "B", songs=lambda _: None))[self.MORE]
+        self.assertIsNone(found.right)
+        self.assertIn("Not judged, because no life was long enough: any player", found.measured)
+        # Threads and files count all the same.
+        for name in ("threads", "files"):
+            found = self.needs(plan, both + self.lives("A", songs=lambda _: None, **{name: lambda at: 7 + at // 100}))[self.MORE]
+            self.assertIn(f"player A, life 1: {name} from", found.measured)
+            self.assertIs(found.right, False)
+        # Four minutes were too short to find half a megabyte a second.
+        found = self.needs(small.plan(SONGS, 239), self.lives("mixer", "B", seconds=239) + self.lives("A", seconds=239, private=lambda at: at * 500_000))
+        self.assertIs(found[self.MORE].right, False)
+
+    def test_samples_that_are_missing(self):
+        plan = small.plan(SONGS, 1200)
+        found = self.needs(plan, self.lives("mixer", "A") + self.lives("B", seconds=300))[self.LOOKED]
+        self.assertIn("player B, life 1: 300 of 1200 seconds", found.measured)
+        self.assertIs(found.right, False)
+        self.assertIs(self.needs(plan, [])[self.LOOKED].right, False)
+
+    def test_a_program_that_needs_a_whole_processor(self):
+        plan = small.plan(SONGS, 1200)
+        found = self.needs(plan, self.lives("A", "B") + self.lives("mixer", cpu=lambda at: at * 0.05 + max(0, at - 1100)))[self.SHARE]
+        self.assertIn("the mixer, life 1: 105% of a processor", found.measured)
+        self.assertIs(found.right, False)
 
     def test_a_real_program_that_grows_is_found(self):
         work = "import time\nkept = []\nwhile True: kept.append(bytearray(b'x' * {})); time.sleep(0.01)"
@@ -340,7 +381,6 @@ class Growth(unittest.TestCase):
         self.assertIsNone(watch.look(2**22 + 1))
 
 
-@unittest.skipUnless(os.path.exists(SETS), "needs `set.py --build`")
 class Looks(unittest.TestCase):
     """When a set can't go on. Nothing is started for these."""
 
@@ -371,6 +411,7 @@ class Looks(unittest.TestCase):
         self.assertIn("Nothing comes from player A", self.looks((10.1, "coming"), (14.9, "coming"), (15.1, "coming")))
 
 
+@unittest.skipUnless(os.path.exists(SETS), "needs `set.py --build`")
 class Sets(unittest.TestCase):
     """The real programs."""
 
