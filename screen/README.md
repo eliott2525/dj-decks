@@ -48,7 +48,7 @@ printf '%s\n' 'board plug' 'wait 200' 'tap browse' 'wait 400' 'board tap knob' '
 printf '%s\n' 'tape ../board/recordings/play-tap.tape' 'wait 3000' state | deck-screen --robot --songs 500
 ```
 
-`--feel FILE` gives other numbers for the wheel and the slider, when a real one was measured.
+`--feel FILE` gives other numbers for the wheel and the slider, when a real one was measured. [`wheel-check`](wheel/README.md) measures the wheel.
 
 ## Tell it what to do from a program
 
