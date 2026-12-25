@@ -112,7 +112,7 @@ const WORST: [Wish; 40] = [
 const LOOSE: usize = 20;
 
 /// A clock of 32 bits that counts microseconds goes round after 71.6 minutes, and half of that is 35.8.
-const ROUND: f64 = 4294.967_296;
+const ROUND: f64 = 4_294.967_296;
 
 pub struct Fate {
     trouble: Trouble,
