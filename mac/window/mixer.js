@@ -68,10 +68,18 @@ app.part('mixer', () => {
   // and the deck, as before. Tab reaches every control.
   const keepKeys = element => { element.onmousedown = event => event.preventDefault() }
 
+  // One stroke on the trackpad belongs to where it began. A list that still rolls must not turn a volume that comes under
+  // the pointer.
+  const stroke = { on: null, at: -Infinity }
+  addEventListener('wheel', event => {
+    if (now() - stroke.at > 150) stroke.on = event.target.closest?.('[role=slider]') ?? null
+    stroke.at = now()
+  }, { capture: true, passive: true })
+
   // Turns a control with a drag, the wheel, the keys, and a double-click to the middle. The hand moves it from where it
   // is, and a click alone changes nothing: a click beside its aim must not close a volume.
   function turnable(element, it, { travel = () => WAY, across = 0, say }) {
-    let grip = null, wheel = { at: -Infinity }, spoken = 0
+    let grip = null, wheel = { at: -Infinity, value: null, size: 0, falls: 0 }, spoken = 0
     const range = it.most - it.least
     const quiet = () => element.classList.remove('turning')
     const speak = () => {
@@ -96,6 +104,7 @@ app.part('mixer', () => {
     keepKeys(element)
     element.onpointerdown = event => {
       if (event.button || Number.isNaN(it.at)) return
+      wheel.value = null
       element.setPointerCapture(event.pointerId)
       element.classList.add('held')
       grip = { x: event.clientX, y: event.clientY, value: it.at }
@@ -120,14 +129,18 @@ app.part('mixer', () => {
     element.addEventListener('wheel', event => {
       if (event.ctrlKey || Number.isNaN(it.at)) return
       event.preventDefault()
-      if (grip) return
+      if (grip || stroke.on !== element) return
       // With Shift, the wheel goes sideways. On a Mac the picture follows the fingers, and a knob does the same.
       const down = (event.deltaY || event.deltaX) * (event.deltaMode ? 16 : 1)
       const up = event.webkitDirectionInvertedFromDevice ? down : -down
-      if (now() - wheel.at > 300) wheel.value = it.at
-      wheel.at = now()
-      // One flick is never more than a small step.
-      wheel.value = clamp(wheel.value + clamp(up, -20, 20) / 500 * range * (event.shiftKey ? .1 : 1), it.least, it.most)
+      const size = Math.abs(down)
+      if (now() - wheel.at > 150) Object.assign(wheel, { value: null, falls: 0 })
+      else if (size > wheel.size) wheel.falls = 0
+      else if (size < wheel.size) wheel.falls++
+      Object.assign(wheel, { at: now(), size })
+      // A Mac rolls on after the fingers have left, slower and slower. Nobody turns the volume then.
+      if (wheel.falls > 5) return
+      wheel.value = clamp((wheel.value ?? it.at) + clamp(up, -20, 20) / 500 * range * (event.shiftKey ? .1 : 1), it.least, it.most)
       move(wheel.value, event.shiftKey)
     }, { passive: false })
     if (it.middle !== undefined) element.ondblclick = () => move(it.middle)
@@ -145,6 +158,7 @@ app.part('mixer', () => {
       if (to === null) return
       event.preventDefault()
       event.stopPropagation()
+      wheel.value = null
       move(to, true)
     }
     mark(element, 'aria-valuemin', it.least)

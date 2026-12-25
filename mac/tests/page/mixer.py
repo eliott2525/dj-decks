@@ -98,6 +98,29 @@ def test_the_wheel(page):
 
 
 @opens(begins=SHOWN)
+def test_a_list_that_rolls_on_turns_nothing(page):
+    """No trackpad here: the page makes the events of one stroke, which gets slower after the fingers have left."""
+    page.evaluate("""() => {
+        window.roll = async (elements, first, count = 60) => {
+            for (let n = 0; n < count; n++) {
+                const on = elements[Math.min(n, elements.length - 1)]
+                on.dispatchEvent(new WheelEvent('wheel', { deltaY: first * .93 ** n, bubbles: true, cancelable: true }))
+                await new Promise(done => setTimeout(done, 8))
+            }
+            await new Promise(done => setTimeout(done, 200))
+        }
+        window.fader = document.querySelector('.chan.a .fader')
+    }""")
+    page.evaluate("roll([document.querySelector('.row'), fader], 40)")
+    assert value(page, 'Volume, deck A') == 1, 'The list rolled on and closed the volume'
+    page.evaluate('roll([fader], 40)')
+    assert .6 < value(page, 'Volume, deck A') < .85
+    # The same way again, by a hand that stays: each step counts.
+    page.evaluate('(async () => { for (let n = 0; n < 40; n++) { fader.dispatchEvent(new WheelEvent("wheel", { deltaY: 20, bubbles: true, cancelable: true })); await new Promise(done => setTimeout(done, 8)) } })()')
+    assert value(page, 'Volume, deck A') == 0
+
+
+@opens(begins=SHOWN)
 def test_the_keys_and_small_steps(page):
     name = 'Low, deck A'
     low = named(page, name)
