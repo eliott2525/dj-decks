@@ -38,17 +38,19 @@ jobs:
     runs-on: ubuntu-24.04
     # It has both browsers.
     container: mcr.microsoft.com/playwright/python:v1.56.0-noble
-    timeout-minutes: ${{ endsWith(github.ref, '/break-hands-all') && 20 || 8 }}
+    timeout-minutes: ${{ startsWith(github.ref, 'refs/heads/export-check/page/break-hands') && 20 || 8 }}
     steps:
       - uses: actions/checkout@v5
       - run: pip install --quiet --break-system-packages playwright==1.56.0 && mkdir -p shots
-      - run: tests/page/beside.sh ${{ matrix.third }}/3
+      - if: ${{ !startsWith(github.ref, 'refs/heads/export-check/page/break-hands') }}
+        run: tests/page/beside.sh ${{ matrix.third }}/3
         env:
           DECKS_PICTURES: shots
       - name: Fast hands, slow answers, awkward songs, and quitting
         if: ${{ !cancelled() }}
-        # It says what is broken in every part. Only its own branch fails for it.
+        # It says what is broken in every part. Only its own branch fails for it, and it never uses up the time of the others.
         continue-on-error: ${{ !startsWith(github.ref, 'refs/heads/export-check/page/break-hands') }}
+        timeout-minutes: ${{ startsWith(github.ref, 'refs/heads/export-check/page/break-hands') && 14 || 2 }}
         env:
           SEEDS: ${{ startsWith(github.ref, 'refs/heads/export-check/page/break-hands') && '1-24' || '1-3' }}
           THIRD: ${{ matrix.third }}/3

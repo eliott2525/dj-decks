@@ -135,7 +135,9 @@ window.hands = (() => {
     && (called instanceof RegExp ? called.test(name(e)) : name(e) === called)
   hands.find = (want, called, regex) => {
     const test = regex ? new RegExp(called, 'i') : called
-    const e = Array.from(document.querySelectorAll(CONTROLS)).find(e => matches(e, want, test) && shown(e))
+    // Two can have the same name, such as Stop in the sidebar and in a sheet over it. The hand takes the free one.
+    const all = Array.from(document.querySelectorAll(CONTROLS)).filter(e => matches(e, want, test) && shown(e))
+    const e = all.find(e => { const box = seen(e); return box.w && !covers(e, box) }) ?? all[0]
     if (!e) return null
     const box = seen(e)
     return { x: box.left + box.w / 2, y: box.top + box.h / 2, left: box.left, top: box.top, w: box.w, h: box.h, share: box.share,
@@ -439,7 +441,11 @@ window.hands = (() => {
     'outside the window': () => every(50, () => { document.querySelector('#screens').style.transform = 'translateX(120px)' }),
     'words over words': () => every(50, () => { const e = document.querySelector('#music h1'); if (e) Object.assign(e.style, { overflow: 'visible', width: '20px' }); const c = document.querySelector('#count'); if (c) c.style.marginLeft = '-40px' }),
     moved: () => every(200, () => { if (!document.querySelector('#tall')) add('position:absolute;top:0;height:4000px;width:1px').id = 'tall'; document.body.scrollTop = document.scrollingElement.scrollTop = 40 }),
-    'no name': () => every(100, () => document.querySelector('#side button:last-of-type')?.replaceChildren()),
+    'no name': () => every(100, () => {
+      const e = Array.from(document.querySelectorAll('#side button')).find(one => shown(one))
+      for (const from of ['aria-label', 'aria-labelledby', 'title']) e?.removeAttribute(from)
+      e?.replaceChildren()
+    }),
     html: () => every(300, () => { if (!document.querySelector('#injected')) add('display:none').id = 'injected' }),
     error: () => addEventListener('pointerdown', () => { throw Error('A fault on purpose') }),
     hangs: () => every(20, () => { window.decksBeforeQuit = () => new Promise(() => {}) }),

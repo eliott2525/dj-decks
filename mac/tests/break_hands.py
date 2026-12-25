@@ -178,7 +178,9 @@ class Window:
         await asyncio.sleep(.06)
         return len(await self.sent(since, op, **args))
 
-    async def rows(self):
+    async def rows(self, least=0):
+        """The rows that a hand can take. With `least`, it waits until there are that many, as an eye does."""
+        await self.until('least => hands.rows().filter(row => row.free).length >= least', 2500 + 2 * self.slow, least)
         return await self.js('hands.rows().filter(row => row.free)')
 
     async def own(self):
@@ -201,7 +203,7 @@ class Window:
 
     async def put(self, deck, n=0):
         """A song on a deck, the shortest way: with the hand when that works, and else with the message."""
-        rows = await self.rows()
+        rows = await self.rows(n + 1)
         row, place = rows[n], await self.js('deck => hands.deckPlace(deck)', deck)
         if place:
             await self.carry(row, place)
@@ -1074,8 +1076,14 @@ async def by_hand(w, slow=0):
     if await type_name('In a hurry'):
         at = await w.until("name => hands.find('button|link', name, true)", 500, called('In a hurry'))
         if at:
-            await w.carry(rows[3], at, 3)
-            await expect('a song was dropped on a playlist right after its name', lambda own, _: own.get('In a hurry') == [d])
+            # The window can open the new playlist by itself. The songs are in All music.
+            await asyncio.sleep(.1 + 2 * slow / 1000)
+            await w.open_list('All music')
+            await w.until("app.open === 'all'", 1000)
+            fresh = await w.rows(4)
+            fourth = (await w.js('text => hands.idsOf(text)', fresh[3]['text']))[0]
+            await w.carry(fresh[3], await w.until("name => hands.find('button|link', name, true)", 500, called('In a hurry')), 3)
+            await expect('a song was dropped on a playlist right after its name', lambda own, _: own.get('In a hurry') == [fourth])
     # Escape makes none.
     w.log.append('New playlist, Escape')
     since = await w.mark()
@@ -1192,7 +1200,7 @@ async def quitting(run, case):
             if (await w.js('hands.truth()'))['decks'][0]['state'] == 'cueing' and not await w.sent(0, 'mixClose'):
                 w.fault('hangs', 'the held Cue still sounds after quitting', 'Decks', case)
         elif case == 'a song in the hand':
-            row = (await w.rows())[2]
+            row = (await w.rows(3))[2]
             await w.mouse.move(row['x'], row['y'])
             await w.mouse.down()
             await w.mouse.move(row['x'] + 50, row['y'] + 20, steps=3)
@@ -1330,85 +1338,146 @@ async def real_robot(run, seed, steps):
 
 # ---------- 6b. the stick and the folders ----------
 
+NEW_LIST = r'^(\+ ?)?new playlist'
 COPY = 'button', '^(copy [\\d.,]+ songs?|copy|update)$', True
 
 
-async def copying(run):
-    """A copy to a stick by hand: a double-click, a stick that is pulled out, another stick beside it, and Cancel."""
-    w = await Window(run, 'copy by hand').open(size=(1440, 900), songs=200)
+STICKS = ['a double-click on Copy', 'pulled out in the middle', 'stopped', 'two sticks']
+
+
+async def copying(run, case):
+    """A copy to a stick by hand, while a deck plays."""
+    w = await Window(run, f'copy to a stick: {case}').open(size=(1440, 900), songs=200)
+    fault = lambda kind, what: w.fault(kind, what, 'Music out', case)
+
+    async def ready():
+        """Opens the sheet, chooses the stick by its name, and gives the place of Copy when it can be pressed."""
+        if not await w.press('button', '^copy to (gig 32|a stick)', True):
+            fault('lost press', 'nothing opens the copy to a stick that is in')
+            return None
+        for _ in range(60):
+            if (at := await w.find('radio', '^gig 32', True)) and not await w.js("[...document.querySelectorAll('[role=radio][aria-checked=true], [type=radio]:checked')].some(e => /GIG 32/.test((e.closest('label') ?? e).textContent))"):
+                await w.mouse.click(at['x'], at['y'])
+            if (at := await w.find(*COPY)) and not at['off']:
+                return at
+            await asyncio.sleep(.05)
+        fault('lost press', 'Copy can’t be pressed 3 s after the stick was chosen')
+        return None
+
+    async def shut():
+        for _ in range(3):
+            if not await w.js("[...document.querySelectorAll('[role=dialog], dialog')].some(one => one.getClientRects().length)"):
+                return
+            await w.keys.press('Escape')
+            await asyncio.sleep(.1)
+        fault('hangs', 'Escape doesn’t close the sheet of the copy')
+
     try:
         if not await w.js('!!pretend.plug'):
             return w.lacks('a copy to a stick', 'Music out')
         await w.js("pretend.pace = 40; pretend.plug('GIG 32')")
         await w.put(0, 1)
         await w.press('button', '^play, deck a$', True)
-        own = (await w.own())[0]['name']
-        await w.open_list(own)
-
-        async def ready():
-            if not await w.press('button', '^copy to (gig 32|a stick)', True):
-                return w.fault('lost press', 'nothing opens the copy to a stick that is in', 'Music out')
-            for _ in range(60):
-                at = await w.find(*COPY)
-                if at and not at['off']:
-                    return at
-                await asyncio.sleep(.05)
-            return w.fault('lost press', 'Copy can’t be pressed 3 s after the stick was chosen', 'Music out')
-
-        # A double-click, because the hand does that everywhere on a Mac.
+        await w.open_list((await w.own())[0]['name'])
+        if case == 'two sticks':
+            await w.js("pretend.plug('OLD 16', {had: {ids: ['7', '8', '9'], lists: ['Last summer']}})")
+            await asyncio.sleep(.1)
         if not (at := await ready()):
             return
         since = await w.mark()
-        await w.mouse.dblclick(at['x'], at['y'])
-        n = await w.counted(since, 'exportStart', 1)
-        if n != 1:
-            w.fault('lost press' if not n else 'doubled', f'a double-click on Copy starts {n} copies', 'Music out')
-        other = [one['op'] for one in await w.sent(since) if CHANGES.match(one['op']) and one['op'] != 'exportStart']
-        if other:
-            w.fault('nobody asked', f'the second click of a double-click on Copy falls through the sheet and sends {", ".join(other)}', 'Music out')
-        w.held('copies started by hand')
-
-        # The playlist that is copied is deleted meanwhile, and the deck plays on.
-        await w.settle(way='during a copy')
-        if (await w.js('hands.truth()'))['decks'][0]['state'] != 'playing':
-            w.fault('nobody asked', 'deck A stopped when a copy began', 'Music out')
-        await w.js("pretend.pull('GIG 32')")
-        if not await w.until("/pulled out/.test(document.body.innerText) || null", 2500):
-            w.fault('says nothing', 'the stick is pulled out in the middle of a copy, and the window doesn’t say it', 'Music out')
-        await w.settle(way='the stick was pulled out during a copy')
-
-        # Cancel: once, and the window is free again.
-        await w.js("pretend.plug('GIG 32')")
-        await asyncio.sleep(.1)
-        if at := await ready():
+        if case == 'a double-click on Copy':
+            # At its left end, where another button can be a moment later.
+            await w.mouse.dblclick(at['x'] - at['w'] * .4, at['y'])
+            n = await w.counted(since, 'exportStart', 1)
+            if n != 1:
+                fault('lost press' if not n else 'doubled', f'a double-click on Copy starts {n} copies')
+            if await w.sent(since, 'cancel'):
+                fault('lost press', 'the second click of a double-click on Copy stops the copy that the first one began')
+            other = [one['op'] for one in await w.sent(since) if CHANGES.match(one['op']) and one['op'] != 'exportStart']
+            if other:
+                fault('nobody asked', f'the second click of a double-click on Copy falls through the sheet and sends {", ".join(other)}')
+            await shut()
+            # Play on: the decks and the playlists work while it copies.
+            since = await w.mark()
+            await w.press('button', '^cue, deck b$|^volume, deck a$', True)
+            await w.put(1, 2)
+            if not await w.js('hands.truth().decks[1]'):
+                fault('lost press', 'no song can be loaded while a copy runs')
+            await w.settle(way=case)
+            if not await w.until("/is ready|“GIG 32” is ready/.test(document.body.innerText) || null", 4000):
+                fault('says nothing', 'the copy ended, and the window doesn’t say it')
+        elif case == 'pulled out in the middle':
             await w.mouse.click(at['x'], at['y'])
+            await asyncio.sleep(.5)
+            await w.js("pretend.pull('GIG 32')")
+            if not await w.until("/pulled out/i.test(document.body.innerText) || null", 2500):
+                fault('says nothing', 'the stick is pulled out in the middle of a copy, and the window doesn’t say it')
+            await w.settle(way=case)
+            await shut()
+            await w.js("pretend.plug('GIG 32')")
+            await asyncio.sleep(.2)
             since = await w.mark()
-            await asyncio.sleep(.4)
-            if not await w.press('button', '^cancel$', True):
-                w.fault('lost press', 'no Cancel while a copy runs', 'Music out')
-            elif not await w.until("pretend.sticks[0] && !pretend.sticks[0].had && /cancelled/i.test(hands.message() ?? '')", 3000):
-                w.fault('says nothing', 'Cancel during a copy doesn’t say that it is cancelled', 'Music out')
+            # The way back: straight from the sidebar, or through the words about the copy that broke.
+            if await w.press('button', '^show$', True):
+                await asyncio.sleep(.1)
+                await w.press('button', '^(go on|look again)$', True)
+                for _ in range(40):
+                    if await w.sent(since, 'exportStart'):
+                        break
+                    if (at := await w.find(*COPY)) and not at['off']:
+                        await w.mouse.click(at['x'], at['y'])
+                    await asyncio.sleep(.05)
+            elif at := await ready():
+                await w.mouse.click(at['x'], at['y'])
+            if await w.counted(since, 'exportStart', 1, 800) != 1:
+                fault('lost press', f'the stick is in again, and going on sends {len(await w.sent(since, "exportStart"))} copies')
+            await shut()
+        elif case == 'stopped':
+            await w.mouse.click(at['x'], at['y'])
+            await asyncio.sleep(.5)
+            if not await w.press('button', '^(cancel|stop)$', True):
+                fault('lost press', 'no Stop while a copy runs')
+            elif not await w.until("/cancelled|stopped/i.test(hands.message() ?? '') || null", 3000):
+                fault('says nothing', 'the copy was stopped, and the window doesn’t say it')
+            elif await w.js('!!pretend.sticks[0].had'):
+                fault('wrong stick', 'the copy went on after Stop')
+        else:
+            await w.js("pretend.pull('GIG 32')")
+            await asyncio.sleep(1)
+            at = await w.find(*COPY)
+            if at and not at['off']:
+                await w.mouse.click(at['x'], at['y'])
+                await asyncio.sleep(.1)
+                if await w.sent(since, 'exportStart'):
+                    fault('wrong stick', 'the chosen stick is pulled out while the sheet is open, the sheet chooses the other one by itself, and Copy then takes the songs off that one')
+            await shut()
+        if (await w.js('hands.truth()'))['decks'][0]['state'] != 'playing':
+            fault('nobody asked', 'deck A stopped because of a copy')
+        await w.settle(way=case)
+        w.held('copies to a stick by hand')
+    except Error as error:
+        w.fault('stopped', str(error)[:160], 'Shared', case)
+    finally:
+        await w.close()
 
-        # Two sticks. The chosen one goes away while the sheet is open.
-        await w.js("pretend.plug('OLD 16', {had: {ids: ['7', '8', '9'], lists: ['Last summer']}})")
-        await asyncio.sleep(.1)
-        if await ready():
-            chosen = "document.querySelector('[role=dialog] input[type=radio]:checked')?.closest('label')?.textContent ?? null"
-            if 'GIG 32' in (await w.js(chosen) or ''):
-                await w.js("pretend.pull('GIG 32')")
-                await asyncio.sleep(1)
-                now, at = await w.js(chosen), await w.find(*COPY)
-                if now and 'OLD 16' in now and at and not at['off']:
-                    w.fault('wrong stick', 'the chosen stick is pulled out while the sheet is open, and the sheet chooses the other stick by itself. Copy then takes the songs off that one',
-                            'Music out', 'two sticks, Copy to GIG 32, pull it out, look at the sheet')
-                else:
-                    w.held('sheets that didn’t choose another stick')
-            since = await w.mark()
-            await w.keys.press('Escape')
-            await asyncio.sleep(.1)
-            if await w.js("[...document.querySelectorAll('[role=dialog]')].some(one => one.getClientRects().length)"):
-                w.fault('hangs', 'Escape doesn’t close the sheet of the copy', 'Music out')
-        await w.settle(way='after all copies')
+
+async def twice(run):
+    """A double-click on “New playlist”, as an impatient hand does it, and Escape."""
+    w = await Window(run, 'New playlist, a double-click').open(songs=60)
+    try:
+        before = len(await w.own())
+        at = await w.find('button', NEW_LIST, True)
+        if not at:
+            return w.lacks('a new playlist', 'Window')
+        await w.mouse.dblclick(at['x'], at['y'])
+        await asyncio.sleep(.2)
+        await w.keys.press('Escape')
+        await asyncio.sleep(.3)
+        if (n := len(await w.own()) - before):
+            w.fault('nobody asked', f'a double-click on “New playlist” and then Escape leaves {n} empty playlist behind', 'Window', 'double-click on New playlist, Escape')
+        else:
+            w.held('double-clicks on New playlist that left nothing')
+        await w.settle()
     except Error as error:
         w.fault('stopped', str(error)[:160], 'Shared')
     finally:
@@ -1468,26 +1537,28 @@ async def places(run):
 
 # ---------- 7. only the keyboard ----------
 
-async def keyboard(run):
-    """Two songs onto two decks and a mix of both, without the mouse. Every way is found by its name."""
-    w = await Window(run, 'only the keyboard').open(songs=300)
+FOCUS = "(() => { const e = document.activeElement; return e && e !== document.body ? {name: e.getAttribute('aria-label') || e.textContent.trim() || e.placeholder || '', role: e.getAttribute('role') || e.tagName.toLowerCase(), ring: [e, document.getElementById(e.getAttribute('aria-activedescendant'))].some(e => e && (getComputedStyle(e).outlineStyle !== 'none' || getComputedStyle(e).boxShadow !== 'none'))} : null })()"
+
+
+async def tab_to(w, test, most=140):
+    """Tab until the name of the place that has the keyboard fits."""
+    for _ in range(most):
+        now = await w.js(FOCUS)
+        if now and re.search(test, now['name'], re.I):
+            return now
+        await w.keys.press('Tab')
+    return None
+
+
+async def around(run):
+    """Tab goes through the whole window. What it reaches, and whether each place can be seen."""
+    w = await Window(run, 'Tab').open(songs=60)
     try:
-        here = "(() => { const e = document.activeElement; return e && e !== document.body ? {name: e.getAttribute('aria-label') || e.textContent.trim() || e.placeholder || '', role: e.getAttribute('role') || e.tagName.toLowerCase(), ring: [e, document.getElementById(e.getAttribute('aria-activedescendant'))].some(e => e && (getComputedStyle(e).outlineStyle !== 'none' || getComputedStyle(e).boxShadow !== 'none'))} : null })()"
-
-        async def go(test, most=140):
-            """Tab until the name fits."""
-            for _ in range(most):
-                now = await w.js(here)
-                if now and re.search(test, now['name'], re.I):
-                    return now
-                await w.keys.press('Tab')
-            return None
-
         # Tab goes around once: what it reaches, and whether each place can be seen.
         reached, dark = [], set()
         for _ in range(170):
             await w.keys.press('Tab')
-            now = await w.js(here)
+            now = await w.js(FOCUS)
             # Between the last and the first place, some browsers stop at the page itself.
             if not now:
                 continue
@@ -1499,10 +1570,10 @@ async def keyboard(run):
         for name in sorted(dark):
             w.fault('no ring', f'nobody sees that “{name}” has the keyboard', 'Shared', 'press Tab until it is there')
         # The sidebar is one stop, and the arrows go on from there.
-        if await go('^all music'):
+        if await tab_to(w, '^all music'):
             for _ in range(20):
                 await w.keys.press('ArrowDown')
-                if now := await w.js(here):
+                if now := await w.js(FOCUS):
                     reached.append(now['name'])
             await w.open_list('All music')
         for one in await w.js('hands.controls()'):
@@ -1513,9 +1584,18 @@ async def keyboard(run):
         # A Mac passes these by, unless Keyboard navigation is on in its settings. No browser here can show that.
         if loose := await w.js('hands.loose()'):
             w.run.report.numbers.append('buttons without `tabindex="0"`, which Tab passes by on a Mac with ordinary settings (not tried on a Mac): ' + ', '.join(f'{part} {n}' for part, n in loose.items()))
-        await w.page.reload()
-        await w.until('app.ready', 5000)
-        if not await go('^songs$'):
+        await w.settle()
+    except Error as error:
+        w.fault('stopped', str(error)[:160], 'Shared')
+    finally:
+        await w.close()
+
+
+async def keyboard(run):
+    """Two songs onto two decks and a mix of both, without the mouse. Every way is found by its name."""
+    w = await Window(run, 'only the keyboard').open(songs=300)
+    try:
+        if not await tab_to(w, '^songs$'):
             return w.fault('not by keyboard', 'Tab never reaches the songs', 'Songs')
         for key, most in [('ArrowDown', 14), ('ArrowUp', 3)]:
             for n in range(1, most + 1):
@@ -1532,10 +1612,10 @@ async def keyboard(run):
             loads = lambda: w.until('deck => !!hands.truth().decks[deck]', 500, deck)
             for way in ['Shift+ArrowRight' if deck else 'Shift+ArrowLeft', 'Enter', 'Shift+Enter', letter.lower(), str(deck + 1), 'button']:
                 if way == 'button':
-                    if await go(rf'(load|put).*(deck )?{letter}$|^{letter}$|load on deck {letter}', 40):
+                    if await tab_to(w, rf'(load|put).*(deck )?{letter}$|^{letter}$|load on deck {letter}', 40):
                         await w.keys.press('Enter')
                 else:
-                    await go('^songs$')
+                    await tab_to(w, '^songs$')
                     await w.keys.press(way)
                 if await loads():
                     w.run.report.numbers.append(f'keyboard: {way} loads deck {letter}')
@@ -1548,7 +1628,7 @@ async def keyboard(run):
         await w.settle()
         for deck in [1, 0]:
             letter = 'AB'[deck]
-            if not await go(rf'^(play|pause), deck {letter}'):
+            if not await tab_to(w, rf'^(play|pause), deck {letter}'):
                 w.fault('not by keyboard', f'Tab never reaches Play of deck {letter}', 'Decks')
                 continue
             for key in ['Enter', ' ']:
@@ -1564,7 +1644,7 @@ async def keyboard(run):
             if not await w.find('slider', name):
                 w.lacks(f'“{name.split(",")[0]}” as a slider', 'Mixer')
                 continue
-            await go(f'^{name}')
+            await tab_to(w, f'^{name}')
             for key in ['ArrowDown', 'ArrowUp', 'Home', 'End']:
                 since, was = await w.mark(), await w.js('name => hands.stands(name)', name)
                 await w.keys.press(key)
@@ -1574,13 +1654,41 @@ async def keyboard(run):
                     break
             else:
                 w.held('knobs moved with keys')
+        # A button that isn't Play must do its own work with Space.
+        if await tab_to(w, '^library$'):
+            since = await w.mark()
+            await w.keys.press(' ')
+            await asyncio.sleep(.15)
+            if await w.js('app.view') != 'music' or await w.sent(since, 'mixPress'):
+                w.fault('not by keyboard', 'Space on the button “Library” doesn’t press it' + (', and plays a deck' if await w.sent(since, 'mixPress') else ''), 'Decks', 'Tab to Library, press Space')
+        since = await w.mark()
+        await w.press('searchbox', '^search', True)
+        await w.keys.type('a b c')
+        if [one for one in await w.sent(since) if CHANGES.match(one['op'])]:
+            w.fault('nobody asked', 'a space in the search plays a deck', 'Songs', 'type “a b c” in the search')
+        await w.settle()
+    except Error as error:
+        w.fault('stopped', str(error)[:160], 'Shared')
+    finally:
+        await w.close()
+
+
+async def letters(run):
+    """Words that are typed while a deck plays."""
+    w = await Window(run, 'typed letters').open(songs=300)
+    try:
         # Somebody looks for the next song by its name while a deck plays for the room. No letter may touch that deck.
+        await w.put(0, 1)
+        await w.put(1, 2)
         for words in ['late', 'nights', 'black', 'quiet', 'home', 'glow', 'dance', 'midnight', 'cold', 'take']:
             await w.until('hands.truth().decks[0]?.state === "playing"', 200) or await w.press('button', '^(play|pause), deck a$', True)
-            await w.until('hands.truth().decks[0]?.state === "playing"', 800)
+            if not await w.until('hands.truth().decks[0]?.state === "playing"', 1500):
+                w.fault('stopped', 'deck A doesn’t play, so nothing was tried', 'Breaker of hands', words)
+                break
             await w.js('app.active = 0')
             await w.open_list('All music')
-            await go('^songs$')
+            row = (await w.rows(3))[2]
+            await w.mouse.click(row['x'], row['y'])
             since = await w.mark()
             await w.keys.type(words, delay=20)
             await asyncio.sleep(.1)
@@ -1593,18 +1701,6 @@ async def keyboard(run):
             await w.press('searchbox', '^search', True)
             await w.keys.press('Control+a')
             await w.keys.press('Backspace')
-        # A button that isn't Play must do its own work with Space.
-        if await go('^library$'):
-            since = await w.mark()
-            await w.keys.press(' ')
-            await asyncio.sleep(.15)
-            if await w.js('app.view') != 'music' or await w.sent(since, 'mixPress'):
-                w.fault('not by keyboard', 'Space on the button “Library” doesn’t press it' + (', and plays a deck' if await w.sent(since, 'mixPress') else ''), 'Decks', 'Tab to Library, press Space')
-        since = await w.mark()
-        await w.press('searchbox', '^search', True)
-        await w.keys.type('a b c')
-        if [one for one in await w.sent(since) if CHANGES.match(one['op'])]:
-            w.fault('nobody asked', 'a space in the search plays a deck', 'Songs', 'type “a b c” in the search')
         await w.settle()
     except Error as error:
         w.fault('stopped', str(error)[:160], 'Shared')
@@ -1704,9 +1800,13 @@ def attacks(run, o):
                                        ((1180, 760), 1, 'large', '1180x760 larger text'), ((1180, 680), 1, 'large', '1180x680 larger text'),
                                        ((1280, 720), 2, 'plain', '2560x1440 at 200 percent')]:
         add('sizes', words, lambda size=size, scale=scale, folder=folder, words=words: sizes(run, size, scale, folder, words))
-    add('panels', 'copy by hand', lambda: copying(run))
+    for case in STICKS:
+        add('panels', f'copy to a stick: {case}', lambda case=case: copying(run, case))
+    add('panels', 'New playlist, a double-click', lambda: twice(run))
     add('panels', 'folders by hand', lambda: places(run))
+    add('keys', 'around with Tab', lambda: around(run))
     add('keys', 'keyboard', lambda: keyboard(run))
+    add('keys', 'letters', lambda: letters(run))
     for case in QUITS:
         add('quit', case, lambda case=case: quitting(run, case))
     if o.only and 'self' in o.only:
@@ -1819,7 +1919,7 @@ def show(engine, report, faults):
 def options():
     ask = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ask.add_argument('--mac', type=Path, default=HERE.parent, help='the folder `mac` to break')
-    ask.add_argument('--ref', default='', help='take the window of these branches from git: names with commas, `together` for all pushed t3/mac-* merged in one, or `all` for each of them and together')
+    ask.add_argument('--ref', default='', help='take the window of these branches from git: names with commas, `together` for all pushed t3/mac-* merged in one, `now` for the same without a look at the common state, or `all` for each of them and together')
     ask.add_argument('--browser', default='chromium,webkit')
     ask.add_argument('--only', type=lambda text: text.split(','), help='robot, slow, refused, amount, names, lists, sizes, panels, keys, quit, real, and self: does it see a window that is broken on purpose?')
     ask.add_argument('--seeds', default='1-2', type=lambda text: [n for piece in text.split(',') for n in range(int(piece.split('-')[0]), int(piece.split('-')[-1]) + 1)])
@@ -1832,16 +1932,18 @@ def options():
     ask.add_argument('--once', action='store_true', help='don’t try each fault again')
     ask.add_argument('--say', action='store_true', help='print what the robot did')
     o = ask.parse_args()
-    if o.ref in ['all', 'together']:
-        every = o.ref == 'all'
+    if o.ref in ['all', 'together', 'now']:
+        every, o.ref_only = o.ref == 'all', o.ref == 'now'
         names = subprocess.run(['git', 'for-each-ref', '--format=%(refname:short)', 'refs/remotes/origin/t3/mac-*'], cwd=HERE, capture_output=True, text=True, check=True).stdout.split()
         has = lambda ref: not subprocess.run(['git', 'cat-file', '-e', ref + ':mac/window/core.js'], cwd=HERE, capture_output=True).returncode
         o.ref = [ref for ref in names if '/mac-break' not in ref and has(ref)]
         o.ref.sort(key=lambda ref: ref != 'origin/t3/mac-app')
-        o.together = o.ref
+        # What the joiner put together already is the best beginning, because every conflict in it is solved.
+        joined = 'origin/export-check/window/team'
+        o.together = [joined, *o.ref] if has(joined) else o.ref
         # A branch without anything new in the window looks like the common state.
         new = lambda ref: subprocess.run(['git', 'diff', '--quiet', f'{o.ref[0]}...{ref}', '--', ':/mac/window', ':/mac/tests/pretend.js'], cwd=HERE, capture_output=True).returncode
-        o.ref = [o.ref[0], *(filter(new, o.ref[1:]) if every else []), 'together']
+        o.ref = ['together'] if o.ref_only else [o.ref[0], *(filter(new, o.ref[1:]) if every else []), 'together']
         piece, pieces = map(int, o.part.split('/'))
         # Every machine needs the common state, to say what a branch changes.
         o.ref = o.ref[:1] + o.ref[1:][piece - 1::pieces] if every else o.ref
