@@ -1,0 +1,324 @@
+"""Says whether a set went as it should, from what `set.py` wrote down while it ran. It starts nothing and waits for nothing,
+so `test_set.py` can give it evenings with one known fault each.
+
+It looks at what one can see from outside: did each planned failure really happen, what did the mixer say, how soon was
+everything there again, and was anything missing that nobody had planned? Whether each number of the sound is right is the work
+of `sets replay`."""
+
+import bisect
+from collections import namedtuple
+
+import watch
+
+Check = namedtuple("Check", "what right measured")
+
+# So soon must everything be there again after a repair, and so soon must the mixer say what is missing, in seconds. It needs
+# 0.1 s to be sure that a player is gone and 0.2 s for its card, and a new player 0.2 s until its first sound.
+BACK, SAYS = 1.0, 0.5
+# A piece may come 10 ms late, and a block of the card lasts 2.7 ms. When a processor of the computer stood still for longer
+# than that, a gap says nothing about the programs.
+STOOD_PIECE, STOOD_BLOCK = 0.005, 0.0025
+# How far around such a moment its effect can be seen.
+AROUND = 0.3
+# Shorter lives say nothing about growth: so many samples, one a second.
+ENOUGH = 240
+
+KINDS = {
+    "crash": "{who} crashes",
+    "freeze": "{who} freezes",
+    "cable": "The cable of {who} is out",
+    "card": "The sound card is gone, and its driver says so",
+    "card_stalls": "The sound card stops asking, and nobody says so",
+    "hands": "Nobody hears the hands",
+    "stick": "The stick of {who} is gone",
+    "disk": "The disk with the logs is full",
+    "busy": "Other programs take all processors",
+}
+
+
+def clock(at):
+    return f"{int(at // 60)}:{at % 60:04.1f}"
+
+
+def name(who):
+    return "the mixer" if who == "mixer" else f"player {who}"
+
+
+def words(kind, who):
+    text = KINDS[kind].format(who=name(who))
+    return text[0].upper() + text[1:]
+
+
+class Failure:
+    """One failure of the plan, as it really was. It happened between `begins` and `sure`. It was `over` when it was repaired,
+    or when the program was started again. Each of them is None when that never came."""
+
+    def __init__(self, number, plan, events):
+        self.kind, self.who, self.plan = plan["what"], plan["who"], plan
+        mine = {event["what"]: event for event in events if event.get("failure") == number}
+        self.begins = mine["fails"]["at"] if "fails" in mine else None
+        self.sure = mine["failed"]["at"] if "failed" in mine else None
+        self.proof = mine["failed"]["proof"] if "failed" in mine else False
+        self.over = mine["mended"]["at"] if "mended" in mine else None
+        if self.kind == "crash" and self.begins is not None:
+            again = (one["at"] for one in events if one["what"] == "starts" and one["who"] == self.who)
+            self.over = next((at for at in again if at > self.begins), None)
+        # What the mixer said, and how long after the beginning. How long after the repair everything was there again.
+        self.says = self.said_after = self.back_after = None
+        self.is_back = None
+
+    def players(self):
+        """Whose sound can be missing because of it."""
+        if self.kind in ("stick", "disk", "hands"):
+            return ""
+        return self.who if self.who in ("A", "B") else "AB"
+
+    def sentence(self):
+        """What the mixer has to say about it. None when it can't, or needs not."""
+        if self.kind in ("card", "card_stalls"):
+            return "sound card of the mixer is gone"
+        if self.kind in ("crash", "freeze", "cable") and self.who != "mixer":
+            return f"Player {self.who} sends nothing"
+        return None
+
+
+class Evening:
+    """Puts the events of a set in order."""
+
+    def __init__(self, plan, events):
+        of = lambda what: [event for event in events if event["what"] == what]
+        self.plan, self.seen, self.turns, self.told = plan, of("seen"), of("turn"), of("told")
+        self.stands, self.wrong, self.ends = of("stands"), of("wrong"), of("ends")
+        self.end = max((event["at"] for event in events), default=0.0)
+        self.whole = any(event["whole"] for event in of("end"))
+        self.times = [one["at"] for one in self.seen]
+        # From when to when each player ran, for all of its lives.
+        self.lives = {"A": [], "B": []}
+        for start in of("starts"):
+            if start["who"] in self.lives:
+                over = (one["at"] for one in self.ends if (one["who"], one["life"]) == (start["who"], start["life"]))
+                self.lives[start["who"]].append((start["at"], next(over, self.end)))
+        self.mixers = [one["at"] for one in of("starts") if one["who"] == "mixer"]
+        self.failures = [Failure(number, one, events) for number, one in enumerate(plan["failures"])]
+        for one in self.failures:
+            if one.begins is not None:
+                self._proof(one)
+                self._said(one)
+                self._back(one)
+
+    def between(self, since, until):
+        """What was seen in this time."""
+        return self.seen[bisect.bisect_left(self.times, since) : bisect.bisect_right(self.times, until)]
+
+    def before(self, at):
+        """The last thing that was seen before this moment."""
+        place = bisect.bisect_left(self.times, at)
+        return self.seen[place - 1] if place else None
+
+    def missing(self, seen, players="AB"):
+        """What isn't there in this answer of the mixer, although it should be when nothing has failed."""
+        look, at = seen["look"], seen["at"]
+        found = [] if look["card"] == "running" else ["the sound card"]
+        found += [] if look["open"] else ["the outputs"]
+        running = [who for who in players if any(since <= at <= until for since, until in self.lives[who])]
+        return found + [f"player {who}" for who in running if look["players"]["AB".index(who)]["state"] != "playing"]
+
+    def _until(self, one):
+        return self.end if one.over is None else one.over
+
+    def _beside(self, one, since, until):
+        """Other failures in this time that can hide what this one does, or do the same."""
+        return [
+            other
+            for other in self.failures
+            if other is not one and other.begins is not None and set(other.players()) & set(one.players())
+            if other.begins <= until and self._until(other) >= since
+        ]
+
+    def _proof(self, one):
+        """Whether a failure happened that only the mixer can see."""
+        first, after = self.before(one.begins), self.between(one.begins, self._until(one) + BACK)
+        changed = lambda count: any(at["life"] != first["life"] or count(at["look"]) != count(first["look"]) for at in after)
+        if one.kind == "cable" and first:
+            player = "AB".index(one.who)
+            if changed(lambda look: look["players"][player]["connections"]):
+                one.proof = True
+            elif f"player {one.who}" not in self.missing(first) and any(a <= one.begins < b for a, b in self.lives[one.who]):
+                one.proof = False
+        if one.kind in ("card", "card_stalls") and first:
+            if changed(lambda look: look["losses"]) or any("the sound card" in self.missing(at) for at in after):
+                one.proof = True
+            elif not self.missing(first, "") and self._until(one) - one.begins > 0.3:
+                one.proof = False
+        if one.kind == "hands" and one.over is not None:
+            # The mixer asks again as soon as somebody is there.
+            asked = any(one.over <= told["at"] <= one.over + BACK for told in self.told)
+            heard = any(turn["sent"] for turn in self.turns if one.sure < turn["at"] < one.over)
+            one.proof = False if heard else asked or None
+
+    def _said(self, one):
+        sentence = one.sentence()
+        for at in self.between(one.begins, self._until(one)) if sentence else ():
+            for line in at["look"]["says"]:
+                if sentence in line or ("Neither player" in line and one.who):
+                    one.says, one.said_after = line, at["at"] - one.begins
+                    return
+
+    def _back(self, one):
+        """When everything was there again. When something else has failed meanwhile, the last repair counts."""
+        if not one.players() or one.over is None:
+            return
+        since = one.over
+        while True:
+            back = next((at["at"] for at in self.between(since, self.end) if not self.missing(at, one.players())), None)
+            later = [self._until(other) for other in self._beside(one, since, back or self.end)]
+            if not later or max(later) <= since:
+                break
+            since = max(later)
+        one.is_back = back is not None
+        one.back_after = (back or self.end) - since
+
+    def reason(self, at, players="AB", stood=STOOD_PIECE):
+        """Why something can be missing at this moment: `planned`, `busy` when the computer had no time, or None."""
+        for one in self.failures:
+            if one.begins is not None and set(one.players()) & set(players) and one.begins - 0.01 <= at <= self._until(one) + BACK:
+                return "planned"
+        # A player that starts or ends, and a mixer that starts.
+        moments = [moment for who in players for life in self.lives[who] for moment in life] + self.mixers
+        if any(-0.05 <= at - moment <= BACK for moment in moments):
+            return "planned"
+        if any(one["late"] > stood and -AROUND <= at - one["at"] <= AROUND for one in self.stands):
+            return "busy"
+        return None
+
+
+def _surprises(evening):
+    """What was missing without a plan: when, what, and whether the computer was too busy."""
+    found, gone = [], set()
+    for at in evening.seen:
+        now = set(evening.missing(at))
+        for what in sorted(now):
+            players = what[-1] if what.startswith("player") else "AB"
+            reason = evening.reason(at["at"], players)
+            if reason != "planned" and what not in gone:
+                found.append((at["at"], f"{what} was missing", reason))
+        gone = now
+    # Something can be gone and back between two looks. The mixer counts it.
+    for before, after in zip(evening.seen, evening.seen[1:]):
+        if before["life"] != after["life"]:
+            continue
+        for who, one, two in zip("AB", before["look"]["players"], after["look"]["players"]):
+            for count, text in [("stops", "had a gap"), ("jumps", "lost pieces on the way"), ("connections", "connected again")]:
+                if two[count] > one[count] and (reason := evening.reason(after["at"], who)) != "planned":
+                    found.append((after["at"], f"player {who} {text}", reason))
+        for count, text in [("losses", "the card was gone"), ("left_out", "the card got no block"), ("late", "a block came too late")]:
+            if after["look"][count] > before["look"][count]:
+                reason = evening.reason(after["at"], "AB", STOOD_BLOCK)
+                if reason != "planned":
+                    found.append((after["at"], text, reason))
+    return sorted(found, key=lambda one: one[0])
+
+
+def _worst(found):
+    """No when something has no reason, None when the computer was the reason, yes when there is nothing."""
+    reasons = [reason for _, _, reason in found]
+    return False if None in reasons else None if reasons else True
+
+
+def _some(found):
+    lines = [f"{clock(at)} {text}{', when the computer stood still' if reason else ''}" for at, text, reason in found]
+    return "; ".join(lines[:5]) + (f"; and {len(lines) - 5} more" if len(lines) > 5 else "") or "nothing"
+
+
+def judge(plan, events, samples=(), reports=None):
+    """Gives the failures and the checks. `reports` are what the players said about themselves, as (player, life): report, with
+    None for one that couldn't be written because the disk was full."""
+    evening, checks = Evening(plan, events), []
+
+    def check(what, right, measured):
+        checks.append(Check(what, right, measured))
+
+    why = [one["why"] for one in evening.wrong]
+    check("The set came to its end, and no program ended or stood still by itself", evening.whole and not why, " ".join(why) or clock(plan["seconds"]))
+
+    never = [one for one in evening.failures if not one.proof and one.proof is not None]
+    unseen = sum(one.proof is None for one in evening.failures)
+    text = "; ".join(f"{clock(one.plan['at'])} {words(one.kind, one.who)}: it didn't" for one in never[:5])
+    done = f"{len(evening.failures) - unseen} of {len(evening.failures)}"
+    check("Every planned failure really happened", not never, text or done + (f". {unseen} couldn't be seen from outside" if unseen else ""))
+
+    # Only failures that were alone and long enough: the mixer needs some time to be sure, and it says one thing at a time.
+    mute, slowest = [], 0.0
+    for one in evening.failures:
+        lasted = evening._until(one) - (one.sure or 0) if one.proof else 0
+        if one.sentence() and lasted > SAYS and not evening._beside(one, one.begins - BACK, one.begins + SAYS):
+            if one.said_after is None or one.said_after > SAYS:
+                mute.append((one.begins, f"nothing about: {words(one.kind, one.who)}", evening.reason(one.begins, "")))
+            else:
+                slowest = max(slowest, one.said_after)
+    check("The mixer says what is missing", _worst(mute), _some(mute) if mute else f"after {slowest:.2f} s at most")
+
+    slow = []
+    for one in evening.failures:
+        if one.is_back is not None and (not one.is_back or one.back_after > BACK) and one.over < evening.end - BACK:
+            busy = any(stand["late"] > STOOD_PIECE and one.over <= stand["at"] <= one.over + one.back_after for stand in evening.stands)
+            gone = f"not back after {one.back_after:.1f} s" if one.is_back else "it never came back"
+            slow.append((one.begins, f"{words(one.kind, one.who)}: {gone}", "busy" if busy else None))
+    longest = max((one.back_after for one in evening.failures if one.is_back), default=0)
+    check("After each repair, everything is there again", _worst(slow), _some(slow) if slow else f"after {longest:.2f} s at most")
+
+    found = _surprises(evening)
+    check("Nothing was missing that nobody had planned", _worst(found), _some(found))
+
+    late, broken, told = [], [], 0
+    for (who, life), report in (reports or {}).items():
+        if report is None:
+            continue
+        told += 1
+        since = evening.lives[who][life - 1][0]
+        # It counts from the first block, about 0.1 s later.
+        late += [(since + one["at"], f"player {who} had {one['blocks']} late blocks", evening.reason(since + one["at"], who)) for one in report["late"]["events"]]
+        for what, count in [("missing frames", report["missing_frames"]), ("times memory was reserved in its sound", report["memory"]["allocations"]),
+                            ("numbers that aren't numbers", report["sound"]["broken"])]:
+            if count:
+                broken.append(f"player {who}, life {life}: {count} {what}")
+    late = [one for one in late if one[2] != "planned"]
+    check("The players had every block ready in time", _worst(late), _some(late) if late else f"{told} reports")
+    check("They missed no frame of their songs, and reserved no memory for a block", not broken, "; ".join(broken) or f"{told} reports")
+    unsaid = [f"{who}, life {life}" for (who, life), report in (reports or {}).items() if report is None]
+    if unsaid:
+        check("Reports that couldn't be written, because the disk was full", True, "; ".join(unsaid))
+
+    lost = max((at["look"]["not_saved"] for at in evening.seen), default=0)
+    check("The mixer has kept everything on its tapes", lost == 0, f"{lost} entries are missing")
+
+    grown, judged = [], 0
+    by_life = {}
+    for one in samples:
+        by_life.setdefault((one["who"], one["life"]), []).append(one)
+    for (who, life), some in sorted(by_life.items()):
+        if len(some) >= ENOUGH:
+            judged += 1
+            grown += [f"{name(who)}, life {life}: {what} from {before:,.0f} to {after:,.0f}" for what, before, after in watch.grows(some)]
+    check("No program needs more and more memory, threads or files", not grown if judged else None if plan["seconds"] >= 2 * ENOUGH else True,
+          "; ".join(grown) or (f"{judged} lives of at least {ENOUGH // 60} minutes" if judged else "every life was too short to say it"))
+    return evening.failures, checks
+
+
+def table(failures):
+    """Each failure in plain words."""
+    lines = []
+    for one in failures:
+        if one.begins is None:
+            lines.append(f"{clock(one.plan['at']):>8}  {words(one.kind, one.who)}: this never came")
+            continue
+        lasted = f", for {one.over - one.begins:.2f} s" if one.over is not None else ", until the end"
+        moment = f", {one.plan['moment']}" if one.plan.get("moment") else ""
+        lines.append(f"{clock(one.begins):>8}  {words(one.kind, one.who)}{lasted}{moment}")
+        if one.says:
+            lines.append(f"{'':10}{one.said_after:.2f} s later the mixer says: {one.says}")
+        if one.is_back:
+            lines.append(f"{'':10}Everything was there again {one.back_after:.2f} s after the repair")
+        elif one.is_back is False:
+            lines.append(f"{'':10}It never came back")
+    return "\n".join(lines)
