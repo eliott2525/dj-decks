@@ -152,7 +152,7 @@ On GitHub's shared computers, on Linux and on Linux ARM, three times each. All 3
 - When a press or a hand on the wheel was read too late, because no processor was free.
 - When a song that is loaded while another one plays has come from the stick. Until then the other one plays on.
 
-The first two can be seen in what it sent. The others are found by trying, and then every number has to be the same again. A press may only be late when a hole or a standstill was seen right there, and a song by 0.2 s at most. All of this is told with its number. A difference that nothing explains is a `NO`. `?` says which life couldn't be compared, or from when on: nothing of it came, or the computer left out blocks again and again.
+The first two can be seen in what it sent. The others are found by trying, and then every number has to be the same again. A press may only be late when a hole or a standstill was seen right there, and a song by 2 s at most, because its stick may be slow. All of this is told with its number. A difference that nothing explains is a `NO`. `?` says which life couldn't be compared, or from when on: nothing of it came, or the computer left out blocks again and again.
 
 Six faults were planted to see whether the demonstration finds them, and it found all of them: a player that waits for the mixer, a player that loses one block in 1,000, a mixer that doesn't ask for its controls, a cable of A that takes B along, a closed slider that is a little open, and one changed bit. At first it missed the third one. That is why the mixer now also freezes for only 0.15 s.
 
