@@ -27,8 +27,8 @@ seconds since the set began. The first line gives that moment on the clock of th
 | `fails` | Just before something fails | `failure`: its place in the `failures` of the plan, from 0. `kind` and `who`: as in the plan. `planned`: when it should have failed. `lasts`: how long it should last |
 | `failed` | As soon as it has surely happened | `failure`, and `proof`: true when it was seen from outside, false when it didn't happen, null when nobody could see it |
 | `mends` | Just before it is repaired | `failure` |
-| `mended` | As soon as it surely is | `failure`. A program that is started again needs some more time after that |
-| `seen` | When the mixer has answered `look`: when something has changed, and once a second | `life`, and its whole answer in `look`: `mixer/program/src/hands.rs`, `json` |
+| `mended` | As soon as it surely is | `failure`. A program that is started again needs some more time after that. `used` for `busy`: how many seconds of all processors the other programs got |
+| `seen` | When the mixer has answered `look`: when something has changed, once a second, and just after each failure and repair | `life`, and its whole answer in `look`: `mixer/program/src/hands.rs`, `json` |
 | `stands` | When a processor of the computer did nothing for a program that wanted to run | `cpu`, and `late`: for how many seconds. `at` is when it went on |
 | `wrong` | When this program sees that something can't go on | `why`, in words. The set ends early then |
 | `end` | The last line | `whole`: false when the set was stopped early |
@@ -192,7 +192,7 @@ class Set:
 
     def _start(self, who, command, log, **more):
         self.lives[who] += 1
-        out = os.open(log, os.O_WRONLY | os.O_CREAT | os.O_APPEND)
+        out = os.open(log, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
         # The mixer ends when its input ends. A player reads none.
         given = subprocess.PIPE if who == "mixer" else subprocess.DEVNULL
         self.log("starts", who=who, life=self.lives[who], **more)
@@ -302,10 +302,12 @@ class Set:
         self.busy = [subprocess.Popen(work) for _ in range(2 * len(os.sched_getaffinity(0)))]
 
     def over_busy(self, _):
+        used = sum((watch.look(one.pid) or {"cpu": 0})["cpu"] for one in self.busy)
         for one in self.busy:
             one.kill()
             one.wait()
         self.busy = []
+        return {"used": round(used, 2)}
 
     def fail(self, number):
         one = self.plan["failures"][number]
@@ -314,6 +316,7 @@ class Set:
         again = self._same(kind, who)
         self.active[number] = one
         self.log("failed", failure=number, proof=False if again else getattr(self, f"fail_{kind}")(who))
+        self.hands.something_happened()
 
     def mend(self, number):
         one = self.plan["failures"][number]
@@ -321,10 +324,10 @@ class Set:
         if kind != "crash":
             self.log("mends", failure=number)
         del self.active[number]
-        if not self._same(kind, who):
-            getattr(self, f"over_{kind}")(who)
+        more = {} if self._same(kind, who) else getattr(self, f"over_{kind}")(who) or {}
         if kind != "crash":
-            self.log("mended", failure=number)
+            self.log("mended", failure=number, **more)
+        self.hands.something_happened()
         self.repaired = self.log.now()
 
     def _same(self, kind, who):

@@ -60,6 +60,9 @@ class Failure:
         self.sure = mine["failed"]["at"] if "failed" in mine else None
         self.proof = mine["failed"]["proof"] if "failed" in mine else False
         self.over = mine["mended"]["at"] if "mended" in mine else None
+        if self.kind == "busy" and self.over is not None:
+            # They should get all processors. Half of one is already more than somebody who isn't there.
+            self.proof = mine["mended"].get("used", 0) > 0.5 * (self.over - self.begins)
         if self.kind == "crash" and self.begins is not None:
             again = (one["at"] for one in events if one["what"] == "starts" and one["who"] == self.who)
             self.over = next((at for at in again if at > self.begins), None)

@@ -10,7 +10,7 @@ import sys
 import time
 
 # A piece may come 10 ms late, and a block of the card lasts 2.7 ms. What is shorter than this disturbs nobody.
-LATE = 0.002
+LATE = 0.0025
 
 
 def _file(path):

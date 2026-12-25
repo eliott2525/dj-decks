@@ -131,6 +131,13 @@ class Verdicts(unittest.TestCase):
             found = wrong(self.PLAN, events)
             self.assertIn(text, found["After each repair, everything is there again"].measured)
 
+    def test_a_computer_that_was_busy(self):
+        plan = small.plan(SONGS, 20, small.failure(10, "busy", None, 2))
+        for used, right in [(20.0, True), (0.1, False)]:
+            events = evening(plan)
+            next(event for event in events if event["what"] == "mended")["used"] = used
+            self.assertEqual(verdict.judge(plan, events)[1][1].right, right)
+
     def test_a_mixer_that_says_nothing(self):
         self.assertIn("Player A crashes", self.assertWrong("The mixer says what is missing", evening(self.PLAN, mixer_says=False)))
 
