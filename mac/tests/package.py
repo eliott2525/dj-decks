@@ -1,7 +1,9 @@
 """Check the bundle, its model and the arm64 load commands on Linux."""
 from hashlib import sha256
+import os
 from pathlib import Path
 import plistlib
+import re
 import struct
 import zipfile
 
@@ -13,8 +15,17 @@ with zipfile.ZipFile(Path(__file__).parents[1] / 'target/Decks.zip') as archive:
     assert archive.getinfo(binary).external_attr >> 16 & 0o111 == 0o111
     model = archive.read(root + 'Resources/beat_this.onnx')
     assert sha256(model).hexdigest() == '5f810debe53459b559127fb55bbad40035bb47cc567b20e501670f968c770f02'
-    for name in ['ui/index.html', 'ui/app.js', 'ui/bridge.js', 'ui/export.js', 'ui/library.js', 'ui/mix.js',
-                 'ui/scroll.js', 'ui/wave.js', 'ui/style.css', 'ui/mix.css', 'beat_this-LICENSE.txt', info['CFBundleIconFile']]:
+    # The page that was asked for, with everything that it loads, and nothing that belongs to a test.
+    source = Path(__file__).parents[1] / os.getenv('DECKS_PAGE', 'ui')
+    page = archive.read(root + 'Resources/ui/index.html')
+    assert page == (source / 'index.html').read_bytes()
+    loads = re.findall(r'(?:src|href)="([\w.-]+\.(?:js|css))"', page.decode())
+    assert 'bridge.js' in loads and len(loads) == len(set(loads)) > 5, loads
+    for name in loads:
+        assert archive.read(root + 'Resources/ui/' + name) == (source / name).read_bytes(), name
+    packed = {name.split('/')[-1] for name in archive.namelist() if '/ui/' in name} - {''}
+    assert packed == {'index.html', *loads}, packed
+    for name in ['beat_this-LICENSE.txt', info['CFBundleIconFile']]:
         assert archive.read(root + 'Resources/' + name)
     exe = archive.read(binary)
 

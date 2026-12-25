@@ -3,6 +3,8 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 exe=${1:-target/aarch64-apple-darwin/release/decks-prep}
+# The page that the app opens: `ui` is the old one, and `window` the new one. This is the only place that chooses it.
+page=${DECKS_PAGE:-ui}
 mkdir -p target
 work=$(mktemp -d target/bundle.XXXXXX)
 bundle="$work/Decks.app/Contents"
@@ -10,7 +12,7 @@ mkdir -p "$bundle/MacOS" "$bundle/Resources/ui"
 install -m 755 "$exe" "$bundle/MacOS/Decks"
 cp native/Info.plist "$bundle"
 cp native/Decks.icns ../LICENSE ../engine/bar-finder/beat_this-LICENSE.txt "$bundle/Resources/"
-cp ui/*.html ui/*.css ui/*.js "$bundle/Resources/ui/"
+cp -L "$page"/*.html "$page"/*.css "$page"/*.js "$bundle/Resources/ui/"
 model="$bundle/Resources/beat_this.onnx"
 if [[ -n ${DECKS_MODEL:-} ]]; then
     cp "$DECKS_MODEL" "$model"
@@ -24,4 +26,4 @@ if [[ $(uname -s) == Darwin ]]; then
 fi
 (cd "$work" && zip -qr Decks.zip Decks.app)
 mv "$work/Decks.zip" target/Decks.zip
-echo "Built mac/target/Decks.zip"
+echo "Built mac/target/Decks.zip with the page of mac/$page"

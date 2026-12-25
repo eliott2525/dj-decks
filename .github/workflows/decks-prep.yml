@@ -25,14 +25,18 @@ defaults:
   run:
     working-directory: mac
 jobs:
-  # The new window, mac/window. Each part has its own file of tests, and its own machine here.
+  # The new window, mac/window. Each part has its own file of tests. Three of them run beside each other on one machine,
+  # because GitHub gives all branches together only a few machines.
   page:
-    name: New window, ${{ matrix.part }}
+    name: New window, ${{ matrix.parts }}
     if: ${{ !startsWith(github.ref, 'refs/heads/export-check/') || startsWith(github.ref, 'refs/heads/export-check/page/') || startsWith(github.ref, 'refs/heads/export-check/window/') }}
     strategy:
       fail-fast: false
       matrix:
-        part: [core, window, songs, decks, waveforms, mixer, music_in, music_out, together]
+        include:
+          - { name: a, parts: core window songs }
+          - { name: b, parts: decks waveforms mixer }
+          - { name: c, parts: music_in music_out together }
     runs-on: ubuntu-24.04
     # It has both browsers.
     container: mcr.microsoft.com/playwright/python:v1.56.0-noble
@@ -40,13 +44,13 @@ jobs:
     steps:
       - uses: actions/checkout@v5
       - run: pip install --quiet --break-system-packages playwright==1.56.0 && mkdir -p shots
-      - run: python3 -u tests/page/${{ matrix.part }}.py
+      - run: tests/page/beside.sh ${{ matrix.parts }}
         env:
           DECKS_PICTURES: shots
       - uses: actions/upload-artifact@v4
         if: ${{ !cancelled() }}
         with:
-          name: Window-${{ matrix.part }}
+          name: Window-pictures-${{ matrix.name }}
           path: mac/shots
           retention-days: 7
           if-no-files-found: ignore
