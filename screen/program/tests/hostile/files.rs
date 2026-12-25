@@ -160,11 +160,11 @@ fn names_that_nobody_expects() {
     robot.lists();
     let songs = robot.walk();
     assert_eq!(songs.len(), names.len(), "{songs:#?}");
-    for n in 0..songs.len() {
+    for (n, song) in songs.iter().enumerate() {
         robot.lists();
         robot.all(&["turn -50", &format!("turn {n}"), "wait 50"]);
         let (_, landed) = outcome(&mut robot);
-        assert!(landed, "{}", songs[n]);
+        assert!(landed, "{song}");
     }
     for order in ["tap search", "wait 100", "tap waveform", "wait 100"] {
         robot.say(order);

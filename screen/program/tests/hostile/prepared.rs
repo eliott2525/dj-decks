@@ -184,7 +184,7 @@ fn a_stick_with_impossible_numbers() {
     robot.lists();
     robot.kind("Track");
     assert_eq!(robot.state().count("/list/many"), songs.len() as i64);
-    for n in 0..songs.len() {
+    for (n, song) in songs.iter().enumerate() {
         robot.lists();
         robot.all(&["turn -100", &format!("turn {n}"), "wait 50", "tap knob"]);
         let mut looks = 0;
@@ -197,7 +197,7 @@ fn a_stick_with_impossible_numbers() {
             robot.wait(4500);
             continue;
         }
-        let title = songs[n].title.clone();
+        let title = &song.title;
         robot.all(&["wait 300", "tap play", "wait 300", "tap four", "wait 700", "jump 4", "wait 300", "jump -16"]);
         robot.all(&["wait 300", "loop 1", "wait 300", "loop 64", "wait 300", "tap loop-out", "wait 300"]);
         robot.all(&["tap jump-ahead", "wait 200", "tap loop-in", "wait 700", "tap loop-out", "wait 200"]);

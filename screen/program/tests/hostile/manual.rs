@@ -300,3 +300,31 @@ fn the_lines_can_be_moved_by_less_than_a_beat() {
     let after = robot.deck().beat();
     assert!((after - before).abs() > 0.0001, "the beats stay where they were");
 }
+
+/// Version 1, "Search and load": the finished player has the board and the screen, and no keyboard. A song is on the deck,
+/// and the DJ needs the next one. No button of the board and no place on the screen opens the list or the search.
+#[test]
+#[ignore = "shows a fault: without a keyboard nobody gets to the list, and it waits for the owner how it should open"]
+fn the_list_opens_without_a_keyboard() {
+    let mut robot = on(5);
+    board(&mut robot);
+    let there = |robot: &mut Robot| robot.state().screen() != "wave";
+    let mut opens = Vec::new();
+    for button in ["knob", "loop-in", "loop-out", "four", "eight", "jump-back", "jump-ahead", "cue", "play"] {
+        robot.all(&[&format!("board tap {button}"), "wait 50"]);
+        if there(&mut robot) {
+            opens.push(button.to_owned());
+            robot.all(&["tap waveform", "wait 50"]);
+        }
+    }
+    for y in (20..720).step_by(40) {
+        for x in (20..1280).step_by(40) {
+            robot.finger(f64::from(x), f64::from(y));
+            if there(&mut robot) {
+                opens.push(format!("{x} {y}"));
+                robot.all(&["tap waveform", "wait 50"]);
+            }
+        }
+    }
+    assert!(!opens.is_empty(), "no button of the board and none of 576 places on the screen");
+}
