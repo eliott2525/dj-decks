@@ -181,7 +181,8 @@ mod program {
             let _ = writeln!(out, "{}", knob(view, marks, one));
         }
         out.push('\n');
-        for (key, count) in Key::ALL.into_iter().zip(view.presses) {
+        // TIME only turns.
+        for (key, count) in Key::ALL.into_iter().zip(view.presses).filter(|(key, _)| *key != Key::Time) {
             let down = view.reader.held() >> key.number() & 1 == 1;
             let _ = write!(
                 out,

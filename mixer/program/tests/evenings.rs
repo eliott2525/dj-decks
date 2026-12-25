@@ -9,7 +9,7 @@ mod pretend;
 use board_message::mixer::{Key, Knob};
 use mixer_core::{Channel, Control};
 use mixer_live::{Blocks, LiveMixer, Nanos, Source, input};
-use mixer_panel::{HAND_MS, Marks, Panel, VOLUME_MS};
+use mixer_panel::{Marks, Panel};
 use mixer_program::OUTS;
 use mixer_program::desk::Desk;
 use mixer_program::knobs::{AT_MOST, Link, Listens, NO_BOARD};
@@ -67,12 +67,13 @@ struct World {
     said: Vec<String>,
 }
 
-/// The fastest hand on a control needs this time from end to end, in milliseconds. Nothing for a switch.
+/// The fastest hand on a control needs this time from end to end, in milliseconds (rule 123). Nothing for a switch. The numbers
+/// stand here once more, so that a wrong one in the panel is found.
 fn fastest(control: Control) -> Option<f32> {
     use Control::*;
     match control {
-        Gain(_) | Low(_) | Mid(_) | High(_) | Slider(_) | Blend | Phones | Main => Some(VOLUME_MS as f32),
-        Filter(_) | EchoAmount => Some(HAND_MS as f32),
+        Gain(_) | Low(_) | Mid(_) | High(_) | Slider(_) | Blend | Phones | Main => Some(10.0),
+        Filter(_) | EchoAmount => Some(50.0),
         _ => None,
     }
 }
@@ -391,7 +392,7 @@ fn a_slider_that_was_closed_while_the_program_was_frozen_is_never_heard() {
 #[test]
 fn the_mixer_opens_only_when_every_control_is_at_its_knob() {
     for seed in SEEDS {
-        for (frozen, place) in [(150, 4_095), (500, 4_095), (500, 0), (3000, 1_000)] {
+        for (frozen, place) in [(150, 4_095), (500, 4_095), (500, 0), (3000, 0), (3000, 1_000)] {
             let mut world = World::playing(seed);
             world.board.turn(Knob::SliderA, 0);
             world.run(200);
@@ -401,8 +402,10 @@ fn the_mixer_opens_only_when_every_control_is_at_its_knob() {
             world.plug();
             world.run(500);
             assert!((0.01..0.9).contains(&world.at(SLIDER)), "it is on its way: {}", world.at(SLIDER));
+            // After more than 0.6 s, the place isn't in the old messages that Linux has kept.
+            world.freeze(frozen / 2);
             world.board.turn(Knob::SliderA, place);
-            world.freeze(frozen);
+            world.freeze(frozen / 2);
             world.run(500);
             assert_eq!(world.opened_with, Some(value(Knob::SliderA, place)), "{frozen} ms");
         }
