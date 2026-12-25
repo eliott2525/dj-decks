@@ -406,10 +406,17 @@ pub fn check() -> i32 {
             println!(". Not used: {why}");
             continue;
         }
-        match measure(id) {
-            Ok((text, good)) => {
-                println!("{text}: {}", if good { "fine" } else { "FAILED" });
-                fine &= good;
+        let mut measured = measure(id);
+        // Another program, or the host of a virtual Mac, can take the processor away for a moment. A fault of ours is there
+        // the second time too.
+        if let Ok((text, true, false)) = &measured {
+            print!("{text}: TOO LATE, so once more");
+            measured = measure(id);
+        }
+        match measured {
+            Ok((text, sound, in_time)) => {
+                println!("{text}: {}", if sound && in_time { "fine" } else { "FAILED" });
+                fine &= sound && in_time;
             }
             Err(why) => {
                 println!(": FAILED. {why}");
@@ -420,7 +427,8 @@ pub fn check() -> i32 {
     i32::from(!fine)
 }
 
-fn measure(id: Option<&str>) -> Result<(String, bool), String> {
+/// What was measured, whether the output is as it should be, and whether the blocks came in time.
+fn measure(id: Option<&str>) -> Result<(String, bool, bool), String> {
     let (_decks, mut lates, rig) = rig(48_000);
     let shared = rig.shared();
     let (opened, mut card) = open(id, &Stage::new(rig))?;
@@ -461,5 +469,5 @@ fn measure(id: Option<&str>) -> Result<(String, bool), String> {
     let sensible = timed && most > 0.0 && most < 5_000.0;
     let steady = (came as f64 - expected).abs() <= 3.0 + expected * 0.05;
     // One block in a hundred may be late: this program has no say in what else the machine does.
-    Ok((text, sensible && steady && late.max(behind) * 100 <= came && !changed && quiet))
+    Ok((text, sensible && !changed && quiet, steady && late.max(behind) * 100 <= came))
 }
