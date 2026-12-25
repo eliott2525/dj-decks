@@ -48,6 +48,7 @@ This plays a set of two hours in real time, while something fails about every te
 |---|---|
 | `--mount` | Puts the logs on a small disk of their own, which is really filled. It needs root, or `sudo` without a password. Without it, a program that lives while the disk should be full writes to `/dev/full` |
 | `--keep FOLDER` | Keeps everything: 5.5 GB for each hour. `sets replay` begins when the set is over then |
+| `--tapes FOLDER` | When something was wrong, what each player sent goes into a new folder, so that somebody can look for the reason. Until the end, the set needs as much room as with `--keep` |
 | `--json FILE` | Writes the results into a file |
 | `--events FOLDER` | Copies the plan, the events and the memory of each second into a new folder. That is some megabytes |
 | `--build`, `--no-build` | Only builds the programs, or takes the ones that are there |
