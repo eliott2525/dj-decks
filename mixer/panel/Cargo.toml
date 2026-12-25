@@ -1,0 +1,22 @@
+[package]
+name = "mixer-panel"
+description = "From what the board of the mixer's knobs says to the controls of the mixer, and back to its lights. Knows no cable and no clock"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+mixer-core.workspace = true
+board-message = { path = "../../board/message" }
+
+[dev-dependencies]
+# The whole way from a hand to the card, the notes, and the measure of a click.
+mixer-live = { path = "../live" }
+mixer-bench = { path = "../bench" }
+# The counter of reserved memory.
+deck-bench = { path = "../../engine/bench" }
+
+[lints]
+workspace = true

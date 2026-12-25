@@ -1,0 +1,89 @@
+//! One knob or slider on its way from the hand to the mixer.
+
+use crate::Micros;
+
+/// No control moves faster than from end to end in this time. The mixer is measured with such a hand (`mixer/SPEC.md`,
+/// "Clicks"), so whatever arrives late or all at once becomes a move that it is known to follow without a click.
+pub const HAND_MS: f64 = 50.0;
+
+/// After the board was away, a control that would get louder walks to the hand. From end to end it needs this time.
+pub const WALK_MS: f64 = 1_000.0;
+
+/// More time than this never counts for one step: for a hand, and for a walk. A program that stood still goes on from where
+/// it was, without a jump.
+pub const LONGEST_STEP: Micros = 5_000;
+const LONGEST_WALK: Micros = 20_000;
+
+/// Which way is louder.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Kind {
+    /// Lower is quieter.
+    Loudness,
+    /// Neither way is always the quieter one.
+    Other,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct Hand {
+    low: f64,
+    high: f64,
+    kind: Kind,
+    /// Where the real knob stands. Nothing until the board has said it.
+    at: Option<f64>,
+    /// How far from the hand the control still is, on its walk back. 0 when it isn't on one.
+    behind: f64,
+    now: f64,
+}
+
+impl Hand {
+    pub(crate) fn new((low, start, high): (f32, f32, f32), kind: Kind) -> Self {
+        Self { low: low.into(), high: high.into(), kind, at: None, behind: 0.0, now: start.into() }
+    }
+
+    pub(crate) fn is_known(&self) -> bool {
+        self.at.is_some()
+    }
+
+    pub(crate) fn now(&self) -> f64 {
+        self.now
+    }
+
+    /// The hand moved the knob. On a walk, the control moves by as much as the hand, and goes on walking.
+    pub(crate) fn moved(&mut self, to: f64) {
+        if self.at.replace(to).is_none() {
+            self.jump();
+        }
+    }
+
+    /// The board was away, and the knob stands here now. Nobody heard it move there. Whether it walks.
+    pub(crate) fn found(&mut self, at: f64) -> bool {
+        self.moved(at);
+        let quieter = self.kind == Kind::Loudness && at <= self.now;
+        self.behind = if quieter { 0.0 } else { self.now - at };
+        self.behind != 0.0
+    }
+
+    /// Whether the control isn't where the hand is.
+    pub(crate) fn is_walking(&self) -> bool {
+        self.at.is_some_and(|at| at != self.now)
+    }
+
+    /// Stands where the hand is, at once. Only for when nobody hears it.
+    pub(crate) fn jump(&mut self) {
+        self.behind = 0.0;
+        self.now = self.at.unwrap_or(self.now);
+    }
+
+    /// So much time went by since the last step.
+    pub(crate) fn step(&mut self, since: Micros) {
+        let Some(at) = self.at else { return };
+        let part = |longest: Micros, ms: f64| (self.high - self.low) * since.min(longest) as f64 / 1_000.0 / ms;
+        let (walk, hand) = (part(LONGEST_WALK, WALK_MS), part(LONGEST_STEP, HAND_MS));
+        self.behind -= self.behind.clamp(-walk, walk);
+        let to = (at + self.behind).clamp(self.low, self.high);
+        // What the end of the way cuts off is not walked any more.
+        self.behind = if self.behind == 0.0 { 0.0 } else { to - at };
+        let left = to - self.now;
+        self.now = if left.abs() <= hand { to } else { self.now + left.clamp(-hand, hand) };
+    }
+}
