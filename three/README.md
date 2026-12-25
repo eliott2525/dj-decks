@@ -36,7 +36,9 @@ This plays a set of two hours in real time, while something fails about every te
 - **What it looks at:** whether each failure really happened, what the mixer said about it and how soon, how soon everything was there again, and whether anything was missing that nobody had planned. Once a second it writes down the memory, threads, files and time of each program.
 - **`sets replay` plays everything again** that the mixer got, while the set still runs, and compares every number of the card. It gives the room on the disk back at once. The four outputs and both cables need 1.5 MB for each second.
 - **When a program ends or stands still by itself,** the set stops at once, and shows what each program wrote at last. It also stops when the computer has less than 1 GB left on its disk.
-- **`?` means that the computer had no time.** One small process on each processor asks to be woken up every millisecond, and says when that came late. A gap at such a moment isn't held against anybody. The program ends with 3 then.
+- **Each player is played again too.** Its sound follows from its script alone. So the same deck in calculated time must give the same numbers, whatever happens around it.
+- **`?` means that the computer had no time.** One small process on each processor asks to be woken up every millisecond, and says when that came late. Linux also counts for how long each thread of the mixer had to wait for a processor. A gap at such a moment isn't held against anybody. The program ends with 3 then.
+- **Memory:** a program that needs more in the last quarter of its life than in the second one is found: 0.3 MB for the mixer, and 1.3 MB for a player, without its songs.
 - **A player that freezes wakes up after 4.5 s at the latest,** also when the plan says longer. After more than 5 s, `deck-play` sometimes thinks that its card has gone, and ends by itself. That isn't repaired yet.
 
 | Option | What it does |
@@ -46,6 +48,8 @@ This plays a set of two hours in real time, while something fails about every te
 | `--json FILE` | Writes the results into a file |
 | `--events FOLDER` | Copies the plan, the events and the memory of each second into a new folder. That is some megabytes |
 | `--build`, `--no-build` | Only builds the programs, or takes the ones that are there |
+
+[`sets.yml`](../.github/workflows/sets.yml) plays such sets on GitHub, several at once. Its first lines say how to start them.
 
 Everything that happens is written into `events.jsonl`. The beginning of [`set.py`](set.py) says what each line means. [`test_set.py`](test_set.py) gives it sets in which a failure never happens, a program ends without a plan, or one is stuck.
 
@@ -86,12 +90,25 @@ On GitHub's shared computers, on Linux and on Linux ARM, three times each. All 3
 | Does anything get out behind closed sliders? | Exactly 0 on all four outputs, after 24 short standstills of 150 ms and 6 of 3 s |
 | How long does a player need for a block, while the mixer breaks? | At most 0.05 ms of the 5.3 ms that it has, and never late |
 
+**Whole sets of ten minutes,** played with `set.py` on GitHub, three on Linux and three on Linux ARM: two in which nothing fails, two with a failure every minute, and two with the worst moments, 33 and 34 failures each.
+
+| Question | Measured |
+|---|---|
+| Is every number of the card the same when it is calculated again? | Yes, in every bit: 1,337,000 blocks, one hour |
+| And every number that a player sent? | Yes, in every bit: 338 million frames in 28 lives |
+| How soon does the mixer say what is missing? | After 0.02 to 0.22 s. A card that only stops asking takes longest |
+| How soon is everything there again after a repair? | After 0.10 s at most |
+| How much of a processor do they need? | A player 1.2 to 2.5%, the mixer 5 to 8% |
+| How much memory does the mixer need? | 4.7 MB, from the first minute to the last |
+| How often did the shared computer cost the card a block? | 27 times in another hour of the same six sets. Each time a thread of the mixer had waited at least 2.5 ms for a processor, or one of our small processes 2.9 ms. A block lasts 2.7 ms |
+| What if the disk is full? | The mixer plays on. An older version ended at its next line. A player plays to its end and then says that its report is lost. Only one that is started when there is no room for a new file refuses to start |
+
 Six faults were planted to see whether the demonstration finds them, and it found all of them: a player that waits for the mixer, a player that loses one block in 1,000, a mixer that doesn't ask for its controls, a cable of A that takes B along, a closed slider that is a little open, and one changed bit. At first it missed the third one. That is why the mixer now also freezes for only 0.15 s.
 
 ## Limits
 
 - **No real cable, card, stick or box.** All three programs share one computer. When that stops, everything stops. Two boxes each have their own clock, their own supply and a real cable, and nothing of that was tried.
-- **Two hours without a gap are still to be played.** The longest run here lasts 40 seconds.
+- **Two hours in real time are still to be played.** The longest sets that were played so far last ten minutes.
 - **After a crash, a player starts at the beginning of its track,** paused. It doesn't know where it was.
 - **A player that is frozen keeps its input.** A second one that is started in its place has to wait until the frozen one is ended.
 - **The mixer comes back as loud as the sliders say.** It asks nobody first.

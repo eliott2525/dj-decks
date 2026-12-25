@@ -80,10 +80,14 @@ fn a_computer_that_has_time_changes_nothing() {
 
 #[test]
 fn a_busy_computer_explains_what_it_did() {
-    let (mut holes, mut moved, mut placed, mut wrong) = (0, 0, 0, 0);
+    let (mut holes, mut gave_up, mut wrong) = (0, 0, 0);
     for seed in 0..16 {
         let plan = plan(seed, 40.0);
         let (pieces, left_out) = busy(&plan, &plan.lives[0][0], &mut Dice::new(seed), 4.0);
+        // A cable was out twice, so not everything has reached the mixer.
+        let cable =
+            |number: u64| [400, 5000].iter().any(|piece| (*piece..*piece + 90).contains(&(number / PIECE as u64)));
+        let pieces: Vec<Piece> = pieces.into_iter().filter(|(number, ..)| !cable(*number)).collect();
         let sent = compare(&plan, &pieces);
         if !sent.is_right() {
             let gone = |holes: &[(u64, u64)]| holes.iter().map(|(_, count)| count).sum::<u64>();
@@ -104,11 +108,12 @@ fn a_busy_computer_explains_what_it_did() {
             sent.moved
         );
         holes += sent.holes.len();
-        moved += sent.moved.len();
-        placed += sent.placed;
+        gave_up += usize::from(sent.gave_up.is_some());
     }
-    println!("{holes} holes, {moved} moved, {placed} placed");
-    assert!(holes > 100);
+    println!("{holes} holes, {gave_up} lives that nobody can explain to their end");
+    assert!(holes > 300);
+    // Where a hole was while the cable was out can't be seen.
+    assert!(gave_up <= 2, "{gave_up}");
     assert_eq!(wrong, 0);
 }
 
