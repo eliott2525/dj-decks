@@ -80,8 +80,9 @@ pub fn needs(track: &Track, length: u64, start: &[u8], room: &Room) -> Result<u6
 /// No music is longer than this in a file of this length, in frames. When some is, it still ends at the third
 /// (`Memory::stop_at`).
 fn at_most(rate: u32, length: u64, start: &[u8]) -> u64 {
-    let a_second = if start.starts_with(b"RIFF") || start.starts_with(b"FORM") {
-        // The decoder has already compared what it says with the length of the file, because each frame has as many bytes.
+    let a_second = if let Some(frame) = frame_bytes(start) {
+        return length / frame;
+    } else if start.starts_with(b"RIFF") || start.starts_with(b"FORM") {
         return u64::MAX;
     } else if start.starts_with(b"fLaC") {
         // A tenth of 16 bits for both sides. Music is packed to about a half.
@@ -94,6 +95,26 @@ fn at_most(rate: u32, length: u64, start: &[u8]) -> u64 {
         1_000
     };
     in_frames(rate, length, a_second)
+}
+
+/// How many bytes a frame has at least in a WAV or an AIFF, when its sound isn't packed and the start says so.
+fn frame_bytes(start: &[u8]) -> Option<u64> {
+    let place = |name: &[u8; 4]| start.windows(4).position(|four| four == name).map(|at| at + 8);
+    let bytes = if start.starts_with(b"RIFF") {
+        let format = start.get(place(b"fmt ")?..)?;
+        let number = |at: usize| Some(u16::from_le_bytes(format.get(at..at + 2)?.try_into().ok()?));
+        // Whole numbers, broken ones, the two of telephones, and a longer head with one of these.
+        matches!(number(0)?, 1 | 3 | 6 | 7 | 0xfffe).then_some(number(12)?)?
+    } else if start.starts_with(b"FORM") {
+        let common = start.get(place(b"COMM")?..)?;
+        let number = |at: usize| Some(u16::from_be_bytes(common.get(at..at + 2)?.try_into().ok()?));
+        // An AIFC can say 16 bits and have 8.
+        let sample = if start.get(8..12)? == b"AIFF" { number(6)?.div_ceil(8) } else { 1 };
+        number(0)?.checked_mul(sample)?
+    } else {
+        return None;
+    };
+    Some(u64::from(bytes)).filter(|bytes| *bytes > 0)
 }
 
 fn in_frames(rate: u32, length: u64, bytes_a_second: u64) -> u64 {
@@ -198,8 +219,30 @@ mod tests {
         assert!(hours(44_100, 3)(3 * 3600 * 4_000, b"ID3", PLAYER).unwrap().contains("180 minutes"));
         assert!(hours(24_000, 3)(3 * 3600 * 2_000, b"ID3", PLAYER).unwrap().contains("180 minutes"));
         assert!(hours(44_100, 3)(3 * 3600 * 30_000, b"fLaC", PLAYER).unwrap().contains("180 minutes"));
-        // The decoder has looked at these.
-        assert!(hours(44_100, 3)(1, b"RIFF", PLAYER).is_some() && hours(44_100, 3)(1, b"FORM", PLAYER).is_some());
+    }
+
+    #[test]
+    fn sound_that_isnt_packed_is_never_longer_than_its_file() {
+        // Two sides with 16 bits, and what a WAV and an AIFF say about them.
+        let wav =
+            |kind: u8| [b"RIFF\0\0\0\0WAVEfmt \x10\0\0\0".as_slice(), &[kind, 0, 2, 0], &[0; 8], &[4, 0]].concat();
+        let aiff = |name: &[u8]| [b"FORM\0\0\0\0", name, b"COMM\0\0\0\x12\0\x02\0\0\0\0\0\x10"].concat();
+        let day = says(44_100, Some(24 * 3600 * 44_100));
+        let minutes = |minutes: u64| minutes * 60 * 44_100 * 4;
+        for start in [wav(1), wav(3), aiff(b"AIFF")] {
+            assert_eq!(at_most(44_100, minutes(5), &start), 5 * 60 * 44_100);
+            assert_eq!(day(minutes(60), &start, PLAYER), None);
+            assert!(day(minutes(70), &start, PLAYER).unwrap().contains("70 minutes"));
+        }
+        // It can have one byte for each side.
+        assert_eq!(at_most(44_100, minutes(5), &aiff(b"AIFC")), 10 * 60 * 44_100);
+        // Packed, without sides, or cut.
+        let mut none = wav(1);
+        none.truncate(32);
+        none.extend([0, 0]);
+        for start in [wav(0x11), none, wav(1)[..30].to_vec(), aiff(b"AIFF")[..24].to_vec(), b"RIFF".to_vec()] {
+            assert!(day(minutes(5), &start, PLAYER).is_some(), "{start:?}");
+        }
     }
 
     #[test]

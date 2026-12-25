@@ -20,9 +20,7 @@ use symphonia::core::codecs::CodecParameters;
 use symphonia::core::codecs::audio::well_known::{
     CODEC_ID_AAC, CODEC_ID_AC3, CODEC_ID_ADPCM_G722, CODEC_ID_ADPCM_G726, CODEC_ID_ADPCM_G726LE, CODEC_ID_ADPCM_IMA_QT,
     CODEC_ID_ADPCM_IMA_WAV, CODEC_ID_ADPCM_MS, CODEC_ID_DCA, CODEC_ID_EAC3, CODEC_ID_MP1, CODEC_ID_MP2, CODEC_ID_MP3,
-    CODEC_ID_OPUS, CODEC_ID_PCM_ALAW, CODEC_ID_PCM_F32BE, CODEC_ID_PCM_F32LE, CODEC_ID_PCM_F64BE, CODEC_ID_PCM_F64LE,
-    CODEC_ID_PCM_MULAW, CODEC_ID_PCM_S8, CODEC_ID_PCM_S16BE, CODEC_ID_PCM_S16LE, CODEC_ID_PCM_S24BE,
-    CODEC_ID_PCM_S24LE, CODEC_ID_PCM_S32BE, CODEC_ID_PCM_S32LE, CODEC_ID_PCM_U8, CODEC_ID_VORBIS, CODEC_ID_WMA,
+    CODEC_ID_OPUS, CODEC_ID_VORBIS, CODEC_ID_WMA,
 };
 use symphonia::core::codecs::audio::{AudioCodecId, AudioCodecParameters, AudioDecoder, AudioDecoderOptions};
 use symphonia::core::errors::Error;
@@ -270,7 +268,6 @@ fn decode_file(
 
     // Read ISO/MP4 edit lists before probing because Symphonia 0.6.1 does not apply or expose `elst`.
     let mp4_edits = mp4::sniff_mp4_edits(&mut file);
-    let file_len = file.byte_len();
     let cut_mp4 = head.get(4..8) == Some(b"ftyp") && mp4_edits.is_none();
 
     let (source, ends_early) = match sound_of(file) {
@@ -459,9 +456,6 @@ fn decode_file(
             } else {
                 compute_expected_len(declared_frames, mp4_trim, format_id).filter(|&n| n > 0)
             };
-            // A head can promise 13 hours before 5 seconds of sound. Sound that isn't packed can't be longer than its file.
-            let holds = file_len.zip(selected.frame_bytes).map_or(u64::MAX, |(length, frame)| length / frame);
-            let expected = expected.map(|n| n.min(holds));
             let (writer, track) = Track::new(pkt_rate, expected.map(|n| n.min(MAX_FRAMES)));
             state.writer = Some(writer);
             state.track = Some(track);
@@ -779,8 +773,6 @@ struct SelectedTrack {
     mp3_delay: Option<u32>,
     mp3_padding: Option<u32>,
     exact_declared: bool,
-    /// How many bytes each frame has in the file, when the sound isn't packed.
-    frame_bytes: Option<u64>,
     decoder: Box<dyn AudioDecoder>,
 }
 
@@ -847,7 +839,6 @@ fn select_audio_track(format: &dyn FormatReader) -> Result<SelectedTrack, Proble
                     mp3_delay: track.delay,
                     mp3_padding: track.padding,
                     exact_declared,
-                    frame_bytes: frame_bytes(params),
                     decoder,
                 });
             }
@@ -859,18 +850,6 @@ fn select_audio_track(format: &dyn FormatReader) -> Result<SelectedTrack, Proble
     }
 
     Err(first_problem.unwrap_or(Problem::Unknown(None)))
-}
-
-fn frame_bytes(params: &AudioCodecParameters) -> Option<u64> {
-    let sample = match params.codec {
-        CODEC_ID_PCM_S8 | CODEC_ID_PCM_U8 | CODEC_ID_PCM_ALAW | CODEC_ID_PCM_MULAW => 1,
-        CODEC_ID_PCM_S16LE | CODEC_ID_PCM_S16BE => 2,
-        CODEC_ID_PCM_S24LE | CODEC_ID_PCM_S24BE => 3,
-        CODEC_ID_PCM_S32LE | CODEC_ID_PCM_S32BE | CODEC_ID_PCM_F32LE | CODEC_ID_PCM_F32BE => 4,
-        CODEC_ID_PCM_F64LE | CODEC_ID_PCM_F64BE => 8,
-        _ => return None,
-    };
-    Some(sample * params.channels.as_ref()?.count() as u64).filter(|bytes| *bytes > 0)
 }
 
 fn unsupported_codec_name(params: &AudioCodecParameters) -> Option<String> {
