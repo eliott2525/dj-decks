@@ -37,8 +37,11 @@ This plays a set of two hours in real time, while something fails about every te
 - **`sets replay` plays everything again** that the mixer got, while the set still runs, and compares every number of the card. It gives the room on the disk back at once. The four outputs and both cables need 1.5 MB for each second.
 - **When a program ends or stands still by itself,** the set stops at once, and shows what each program wrote at last. It also stops when the computer has less than 1 GB left on its disk.
 - **Each player is played again too.** Its sound follows from its script alone. So the same deck in calculated time must give the same numbers, whatever happens around it.
-- **`?` means that the computer had no time.** One small process on each processor asks to be woken up every millisecond, and says when that came late. Linux also counts for how long each thread of the mixer had to wait for a processor. A gap at such a moment isn't held against anybody. The program ends with 3 then.
-- **Memory:** a program that needs more in the last quarter of its life than in the second one is found: 0.3 MB for the mixer, and 1.3 MB for a player, without its songs.
+- **`yes` means that somebody looked and it was right.** `NO` means that something was wrong, or that a reason is missing. What a failure of the plan explains is told with its number.
+- **`?` means that something couldn't be judged,** nearly always because the computer had no time. One small process on each processor asks to be woken up every millisecond, and says when that came late. Linux also counts for how long each thread of the mixer had to wait for a processor. Such a standstill excuses only what happens at that same moment, and only for about as long as it lasted. A wrong number is never excused.
+- **How it ends:** with 0 when everything was right, with 1 after a `NO`, with 3 after a `?`, and with 4 when the computer had no time for most of the set.
+- **How each program ends counts too.** A player that says that something was late ends with 1. That is only right when it was frozen in this life, when other programs took all processors, or when the computer stood still. A report may only be lost when the disk was full at that moment.
+- **Memory:** a program that needs more in the last quarter of its life than in the second one is found: 0.3 MB for the mixer, and 1.3 MB for a player, without its songs. The line says for how many lives that could be judged. A life of less than a minute is too short, and so is one in which too many songs were loaded. It also looks for threads and files that become more, and for a program that needs more than half of a processor.
 - **A player that freezes wakes up after 4.5 s at the latest,** also when the plan says longer. After more than 5 s, `deck-play` sometimes thinks that its card has gone, and ends by itself. That isn't repaired yet.
 
 | Option | What it does |
@@ -117,13 +120,14 @@ On GitHub's shared computers, on Linux and on Linux ARM, three times each. All 3
 | How often did the shared computer cost the card a block? | 27 times in another hour of the same six sets. Each time a thread of the mixer had waited at least 2.5 ms for a processor, or one of our small processes 2.9 ms. A block lasts 2.7 ms |
 | What if the disk is full? | The mixer plays on. An older version ended at its next line. A player plays to its end and then says that its report is lost. Only one that is started when there is no room for a new file refuses to start |
 
-**How a real player is compared with the calculated one.** `sets replay` plays the life of each player again in calculated time, and compares every number that it sent. Which numbers those are depends on the script and on three things of real time:
+**How a real player is compared with the calculated one.** `sets replay` plays the life of each player again in calculated time, and compares every number that it sent. Which numbers those are depends on the script and on four things of real time:
 
 - How late its thread woke up for the first block. All presses count the same few frames earlier then.
-- Which blocks it left out. A press right at such a gap counts later, until four blocks in a row agree about the new time.
-- When a hand on the wheel was read too late, because all processors were taken.
+- Which blocks it left out. A press right at such a hole counts later, until four blocks in a row agree about the new time.
+- When a press or a hand on the wheel was read too late, because no processor was free.
+- When a song that is loaded while another one plays has come from the stick. Until then the other one plays on.
 
-The first two can be seen in what it sent. The rest is found by trying. When a computer left out blocks three times in five seconds and something is still different, nobody can tell whose fault that was, and the result is `?`.
+The first two can be seen in what it sent. The others are found by trying, and then every number has to be the same again. A press may only be late when a hole or a standstill was seen right there, and a song by 0.2 s at most. All of this is told with its number. A difference that nothing explains is a `NO`. `?` says which life couldn't be compared, or from when on: nothing of it came, or the computer left out blocks again and again.
 
 Six faults were planted to see whether the demonstration finds them, and it found all of them: a player that waits for the mixer, a player that loses one block in 1,000, a mixer that doesn't ask for its controls, a cable of A that takes B along, a closed slider that is a little open, and one changed bit. At first it missed the third one. That is why the mixer now also freezes for only 0.15 s.
 

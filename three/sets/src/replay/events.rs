@@ -96,6 +96,8 @@ pub struct Events {
     last: f64,
     /// When a processor of the computer stood still: from, to.
     stood: Vec<(f64, f64)>,
+    /// The same for the players, who haven't heard of it yet. The last one says that other programs were the reason.
+    news: Vec<(f64, f64, bool)>,
 }
 
 fn number(value: &Value, name: &str) -> Result<f64, String> {
@@ -194,7 +196,14 @@ impl Events {
             plan: plan.clone(),
             last: 0.0,
             stood: Vec::new(),
+            news: Vec::new(),
         }))
+    }
+
+    /// Reads on, unless everything that happened until this moment is known. Whoever writes the events is always ahead of the
+    /// files of the mixer, but not everything is written in its order.
+    pub fn know(&mut self, until: Nanos) -> Result<(), String> {
+        if self.over || self.last > seconds(until) + 1.0 { Ok(()) } else { self.read() }
     }
 
     /// Reads everything that is there now.
@@ -249,13 +258,25 @@ impl Events {
                 "fails" => {
                     self.times.insert(place()?, (at, None));
                     self.stick(place()?, at, true);
+                    if self.failures.get(place()?).is_some_and(|f| f.what == What::Busy) {
+                        self.news.push((at, f64::INFINITY, true));
+                    }
                 }
-                // Shorter ones cost neither a block nor a piece.
-                "stands" if number(&event, "late")? > 0.0024 => self.stood.push((at - number(&event, "late")?, at)),
+                "stands" => {
+                    let from = at - number(&event, "late")?;
+                    self.news.push((from, at, false));
+                    // Shorter ones cost neither a block nor a piece.
+                    if at - from > 0.0024 {
+                        self.stood.push((from, at));
+                    }
+                }
                 "failed" if event["proof"] == false => self.never.push(place()?),
                 "mended" => {
                     if let Some(times) = self.times.get_mut(&place()?) {
                         times.1 = Some(at);
+                        if self.failures.get(place()?).is_some_and(|f| f.what == What::Busy) {
+                            self.news.push((times.0, at, true));
+                        }
                     }
                     self.stick(place()?, at, false);
                 }
@@ -275,11 +296,17 @@ impl Events {
 
     /// Tells the judge, and whoever knows the calculated decks, everything that was done until this moment of the judge.
     pub fn tell(&mut self, judge: &mut Judge, players: Option<&Players>, until: Nanos) {
+        if let Some(players) = players {
+            for (from, to, busy) in self.news.drain(..) {
+                if busy { players.busy(from, to) } else { players.stood(from, to) }
+            }
+        }
         while let Some((at, does)) = self.next.pop_front_if(|(at, _)| *at <= until) {
             match does {
                 Does::Turn(control, value) => judge.turn(control, value, at),
                 Does::Look(view) => judge.says(at, &view),
                 Does::Starts(channel, life) => {
+                    judge.player_starts(channel, at);
                     players.inspect(|players| players.starts(channel, life, seconds(at)));
                 }
                 Does::Stick(channel, out) => {
@@ -290,8 +317,8 @@ impl Events {
     }
 
     /// Tells the judge which failures there were and when they really were, and how much memory the mixer had.
-    pub fn finish(&mut self, folder: &Path, judge: &mut Judge) -> Result<(), String> {
-        self.tell(judge, None, Nanos::MAX);
+    pub fn finish(&mut self, folder: &Path, judge: &mut Judge, players: Option<&Players>) -> Result<(), String> {
+        self.tell(judge, players, Nanos::MAX);
         judge.plays_until(moment(number(&self.set, "seconds")?));
         for (from, to) in self.stood.drain(..) {
             judge.stood(moment(from), moment(to));
@@ -312,5 +339,30 @@ impl Events {
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+
+    /// The replay can be so far behind that it never waits for a block. It has to know of a restart before the pieces.
+    #[test]
+    fn what_was_written_since_is_read_before_anybody_hears_that_moment() {
+        let folder = std::env::temp_dir().join(format!("sets-events-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("plan.json"), r#"{"failures": []}"#).unwrap();
+        let path = folder.join("events.jsonl");
+        std::fs::write(&path, "{\"at\": 0.0, \"what\": \"set\"}\n{\"at\": 5.0, \"what\": \"other\"}\n").unwrap();
+        let mut events = Events::open(&folder).unwrap().unwrap();
+        events.read().unwrap();
+        let mut file = std::fs::OpenOptions::new().append(true).open(&path).unwrap();
+        writeln!(file, r#"{{"at": 7.0, "what": "starts", "who": "A", "life": 2}}"#).unwrap();
+        events.know(moment(3.0)).unwrap();
+        assert!(events.next.is_empty());
+        events.know(moment(7.0)).unwrap();
+        assert!(matches!(events.next.front(), Some((_, Does::Starts(Channel::A, 2)))));
+        std::fs::remove_dir_all(&folder).unwrap();
     }
 }

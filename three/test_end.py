@@ -14,6 +14,8 @@ import unittest
 
 sys.dont_write_bytecode = True
 
+import guard
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 RUN = os.path.join(HERE, "run.py")
 
@@ -69,16 +71,20 @@ from guard import Guard
 guard = Guard()
 subprocess.Popen(["sh", "-c", "sleep 1000 & echo ready; wait"])
 subprocess.Popen(["sleep", "1000"]).send_signal(signal.SIGSTOP)
+# It goes on when the test has seen all of them.
+sys.stdin.readline()
 """
 
     def small(self, rest):
         environment = {**os.environ, "TMPDIR": self.folder}
         command = [sys.executable, "-c", self.SMALL + rest, HERE]
-        run = subprocess.Popen(command, env=environment, stdout=subprocess.PIPE, text=True)
+        run = subprocess.Popen(command, env=environment, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
         self.addCleanup(run.stdout.close)
         self.assertEqual(run.stdout.readline(), "ready\n")
         # While one becomes another program, it has no name for a moment.
         self.assertTrue(until(lambda: len(using(self.folder)) >= 5, 5), using(self.folder))
+        run.stdin.write("\n")
+        run.stdin.close()
         return run
 
     def test_a_run_that_ends(self):
@@ -100,6 +106,17 @@ subprocess.Popen(["sleep", "1000"]).send_signal(signal.SIGSTOP)
             run.kill()
             run.wait()
             self.assertNothingStays()
+
+
+    def test_a_small_disk_behind_a_link_and_a_space(self):
+        real, link = os.path.join(self.folder, "with a space, é"), os.path.join(self.folder, "link")
+        os.mkdir(real)
+        os.symlink(real, link)
+        # So Linux writes it down.
+        written = os.path.realpath(real).replace(" ", "\\040").encode().decode("latin-1")
+        text = f"three-logs {written}/logs tmpfs rw 0 0\nproc /proc proc rw 0 0\nother {written}s/logs tmpfs rw 0 0\n"
+        for folder in (real, link):
+            self.assertEqual(guard.mounted(text, folder), [os.path.join(os.path.realpath(real), "logs")])
 
 
 class Terminal:

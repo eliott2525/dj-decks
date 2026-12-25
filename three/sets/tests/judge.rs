@@ -53,6 +53,7 @@ fn a_clock_that_isnt_corrected() {
 #[test]
 fn pieces_that_are_lost_or_changed_over() {
     finds("lost piece", 2, 0.6, How::Calm);
+    finds("the cable changes", 2, 0.6, How::Calm);
     finds("two pieces changed over by the mixer", 2, 0.6, How::Calm);
 }
 
@@ -83,6 +84,39 @@ fn a_player_that_never_comes_back() {
 }
 
 #[test]
+fn a_mixer_that_says_nothing() {
+    finds("doesn't say who", 4, 1.0, How::Only(What::Crash(Who::Player(Channel::A))));
+}
+
+#[test]
+fn a_mixer_that_stops_for_ever() {
+    finds("stops for ever", 1, 1.0, How::Calm);
+    finds("its card was gone", 8, 1.0, How::Only(What::Card));
+    finds("its card was gone", 8, 1.0, How::Only(What::CardStalls));
+}
+
+#[test]
+fn a_player_that_never_connects_or_comes_back_late() {
+    finds("never connects", 2, 0.5, ANY);
+    finds("only silence", 1, 0.5, How::Calm);
+    finds("comes back after 0.9 s", 4, 1.0, How::Only(What::Crash(Who::Player(Channel::A))));
+}
+
+#[test]
+fn another_delay_after_a_return() {
+    finds("begins with another delay", 5, 1.0, How::Only(What::Cable(Channel::A)));
+}
+
+/// The copies have these faults too, so only the check without the code of the mixer can find them.
+#[test]
+fn a_mixer_that_makes_another_sound() {
+    for name in ["right side in the room", "side in the headphones", "left and right", "too quiet", "every ten seconds"]
+    {
+        finds(name, 1, 1.0, How::Calm);
+    }
+}
+
+#[test]
 fn too_loud() {
     finds("behind its limiter", 2, 1.0, How::Calm);
 }
@@ -94,7 +128,7 @@ fn nothing_is_found_where_nothing_is() {
         let night = one(seed, minutes * 60.0, how, None, false);
         // The memory belongs to all tests of this program together.
         assert!(night.verdict.wrong().iter().all(|what| *what == check::MEMORY), "{}", night.verdict);
-        assert_eq!(night.verdict.checks.len(), 20);
+        assert_eq!(night.verdict.checks.len(), 27);
         assert!(night.verdict.checks.iter().any(|one| one.what == check::HEARD));
     }
 }

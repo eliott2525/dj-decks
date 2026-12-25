@@ -3,7 +3,8 @@
 
   python3 three/set.py seed=7 minutes=120 trouble=random:6
 
-It ends with 0 when all was as it should be, with 1 when something wasn't, and with 3 when the computer was too busy to say it.
+It ends with 0 when all was as it should be, with 1 when something wasn't, with 3 when something couldn't be judged, for example
+because the computer stood still at that moment, and with 4 when that is so for most of the set.
 
 ## What it writes into its folder
 
@@ -18,7 +19,7 @@ seconds since the set began. The first line gives that moment on the clock of th
 
 | `what` | When | What else is in it |
 |---|---|---|
-| `set` | The first line, at 0 | `zero`: this moment on the clock of the computer, in seconds. `seed`, `seconds`: from the plan. `rate`, `block`, `piece`, `late`, `drift`: how each mixer is started |
+| `set` | The first line, at 0 | `zero`: this moment on the clock of the computer, in seconds. `seed`, `seconds`: from the plan. `rate`, `block`, `piece`, `late`, `drift`: how each mixer is started. `mount`: whether the logs are on a small disk of their own |
 | `starts` | Just before a program is started | `who`: `A`, `B` or `mixer`. `life`: 1 for its first one, then 2. `folder` for the mixer: `mixer-1`. `planned` for a player: when the deck should begin to run. It really begins about 0.1 s after `at` |
 | `clock` | Soon after a mixer has started | `life`, and `start`: when the clock of this mixer was at 0, in seconds of the set. So a moment of its tapes is `start` + nanoseconds / 1e9. `within`: it is at most so many seconds wrong |
 | `ends` | When a program has ended | `who`, `life`. `how`: `crash` when somebody planned it, `end` at the end of the set, `alone` when nobody did. `code`: its exit code, or minus the signal |
@@ -30,6 +31,7 @@ seconds since the set began. The first line gives that moment on the clock of th
 | `mended` | As soon as it surely is | `failure`. A program that is started again needs some more time after that. `used` for `busy`: how many seconds of all processors the other programs got |
 | `seen` | When the mixer has answered `look`: when something has changed, once a second, and just after each failure and repair | `life`, and its whole answer in `look`: `mixer/program/src/hands.rs`, `json` |
 | `stands` | When a processor of the computer did nothing for a program that wanted to run | `late`: for how many seconds. `at` is when it went on. `cpu` when a small process of our own had to wait there, and null when it was a thread of the mixer |
+| `waits` | When a thread of a player had to wait for a processor since somebody last looked, up to 0.02 s before. It excuses nobody else | `who`, `late` |
 | `wrong` | When this program sees that something can't go on | `why`, in words. The set ends early then |
 | `end` | The last line | `whole`: false when the set was stopped early |
 
@@ -76,6 +78,10 @@ MEMORY = {"MALLOC_MMAP_THRESHOLD_": "65536"}
 FROZEN = 4.5
 # With less room than this on the disk of the computer the set ends early, before the tapes of the mixer have filled it.
 ROOM = 1 << 30
+# How often it looks for how long the programs had to wait.
+LOOKS = 0.02
+# A hand on the wheel has 1 ms to spare. So a player that waits for longer than this can read it too late.
+WAITED = 0.0008
 # How often it says that it still plays.
 SAYS = 600
 # How much room there is for logs, on a disk that is easily filled.
@@ -174,6 +180,7 @@ class Set:
         self.logs = Logs(folder, mount, plan)
         self.programs = {who: Program(who) for who in ("mixer", "A", "B")}
         self.lives = dict.fromkeys(self.programs, 0)
+        self.waits = {}
         # The programs that somebody has started and that haven't ended.
         self.running = set()
         self.frozen = set()
@@ -223,6 +230,7 @@ class Set:
         self.programs[who].process = subprocess.Popen(list(map(str, command)), stdin=given, stdout=out, stderr=out, env={**os.environ, **MEMORY})
         os.close(out)
         self.running.add(who)
+        self.waits[who] = watch.Waits(self.programs[who].process.pid)
         self.repaired = self.log.now()
 
     def start_mixer(self):
@@ -234,7 +242,6 @@ class Set:
         command = [MIXER, "--at", self.at, "--rate", RATE, "--block", BLOCK, "--piece", PIECE, "--late", LATE]
         command += [*(["--drift", self.drift] if self.drift else []), *(["--save", keep] if self.save else [])]
         self._start("mixer", command, self.logs.path(f"{name}.txt", since, until), folder=name)
-        self.waits = watch.Waits(self.programs["mixer"].process.pid)
         self.hands.mixer_starts(self.lives["mixer"])
 
     def start_player(self, who, life):
@@ -419,11 +426,11 @@ class Set:
         self.drift = round((plan.get("drifts") or {}).get("card", [[0, 0]])[0][1])
         self.log = Log(os.path.join(self.folder, "events.jsonl"), zero or now() + BEFORE + 0.5)
         self.log("set", at=0, zero=self.log.zero, seed=plan["seed"], seconds=plan["seconds"], rate=RATE, block=BLOCK,
-                 piece=PIECE, late=LATE, drift=self.drift)
-        self.hands = Hands(os.path.join(self.at, "hands"), plan["turns"], self.log, self._waited)
+                 piece=PIECE, late=LATE, drift=self.drift, mount=self.logs.mounted)
+        self.hands = Hands(os.path.join(self.at, "hands"), plan["turns"], self.log)
         self.moved, self.heard = (None, 0.0), {"A": 0.0, "B": 0.0}
         self.over = threading.Event()
-        threads = [threading.Thread(target=one, daemon=True) for one in (self._samples, self._computer)]
+        threads = [threading.Thread(target=one, daemon=True) for one in (self._samples, self._waiting, self._computer)]
         for one in [self.hands, *threads]:
             one.start()
         try:
@@ -469,15 +476,15 @@ class Set:
             self.ended("mixer", "end")
         return None
 
-    def _waited(self):
-        """Asked by the hands with each answer, about fifty times a second."""
-        late = self.waits.longest()
-        if late > watch.LATE:
-            self.log("stands", cpu=None, late=round(late, 5))
-
-    # Two threads that only look.
+    # Threads that only look.
 
     def _samples(self):
+        try:
+            self._sample()
+        except Exception as problem:  # noqa: BLE001 - it also looks whether the disk gets full, so the set can't go on without it
+            self.full = f"Nobody looks at the programs any more: {problem!r}"
+
+    def _sample(self):
         with open(os.path.join(self.folder, "samples.jsonl"), "w", buffering=1) as file:
             says = SAYS
             while not self.over.wait(1):
@@ -495,6 +502,17 @@ class Set:
                     if who != "mixer":
                         more["songs"] = self._songs(who, at)
                     file.write(json.dumps({**more, **seen}) + "\n")
+
+    def _waiting(self):
+        """How long the programs had to wait for a processor. It asks all the time, also when nobody has the hands: Linux only
+        counts all waits together, so after ten seconds many small ones would look like a long one."""
+        while not self.over.wait(LOOKS):
+            for who, waits in list(self.waits.items()):
+                late = waits.longest()
+                if who == "mixer" and late > watch.LATE:
+                    self.log("stands", cpu=None, late=round(late, 5))
+                elif who != "mixer" and late > WAITED:
+                    self.log("waits", who=who, late=round(late, 5))
 
     def _computer(self):
         out, into = os.pipe()
@@ -528,9 +546,8 @@ class Replay:
         # Everything else is more urgent.
         return subprocess.Popen(["nice", "-n", "19", *self.command, *more], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
 
-    def checks(self, busy):
-        """What it has found. `busy` when the computer stood still at moments that matter: the numbers must be the same even
-        then, but no gap says anything about the programs."""
+    def checks(self, evening):
+        """What it has found. `evening` knows when the computer stood still."""
         if not self.follow:
             self.program = self._start()
         said, _ = self.program.communicate()
@@ -538,11 +555,11 @@ class Replay:
             found = json.loads(said)
         except ValueError:
             return [verdict.Check("Everything could be played again", False, " ".join(said.split())[-500:] or f"it ended with {self.program.returncode}")]
-        return verdict.replayed(found, busy)
+        return verdict.replayed(found, evening)
 
 
 def reports(one):
-    """What each player said about itself at the end of a life: (player, life) and the report. None when the disk was full."""
+    """What each player said about itself at the end of a life: (player, life) and the report. None when there is none."""
     found = {}
     for event in one.log.events:
         if event["what"] != "ends" or event["how"] != "end" or event["who"] == "mixer":
@@ -583,7 +600,7 @@ def main():
     parser.add_argument("--no-replay", action="store_true", help="doesn't play again what the mixer has kept")
     parser.add_argument("--keep", help="keeps everything in a new folder. That is 5.4 GB for each hour")
     parser.add_argument("--json", help="writes the results as JSON")
-    parser.add_argument("--events", help="copies plan.json, events.jsonl and samples.jsonl into this new folder, also when something went wrong")
+    parser.add_argument("--events", help="copies plan.json, events.jsonl, samples.jsonl and reports.json into this new folder, also when something went wrong")
     options = parser.parse_args()
     if options.build:
         build()
@@ -596,6 +613,12 @@ def main():
         os.makedirs(options.keep, 0o700)
     for one in (signal.SIGTERM, signal.SIGHUP):
         signal.signal(one, lambda number, _: sys.exit(128 + number))
+    if options.events:
+        # Now, and not after two hours, it says when this folder is there already.
+        os.makedirs(options.events)
+    if options.json:
+        with open(options.json, "w"):
+            pass
     guard = Guard(options.keep)
     try:
         folder, sticks = guard.folder, options.sticks or guard.folder
@@ -618,10 +641,13 @@ def main():
             samples = list(map(json.loads, file))
         if options.mount and options.keep:
             shutil.copytree(one.logs.folder, os.path.join(folder, "kept"))
-        failures, checks = verdict.judge(plan, one.log.events, samples, reports(one))
+        said = reports(one)
+        with open(os.path.join(folder, "reports.json"), "w") as file:
+            json.dump([[who, life, report] for (who, life), report in said.items()], file)
+        failures, checks = verdict.judge(plan, one.log.events, samples, said)
         if replay:
             print("Now everything is played again.", flush=True)
-            checks += replay.checks(busy=any(check.right is None for check in checks))
+            checks += replay.checks(verdict.Evening(plan, one.log.events))
         print("\n" + verdict.table(failures) + "\n")
         for check in checks:
             word = "?" if check.right is None else "yes" if check.right else "NO"
@@ -631,14 +657,12 @@ def main():
                 json.dump({"checks": [check._asdict() for check in checks], "table": verdict.table(failures).splitlines()}, file, indent=1)
     finally:
         if options.events:
-            os.makedirs(options.events)
-            for name in ("plan.json", "events.jsonl", "samples.jsonl"):
+            for name in ("plan.json", "events.jsonl", "samples.jsonl", "reports.json"):
                 if os.path.exists(path := os.path.join(guard.folder, name)):
                     shutil.copy(path, options.events)
         guard.end()
-    answers = [check.right for check in checks]
     print("\nNothing was played, and no real device was used.")
-    return 1 if False in answers else 3 if None in answers else 0
+    return verdict.code(checks)
 
 
 if __name__ == "__main__":

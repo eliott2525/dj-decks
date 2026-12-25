@@ -19,7 +19,7 @@ import small
 import verdict
 import watch
 from guard import Guard
-from set import BEFORE, SETS, Set, reports
+from set import BEFORE, HERE, SETS, Set, reports
 
 # Names, for the evenings that nobody plays.
 SONGS = {"A": ["one", "two"], "B": ["three", "four"]}
@@ -35,7 +35,7 @@ def evening(plan, mixer_says=True):
         for number, life in enumerate(lives, 1):
             events.append({"at": life["at"] - 0.1, "what": "starts", "who": who, "life": number})
             how = "end" if life["until"] == end else "crash"
-            events.append({"at": life["until"], "what": "ends", "who": who, "life": number, "how": how, "code": 0})
+            events.append({"at": life["until"], "what": "ends", "who": who, "life": number, "how": how, "code": 0 if how == "end" else -9})
     connections, losses = {"A": 1, "B": 1}, 0
     at = 0.2
     failures = plan["failures"]
@@ -65,6 +65,7 @@ def evening(plan, mixer_says=True):
                 "players": players, "says": says if mixer_says else []}
         events.append({"at": round(at, 3), "what": "seen", "life": 1, "look": look})
         at += 0.05
+    events.append({"at": end + 0.1, "what": "ends", "who": "mixer", "life": 1, "how": "end", "code": 0})
     events.append({"at": end + 0.1, "what": "end", "whole": True})
     return sorted(events, key=lambda event: event["at"])
 
@@ -86,6 +87,65 @@ class Verdicts(unittest.TestCase):
     def seen(self, events, since, until):
         return [event for event in events if event["what"] == "seen" and since <= event["at"] < until]
 
+    GAP = "Nothing was missing that nobody had planned"
+
+    def test_a_player_that_is_away_excuses_no_lost_block(self):
+        plan = small.plan(SONGS, 60, small.failure(10, "cable", "A", 30))
+        for change in ({"left_out": 7}, {"late": 1}, {"losses": 1}):
+            events = evening(plan)
+            for event in self.seen(events, 20, 61):
+                event["look"].update(change)
+            self.assertWrong(self.GAP, events, plan=plan)
+        for change, text in [({"card": "gone"}, "the sound card"), ({"open": False}, "the outputs")]:
+            events = evening(plan)
+            for event in self.seen(events, 20, 24):
+                event["look"].update(change)
+            self.assertIn(text, self.assertWrong(self.GAP, events, plan=plan))
+        # A card that was planned to be away does.
+        plan = small.plan(SONGS, 60, small.failure(10, "card", None, 30))
+        events = evening(plan)
+        for event in self.seen(events, 20, 61):
+            event["look"]["left_out"] = 7
+        self.assertEqual(wrong(plan, events), {})
+
+    def test_a_short_standstill_excuses_no_long_silence(self):
+        stands = lambda at, late=0.0051: {"at": at, "what": "stands", "cpu": 0, "late": late}
+        plan = small.plan(SONGS, 60)
+        for long, right in [(0.2, None), (0.6, False), (4.9, False)]:
+            events = [*evening(plan), stands(29.9)]
+            for event in self.seen(events, 30, 30 + long):
+                event["look"]["players"][1]["state"] = "stopped"
+            self.assertWrong(self.GAP, events, right=right, plan=plan)
+        # The same after a repair.
+        plan = small.plan(SONGS, 60, small.failure(20, "cable", "B", 2))
+        for late, right in [(0.0051, False), (4.0, None)]:
+            events = [*evening(plan), stands(26.5, late)]
+            for event in self.seen(events, 22, 26.8):
+                event["look"]["players"][1]["state"] = "stopped"
+            found = wrong(plan, events)
+            self.assertEqual(found["After each repair, everything is there again"].right, right, found)
+
+    def test_the_mixer_says_something_untrue(self):
+        plan = small.plan(SONGS, 60)
+        for line in ("Player A sends nothing any more. Player B isn't touched by it.", "Player B is coming.", "The outputs are closed until the controls",
+                     "Neither player sends anything any more.", "The sound card of the mixer is gone. Neither player can be heard until it is back."):
+            events = evening(plan)
+            for event in self.seen(events, 20, 20.1):
+                event["look"]["says"] = [line]
+            self.assertIn(line, self.assertWrong("What the mixer says is true", events, plan=plan))
+
+    def test_a_thread_of_a_player_that_waits_excuses_only_this_player(self):
+        plan = small.plan(SONGS, 60)
+        found = verdict.Evening(plan, [*evening(plan), {"at": 30.0, "what": "waits", "who": "A", "late": 0.009}])
+        self.assertEqual([found.slowed("A", 30, 30), found.slowed("B", 30, 30), found.slowed("A", 40, 40), found.lost_a_block(30.01)], ["busy", None, None, None])
+
+    def test_a_player_that_needs_too_long_to_begin(self):
+        plan = small.plan(SONGS, 60)
+        events = evening(plan)
+        for event in self.seen(events, 0, 4.8):
+            event["look"]["players"][1]["state"] = "coming"
+        self.assertIn("player B was missing", self.assertWrong(self.GAP, events, plan=plan))
+
     def test_an_evening_as_it_should_be(self):
         self.assertEqual(wrong(self.PLAN, evening(self.PLAN)), {})
         text = verdict.table(verdict.judge(self.PLAN, evening(self.PLAN))[0])
@@ -100,7 +160,7 @@ class Verdicts(unittest.TestCase):
         # The mixer has never lost the card, although somebody told it.
         events = evening(self.PLAN)
         events[[event.get("failure") == 2 and event["what"] == "failed" for event in events].index(True)]["proof"] = None
-        for event in self.seen(events, 0, 60):
+        for event in self.seen(events, 0, 61):
             event["look"].update(card="running", losses=0, says=[line for line in event["look"]["says"] if "card" not in line])
         self.assertIn("The sound card is gone", self.assertWrong("Every planned failure really happened", events))
 
@@ -170,43 +230,157 @@ class Verdicts(unittest.TestCase):
         events += [{"at": 55, "what": "wrong", "why": "Player A ended with 101."}, {"at": 55, "what": "end", "whole": False}]
         self.assertIn("101", self.assertWrong(WHOLE, events))
 
-    def test_what_a_player_says_about_itself(self):
-        report = {"late": {"events": []}, "missing_frames": 0, "memory": {"allocations": 0}, "sound": {"broken": 0}}
-        good = {("B", 1): report, ("A", 2): None}
-        self.assertEqual(wrong(self.PLAN, evening(self.PLAN), reports=good), {})
-        missed = {("B", 1): {**report, "missing_frames": 3}}
-        self.assertIn("3 missing", self.assertWrong("They missed no frame of their songs, and reserved no memory for a block", evening(self.PLAN), reports=missed))
-        late = {("B", 1): {**report, "late": {"events": [{"at": 45.0, "blocks": 2}]}}}
-        self.assertIn("0:44.9 player B had 2 late", self.assertWrong("The players had every block ready in time", evening(self.PLAN), reports=late))
-        # Just after its cable was put back, nothing of the kind is expected either, but the plan explains it.
-        late = {("B", 1): {**report, "late": {"events": [{"at": 21.0, "blocks": 2}]}}}
-        self.assertEqual(wrong(self.PLAN, evening(self.PLAN), reports=late), {})
+    # What a player says when all was well.
+    REPORT = {"late": {"events": [], "blocks": 0, "presses": 0, "hands": 0, "stood_still_ms": 0.0}, "missing_frames": 0,
+              "memory": {"allocations": 0}, "sound": {"broken": 0}, "card_errors": {"xruns": 0, "other": 0}}
+    ENDED = "Each program ended as it should, and no player says that something was wrong"
 
+    def ended(self, plan, *odd, stands=(), mount=None, **said):
+        """An evening in which these ended with another code, (who, life, code), and with a change in what B says at its last end.
+        The report of a player that ended with 2 is lost."""
+        events = [*evening(plan), *({"at": at, "what": "stands", "cpu": 0, "late": late} for at, late in stands)]
+        next(one for one in events if one["what"] == "set")["mount"] = mount
+        ends = {(one["who"], one["life"]): one for one in events if one["what"] == "ends"}
+        for who, life, code in odd:
+            ends[who, life]["code"] = code
+        reports = {key: self.REPORT for key, one in ends.items() if one["how"] == "end" and one["who"] != "mixer"}
+        reports |= {(who, life): None for who, life, code in odd if code in (2, 101)}
+        last = max(life for who, life in reports if who == "B")
+        reports["B", last] = reports["B", last] and {**self.REPORT, **said}
+        return wrong(plan, events, reports=reports)
+
+    def test_how_a_program_ended(self):
+        plan = small.plan(SONGS, 60)
+        self.assertEqual(self.ended(plan), {})
+        for who, life, code in [("A", 1, 101), ("mixer", 1, -11), ("mixer", 1, 1), ("B", 1, 2), ("A", 1, 1), ("B", 1, -6)]:
+            found = self.ended(plan, (who, life, code))
+            self.assertEqual([(what, one.right) for what, one in found.items()], [(self.ENDED, False)], (who, code))
+        # It was gone before anybody crashed it.
+        plan = small.plan(SONGS, 60, small.failure(20, "crash", "A"))
+        self.assertIn("before anybody ended it", self.ended(plan, ("A", 1, 1))[self.ENDED].measured)
+
+    def test_a_report_that_is_lost(self):
+        # The disk was full at the end, or only before that.
+        for at, lasts, mount, right in [(50, 20, True, True), (20, 5, True, False), (20, 5, False, True)]:
+            found = self.ended(small.plan(SONGS, 60, small.failure(at, "disk", None, lasts)), ("B", 1, 2), mount=mount)
+            self.assertEqual(self.ENDED not in found, right, (at, mount, found))
+        found = self.ended(small.plan(SONGS, 60, small.failure(50, "disk", None, 20)), ("B", 1, 101), mount=True)
+        self.assertIs(found[self.ENDED].right, False)
+
+    def test_what_a_player_says_about_itself(self):
+        plan = small.plan(SONGS, 60)
+        for change in ({"missing_frames": 3}, {"memory": {"allocations": 1}}, {"sound": {"broken": 1}}, {"card_errors": {"xruns": 0, "other": 1}}):
+            self.assertIs(self.ended(plan, ("B", 1, 1), **change)[self.ENDED].right, False, change)
+        late = lambda **change: {**self.REPORT["late"], **change}
+        # Presses that count too late have a reason only when somebody was slow in this life.
+        slow, code = late(presses=2, stood_still_ms=12.5), ("B", 1, 1)
+        self.assertIs(self.ended(plan, code, late=slow)[self.ENDED].right, False)
+        self.assertIsNone(self.ended(plan, code, late=slow, stands=[(30.0, 0.006)])[self.ENDED].right)
+        self.assertEqual(self.ended(small.plan(SONGS, 60, small.failure(20, "freeze", "B")), code, late=slow), {})
+        self.assertIs(self.ended(small.plan(SONGS, 60, small.failure(20, "freeze", "A")), code, late=slow)[self.ENDED].right, False)
+        # It counts more late blocks than it lists.
+        self.assertIn("7 more late blocks", self.ended(plan, code, late=late(blocks=7))[self.ENDED].measured)
+
+    def test_blocks_that_were_late(self):
+        what, plan = "The players had every block ready in time", small.plan(SONGS, 60, small.failure(10, "freeze", "B"), small.failure(20, "cable", "B"))
+        late = lambda at: {**self.REPORT["late"], "blocks": 2, "events": [{"at": at, "blocks": 2}]}
+        found = self.ended(plan, ("B", 1, 1), late=late(45.0))
+        self.assertIn("0:44.9 player B had 2 late", found[what].measured)
+        self.assertIs(found[what].right, False)
+        self.assertIsNone(self.ended(plan, ("B", 1, 1), late=late(45.0), stands=[(44.9, 0.01)])[what].right)
+        self.assertEqual(self.ended(plan, ("B", 1, 1), late=late(10.5)), {})
+        # A cable that is out makes nobody late.
+        self.assertIs(self.ended(plan, ("B", 1, 1), late=late(20.5))[what].right, False)
+
+    def test_how_it_ends(self):
+        self.assertEqual(verdict.code(verdict.judge(self.PLAN, evening(self.PLAN))[1]), 0)
+        stands = lambda every: [{"at": at, "what": "stands", "cpu": 0, "late": 0.02} for at in range(1, 60, every)]
+        some, most = (verdict.judge(self.PLAN, [*evening(self.PLAN), *stands(every)])[1] for every in (3, 1))
+        self.assertEqual([verdict.code(some), verdict.code(most)], [0, 4])
+        open_one, wrong_one = verdict.Check("one", None, ""), verdict.Check("two", False, "")
+        self.assertEqual([verdict.code([*some, open_one]), verdict.code([*most, open_one, wrong_one])], [3, 1])
+
+    def replayed(self, stands=(), judge=None, players=(), **more):
+        """What the verdict says about this JSON of `sets replay`: the last check. The computer stood still at `stands`."""
+        life = {"folder": "mixer-1", "right": True, "blocks": 1000, "different": 0, "odd": 0}
+        events = [*evening(self.PLAN), *({"at": at, "what": "stands", "cpu": 0, "late": late} for at, late in stands)]
+        found = {"lives": [life], "judge": judge and {"later": 3.0, "checks": [judge]}, "players": players, **more}
+        return verdict.replayed(found, verdict.Evening(self.PLAN, events))[-1]
 
     def test_what_the_replay_has_found(self):
-        life = {"folder": "mixer-1", "right": True, "blocks": 1000, "different": 0, "odd": 0}
-        judge = lambda what, right: {"checks": [{"what": what, "right": right, "measured": "at 0:01:03 it was so"}]}
-        found = lambda lives, judged, busy=False: [check.right for check in verdict.replayed({"lives": lives, "judge": judged}, busy)]
-        gap, bits = "no piece is missing or in the wrong place without a reason", "nothing is louder than the ceiling"
-        self.assertEqual(found([life], judge(gap, True)), [True, True])
-        self.assertEqual(found([{**life, "right": False, "different": 1}], None, busy=True), [False])
-        self.assertEqual(found([], None), [False])
-        self.assertEqual(found([life], judge(gap, False)), [True, False])
-        # A computer without time makes gaps, but no wrong numbers.
-        self.assertEqual(found([life], judge(gap, False), busy=True), [True, None])
-        self.assertEqual(found([life], judge(bits, False), busy=True), [True, False])
-        player = {"who": "A", "life": 2, "right": True, "same": 1000, "first": None}
-        both = lambda second, busy=False: verdict.replayed({"lives": [life], "judge": None, "players": [player, second]}, busy)[-1]
-        self.assertEqual(both(player).measured, "2,000 frames of 2 lives")
-        odd = {**player, "right": False, "first": {"frame": 5, "at": 63.0}}
-        self.assertEqual([both(odd).right, both(odd, busy=True).right], [False, None])
-        self.assertIn("A, life 2: first 1:03.0", both(odd).measured)
-        self.assertIsNone(both({**player, "gave_up": 70.0}).right)
-        self.assertIn("3 times a hand on the wheel", both({**player, "late_hands": 3}).measured)
-        with open(os.path.join(os.path.dirname(SETS), "../../src/judge/mod.rs")) as file:
+        self.assertIs(self.replayed().right, True)
+        self.assertIs(self.replayed(lives=[{"folder": "mixer-1", "right": False, "blocks": 9, "different": 1, "odd": 0}]).right, False)
+        self.assertIs(self.replayed(lives=[]).right, False)
+        # It can find something that is in none of its checks.
+        self.assertIn("has no end", self.replayed(right=False, wrong=["the file 'events.jsonl' has no end"]).measured)
+        self.assertIs(self.replayed(right=False, wrong=[]).right, False)
+        with open(os.path.join(HERE, "sets/src/judge/mod.rs")) as file:
             text = file.read()
         self.assertEqual([name for name in verdict.NEEDS_TIME if f'"{name}"' not in text], [], "the judge says something else now")
 
+    def test_a_standstill_excuses_only_its_own_moment(self):
+        gap, bits, silent = ("no piece is missing or in the wrong place without a reason", "nothing is louder than the ceiling",
+                             "the room isn't silent without a reason")
+        one = lambda what, **more: {"what": what, "right": False, "measured": "2 times, at 0:00:28.000 A; at 0:00:38.000 B", **more}
+        both = [(25.0, 0.006), (35.0, 0.006)]
+        self.assertIs(self.replayed(both, {**one(gap), "right": True}).right, True)
+        self.assertIsNone(self.replayed(both, one(gap)).right)
+        self.assertIsNone(self.replayed((), {**one(gap), "right": True, "measured": "NOT LOOKED AT, because it was never calm"}).right)
+        self.assertIsNone(self.replayed(both, one(gap, at=[25.1, 35.0], lasts=[0.0, 0.0])).right)
+        for stands, judge in [
+            ([], one(gap)), (both[:1], one(gap)), ([(55.0, 0.5)], one(gap)), ([(25.0, 0.003), (35.0, 0.003)], one(gap)),
+            # A wrong number needs no time.
+            (both, one(bits)),
+            # Only some of the moments are told.
+            (both, one(gap, measured="5 times, at 0:00:28.000 A; at 0:00:38.000 B")), (both, one(gap, at=[25.0] * verdict.MOMENTS, lasts=[0.0] * verdict.MOMENTS)),
+            (both, one(gap, measured="it was so")),
+            # Four minutes of silence don't come from 6 ms.
+            (both, one(silent, measured="1 times, at 0:00:28.000 the room for 240000.0 ms")), (both, one(silent, at=[25.0], lasts=[2.0])),
+        ]:
+            self.assertIs(self.replayed(stands, judge).right, False, (stands, judge))
+        self.assertIsNone(self.replayed(both, one(silent, measured="1 times, at 0:00:28.000 the room for 40.0 ms")).right)
+        # The cable of B is back at 21 s.
+        back = lambda lasts: one("everything is back soon after a failure", at=[21.0], lasts=[lasts])
+        self.assertIsNone(self.replayed([(22.0, 0.9)], back(1.5)).right)
+        self.assertIs(self.replayed([(22.0, 0.006)], back(1.5)).right, False)
+        lost = lambda lasts: one("the card gets every block that it asks for", at=[25.0], lasts=[lasts])
+        self.assertIsNone(self.replayed(both, lost(0.012)).right)
+        self.assertIs(self.replayed(both, lost(0.1)).right, False)
+
+    PLAYER = {"who": "A", "life": 1, "right": True, "same": 1000, "first": None, "holes": [[1, 2]], "moved": [], "late_hands": 0, "came": [0.1, 9.0]}
+
+    def test_what_the_players_sent(self):
+        life = {"folder": "mixer-1", "right": True, "blocks": 1000, "different": 0, "odd": 0}
+
+        def both(stands=(), plan=self.PLAN, **more):
+            events = [*evening(plan), *({"at": at, "what": "stands", "cpu": 0, "late": late} for at, late in stands)]
+            found = {"lives": [life], "judge": None, "players": [self.PLAYER, {**self.PLAYER, "life": 2, **more}]}
+            return verdict.replayed(found, verdict.Evening(plan, events))[1]
+
+        self.assertEqual(both().measured, "2,000 frames of 2 lives, 2 holes")
+        odd = {"right": False, "first": {"frame": 5, "at": 53.0}}
+        # Also when the computer stood still: the replay has looked at that already.
+        self.assertEqual([both(**odd).right, both([(53.0, 0.1)], **odd).right], [False, False])
+        self.assertIn("A, life 2: first 0:53.0", both(**odd).measured)
+        self.assertIsNone(both(right=None, gave_up=50.0).right)
+        self.assertIn("Not compared: A, life 2 from 0:50.0 on (too slow)", both(right=None, gave_up=50.0, open="too slow").measured)
+        self.assertIsNone(both(right=None, unknown=True).right)
+        self.assertIn("3 times a hand on the wheel was read late, by 2.0 ms", both(late_hands=3, late_hands_at=[[9.0, "hand", 96, "stood"]]).measured)
+        moved = both(moved=[[9.0, "Play", -96, "hole"], [12.0, "Load", 4800, "loads"]]).measured
+        self.assertIn("1 presses that counted at another moment, by 2.0 ms at most, 1 songs that came late from the stick while another one played, by 100.0 ms", moved)
+        # Nothing of a life came. The cable was out from its beginning to its end, or nobody knows why.
+        self.assertIsNone(both(right=None, came=None, open="nothing came").right)
+        plan = small.plan(SONGS, 60, small.failure(10, "crash", "A"), small.failure(10.5, "cable", "A", 49.5))
+        found = both(plan=plan, right=None, came=None, open="nothing came")
+        self.assertIs(found.right, True)
+        self.assertIn("Its cable was out all the time: A, life 2", found.measured)
+
+    def test_blocks_that_a_player_left_out(self):
+        hole = lambda at, stands=(): self.replayed(stands, players=[{**self.PLAYER, "holes_alone": [[at, 256]]}])
+        self.assertIs(hole(25.0).right, False)
+        self.assertIsNone(hole(25.0, [(25.1, 0.006)]).right)
+        # It was frozen then.
+        self.assertIs(hole(40.5).right, True)
 
 class Waits(unittest.TestCase):
     def test_a_program_that_shares_its_processor_waits(self):
@@ -236,17 +410,71 @@ class Growth(unittest.TestCase):
         self.assertEqual([name for name, *_ in watch.grows(self.some(lambda at: at * 700))], ["private"])
         one_more = [{**one, "files": 12 + at // 300} for at, one in enumerate(self.some(lambda at: 0))]
         self.assertEqual([name for name, *_ in watch.grows(one_more)], ["files"])
+        # A cable was out for a while, twice, and then there is one file more than ever before.
+        cable = [{**one, "files": 10 if 300 < at < 600 or 700 < at < 720 else 12} for at, one in enumerate(self.some(lambda at: 0))]
+        self.assertEqual(watch.grows(cable), [])
+        leaks = [{**one, "files": one["files"] + (at > 600)} for at, one in enumerate(cable)]
+        self.assertEqual([name for name, *_ in watch.grows(leaks)], ["files"])
+
+    def test_a_long_song_needs_more_than_its_sound(self):
+        plan = small.plan(SONGS, 1200)
+        songs = lambda at: 227_000_000 if at < 700 else 305_000_000
+        for step, right in [(0, True), (4000, False)]:
+            samples = self.lives("mixer", "B") + self.lives("A", songs=songs, private=lambda at: 14_000_000 + int(1.031 * songs(at)) + step * at)
+            check = self.needs(plan, samples)[self.MORE]
+            self.assertIs(check.right, right, check)
 
     def test_the_songs_dont_hide_it(self):
         plan = small.plan(SONGS, 1200)
         for step, right in [(0, True), (1500, True), (8000, False)]:
             # Another song every five minutes, and 20 s in which two of them are there.
             samples = [
-                {"who": "A", "life": 1, "threads": 7, "files": 12, "private": 9_000_000 + size + at * step, "songs": None if at % 300 < 20 else size}
+                {"at": at, "cpu": at / 40, "who": "A", "life": 1, "threads": 7, "files": 12, "private": 9_000_000 + size + at * step, "songs": None if at % 300 < 20 else size}
                 for at in range(1200) for size in [100_000_000 + at // 300 * 7_000_000]
             ]
-            check = verdict.judge(plan, evening(plan), samples)[1][-1]
+            check = self.needs(plan, samples + self.lives("mixer", "B"))[self.MORE]
             self.assertEqual(check.right, right, check)
+
+    MORE, SHARE, LOOKED = ("No program needs more and more memory, threads or files", "No program needs much time of a processor",
+                           "Somebody looked at each program once a second")
+
+    def lives(self, *who, seconds=1200, **change):
+        """Samples of programs that need nothing more. `change` says what is otherwise: a value for each second."""
+        one = {"cpu": lambda at: at / 40, "private": lambda _: 9_000_000, "songs": lambda _: 0, "threads": lambda _: 7, "files": lambda _: 12, **change}
+        return [{"at": at, "who": name, "life": 1, **{what: value(at) for what, value in one.items()}} for name in who for at in range(seconds)]
+
+    def needs(self, plan, samples):
+        return {check.what: check for check in verdict.judge(plan, evening(plan), samples)[1]}
+
+    def test_it_says_for_whom_it_was_judged(self):
+        plan, both = small.plan(SONGS, 1200), self.lives("mixer", "B")
+        fine = self.needs(plan, self.lives("mixer", "A", "B"))
+        self.assertEqual([fine[what].right for what in (self.MORE, self.SHARE, self.LOOKED)], [True] * 3)
+        # Every life of a player has a song that isn't known.
+        found = self.needs(plan, self.lives("mixer") + self.lives("A", "B", songs=lambda _: None))[self.MORE]
+        self.assertIsNone(found.right)
+        self.assertIn("Not judged, because no life was long enough: any player", found.measured)
+        # Threads and files count all the same.
+        for name in ("threads", "files"):
+            found = self.needs(plan, both + self.lives("A", songs=lambda _: None, **{name: lambda at: 7 + at // 100}))[self.MORE]
+            self.assertIn(f"player A, life 1: {name} from", found.measured)
+            self.assertIs(found.right, False)
+        # Four minutes were too short to find half a megabyte a second.
+        found = self.needs(small.plan(SONGS, 239), self.lives("mixer", "B", seconds=239) + self.lives("A", seconds=239, private=lambda at: at * 500_000))
+        self.assertIs(found[self.MORE].right, False)
+
+    def test_samples_that_are_missing(self):
+        plan = small.plan(SONGS, 1200)
+        found = self.needs(plan, self.lives("mixer", "A") + self.lives("B", seconds=300))[self.LOOKED]
+        self.assertIn("player B, life 1: 300 of 1200 seconds", found.measured)
+        self.assertIs(found.right, False)
+        self.assertIs(self.needs(plan, [])[self.LOOKED].right, False)
+
+    def test_a_program_that_needs_a_whole_processor(self):
+        plan = small.plan(SONGS, 1200)
+        found = self.needs(plan, self.lives("A", "B") + self.lives("mixer", cpu=lambda at: at * 0.05 + max(0, at - 1100)))[self.SHARE]
+        self.assertIn("the mixer, life 1: 105% of a processor", found.measured)
+        self.assertIs(found.right, False)
 
     def test_a_real_program_that_grows_is_found(self):
         work = "import time\nkept = []\nwhile True: kept.append(bytearray(b'x' * {})); time.sleep(0.01)"
@@ -263,7 +491,6 @@ class Growth(unittest.TestCase):
         self.assertIsNone(watch.look(2**22 + 1))
 
 
-@unittest.skipUnless(os.path.exists(SETS), "needs `set.py --build`")
 class Looks(unittest.TestCase):
     """When a set can't go on. Nothing is started for these."""
 
@@ -294,8 +521,17 @@ class Looks(unittest.TestCase):
         self.assertIn("Nothing comes from player A", self.looks((10.1, "coming"), (14.9, "coming"), (15.1, "coming")))
 
 
+@unittest.skipUnless(os.path.exists(SETS), "needs `set.py --build`")
 class Sets(unittest.TestCase):
     """The real programs."""
+
+    def test_a_folder_for_the_events_that_is_there_already(self):
+        begun = time.monotonic()
+        command = [sys.executable, os.path.join(HERE, "set.py"), "--no-build", "--events", self.guard.folder, "seed=3", "minutes=120"]
+        run = subprocess.run(command, capture_output=True, text=True, timeout=20)
+        self.assertIn("FileExistsError", run.stderr)
+        self.assertNotEqual(run.returncode, 0)
+        self.assertLess(time.monotonic() - begun, 5)
 
     @classmethod
     def setUpClass(cls):
@@ -317,7 +553,9 @@ class Sets(unittest.TestCase):
         one.play()
         with open(os.path.join(folder, "events.jsonl")) as file:
             self.assertEqual(list(map(json.loads, file)), one.log.events)
-        failures, checks = verdict.judge(plan, one.log.events, [], reports(one))
+        with open(os.path.join(folder, "samples.jsonl")) as file:
+            samples = list(map(json.loads, file))
+        failures, checks = verdict.judge(plan, one.log.events, samples, reports(one))
         self.said = verdict.table(failures) + "\n" + "\n".join(map(str, checks))
         # What a busy computer has done isn't a fault of anybody.
         return {check.what: check.measured for check in checks if check.right is False}
@@ -330,7 +568,7 @@ class Sets(unittest.TestCase):
             f(13, "crash", "mixer", 0.7), f(15, "freeze", "B", 0.6), f(16.5, "freeze", "mixer", 1), f(17, "crash", "B", 1),
         )  # fmt: skip
         self.assertEqual(found, {}, self.said)
-        self.assertEqual(self.said.count("the mixer says"), 6, self.said)
+        self.assertEqual(self.said.count("later the mixer says"), 6, self.said)
 
     def test_a_program_that_ends_without_a_plan(self):
         for who in ("A", "mixer"):

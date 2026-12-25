@@ -4,7 +4,7 @@
 use deck_sets::deck::{Deck, Shelf, Sound, moment};
 use deck_sets::dice::Dice;
 use deck_sets::plan::{Do, Life, Plan, Step};
-use deck_sets::replay::sent::{Players, Sent};
+use deck_sets::replay::sent::{Players, Sent, Why};
 use deck_sets::same::wild;
 use deck_sets::{PIECE, RATE};
 use mixer_core::{Channel, Frame, SILENCE};
@@ -27,9 +27,10 @@ fn player(plan: &Plan, life: &Life, dice: &mut Dice, often: f64) -> Vec<Piece> {
 }
 
 /// A player as `deck-play` is on a computer like this. `often` blocks in a thousand come so late that some are left out.
-/// Says which ones too.
-fn busy(plan: &Plan, life: &Life, dice: &mut Dice, often: f64) -> (Vec<Piece>, Vec<(u64, u64)>) {
-    let mut holes = Vec::new();
+/// Says which ones too, and when the processor stood still.
+#[allow(clippy::type_complexity)]
+fn busy(plan: &Plan, life: &Life, dice: &mut Dice, often: f64) -> (Vec<Piece>, Vec<(u64, u64)>, Vec<(f64, f64)>) {
+    let (mut holes, mut stood) = (Vec::new(), Vec::new());
     let mut deck = Deck::new(life, Shelf::new(&plan.songs));
     let (mut frame, mut number) = (0, 0);
     let mut pieces = Vec::new();
@@ -38,6 +39,8 @@ fn busy(plan: &Plan, life: &Life, dice: &mut Dice, often: f64) -> (Vec<Piece>, V
         let mut late = dice.between(0.000_02, 0.000_4);
         if dice.chance(often / 1000.0) {
             late = dice.between(0.5, 6.0) * BLOCK;
+            let from = life.at + moment(frame) as f64 / 1e9;
+            stood.push((from, from + late));
         }
         let left_out = (late / BLOCK) as u64 * PIECE as u64;
         let now = moment(frame) + (late * 1e9) as u64;
@@ -51,17 +54,24 @@ fn busy(plan: &Plan, life: &Life, dice: &mut Dice, often: f64) -> (Vec<Piece>, V
         frame += PIECE as u64;
         number += PIECE as u64;
     }
-    (pieces, holes)
+    (pieces, holes, stood)
 }
 
+/// On a computer of which nobody has seen that it stood still.
 fn compare(plan: &Plan, pieces: &[Piece]) -> Sent {
+    compare_on(plan, pieces, &[])
+}
+
+/// `stood` says when a processor stood still, in seconds of the set.
+fn compare_on(plan: &Plan, pieces: &[Piece], stood: &[(f64, f64)]) -> Sent {
     let players = Players::new(plan);
+    stood.iter().for_each(|(from, to)| players.stood(*from, *to));
     players.starts(Channel::A, 1, plan.lives[0][0].at - 0.1);
     for (number, at, sound) in pieces {
         players.piece(Channel::A, 1, *number, sound, *at);
     }
     let mut all = players.finish().unwrap();
-    assert_eq!(all.len(), 1);
+    // Whatever no life can have sent comes first.
     all.remove(0)
 }
 
@@ -83,12 +93,12 @@ fn a_busy_computer_explains_what_it_did() {
     let (mut holes, mut gave_up, mut wrong) = (0, 0, 0);
     for seed in 0..16 {
         let plan = plan(seed, 40.0);
-        let (pieces, left_out) = busy(&plan, &plan.lives[0][0], &mut Dice::new(seed), 4.0);
+        let (pieces, left_out, stood) = busy(&plan, &plan.lives[0][0], &mut Dice::new(seed), 4.0);
         // A cable was out twice, so not everything has reached the mixer.
         let cable =
             |number: u64| [400, 5000].iter().any(|piece| (*piece..*piece + 90).contains(&(number / PIECE as u64)));
         let pieces: Vec<Piece> = pieces.into_iter().filter(|(number, ..)| !cable(*number)).collect();
-        let sent = compare(&plan, &pieces);
+        let sent = compare_on(&plan, &pieces, &stood);
         if !sent.is_right() {
             let gone = |holes: &[(u64, u64)]| holes.iter().map(|(_, count)| count).sum::<u64>();
             println!(
@@ -100,7 +110,7 @@ fn a_busy_computer_explains_what_it_did() {
                 sent.first
             );
         }
-        wrong += usize::from(!sent.is_right());
+        wrong += usize::from(sent.right() == Some(false));
         println!(
             "seed {seed}: {} holes, {:.0} s guessed, moved {:?}",
             sent.holes.len(),
@@ -112,8 +122,8 @@ fn a_busy_computer_explains_what_it_did() {
     }
     println!("{holes} holes, {gave_up} lives that nobody can explain to their end");
     assert!(holes > 300);
-    // Where a hole was while the cable was out can't be seen.
-    assert!(gave_up <= 2, "{gave_up}");
+    // Where a hole was while the cable was out can't be seen in the pieces, but somebody has seen when the processor stood still.
+    assert_eq!(gave_up, 0);
     assert_eq!(wrong, 0);
 }
 
@@ -215,13 +225,15 @@ fn a_hand_that_was_read_too_late_is_found_out() {
             vec![step(0.5, Do::Play), step(5.0, Do::Scratch(6.0, 200.0, 2.0)), step(13.0, Do::Edge(4.0, 90.0, 1.5))];
         let mut dice = Dice::of(seed, "hands");
         let mut deck = Deck::new(life, Shelf::new(&plan.songs));
-        let mut slept = (0, 0);
+        let (mut slept, mut stood, life_at) = ((0, 0), Vec::new(), life.at);
         let mut pieces = Vec::new();
         for number in 0..20 * u64::from(RATE) / PIECE as u64 {
             let frame = number * PIECE as u64;
             let now = moment(frame) + 20_000;
             if slept.1 == 0 && dice.chance(0.003) {
                 slept = (now.saturating_sub((dice.between(0.0, 6.0) * 1e6) as u64), 1 + dice.below(3));
+                let at = |time| life_at + time as f64 / 1e9;
+                stood.push((at(slept.0), at(moment(frame + ((slept.1 - 1) * PIECE) as u64) + 20_000)));
             }
             if slept.1 > 0 {
                 deck.hands_until(slept.0);
@@ -231,22 +243,69 @@ fn a_hand_that_was_read_too_late_is_found_out() {
             deck.piece(now, &mut sound);
             pieces.push((frame, plan.lives[0][0].at + now as f64 / 1e9 + 0.0001, sound));
         }
-        let sent = compare(&plan, &pieces);
+        let sent = compare_on(&plan, &pieces, &stood);
         println!(
             "seed {seed}: {} times, {:.0} s guessed, {:?} {:?}",
-            sent.late_hands,
+            sent.late_hands.len(),
             sent.guessed.get(),
             sent.moved,
             sent.first
         );
         assert!(sent.is_right() && sent.same == sent.frames, "seed {seed}: {sent:?}");
-        late += sent.late_hands;
+        late += sent.late_hands.len();
+        // When nothing was seen from outside, it is a fault of the player.
+        assert_eq!(compare(&plan, &pieces).right(), Some(sent.late_hands.is_empty()), "seed {seed}");
         // A number that no hand can have made is still found, in the middle of the same scratch.
         let wrong = 8 * u64::from(RATE) / PIECE as u64;
         let number = &mut pieces[wrong as usize].2[100][0];
         *number = f32::from_bits(number.to_bits() ^ 1);
-        let first = compare(&plan, &pieces).first.map(|other| other.frame);
+        let first = compare_on(&plan, &pieces, &stood).first.map(|other| other.frame);
         assert_eq!(first, Some(wrong * PIECE as u64 + 100), "seed {seed}");
     }
     assert!(late > 5, "{late}");
+}
+
+/// The mixer was started later than the player, so the first pieces never came.
+#[test]
+fn a_life_without_its_beginning_is_compared_when_that_can_be_done() {
+    for seed in 0..4 {
+        let mut plan = plan(seed, 20.0);
+        let life = &mut plan.lives[0][0];
+        let step = |at, what| Step { at: life.at + at, what };
+        life.steps = vec![step(0.5, Do::Play), step(5.0, Do::Scratch(6.0, 200.0, 2.0)), step(13.0, Do::Play)];
+        let mut pieces = player(&plan, &plan.lives[0][0], &mut Dice::new(seed), 0.0);
+        // Once before anything was heard, and once in the middle of the sound.
+        let missing = [50, 400][seed as usize % 2];
+        pieces.drain(..missing);
+        let sent = compare(&plan, &pieces);
+        println!("seed {seed}: {sent:?}");
+        assert_eq!((sent.right(), sent.lost.len()), (Some(true), 1), "seed {seed}");
+        assert_eq!((sent.same, sent.frames), (sent.arrived, sent.arrived), "seed {seed}");
+        let at = (pieces.len() / 2..).find(|at| pieces[*at].2[77][0].abs() > 0.01).unwrap();
+        pieces[at].2[77][0] = f32::from_bits(pieces[at].2[77][0].to_bits() ^ 1);
+        assert_eq!(compare(&plan, &pieces).first.map(|first| first.frame), Some(pieces[at].0 + 77), "seed {seed}");
+        // Whoever plays something else from the beginning on isn't right either.
+        pieces.iter_mut().for_each(|piece| piece.2.fill([0.5, -0.5]));
+        assert_ne!(compare(&plan, &pieces).right(), Some(true), "seed {seed}");
+    }
+}
+
+/// Another song is loaded while one plays. The old one plays on until the new one has come from the stick.
+#[test]
+fn a_song_that_comes_late_from_the_stick_is_no_fault() {
+    let mut plan = plan(5, 20.0);
+    let life = &mut plan.lives[0][0];
+    let step = |at, what| Step { at: life.at + at, what };
+    life.steps = vec![step(0.5, Do::Play), step(8.0, Do::Load(1)), step(10.0, Do::Play)];
+    for (ms, right) in [(0.7, true), (11.3, true), (90.0, true), (300.0, false)] {
+        let mut other = plan.lives[0][0].clone();
+        other.steps[1].at += ms / 1000.0;
+        let sent = compare(&plan, &player(&plan, &other, &mut Dice::new(5), 0.0));
+        println!("{ms} ms: {:?} {:?} {:?}", sent.right(), sent.moved, sent.first);
+        assert_eq!(sent.is_right(), right, "{ms}");
+        if right {
+            assert_eq!((sent.moved.len(), sent.moved[0].1.why), (1, Why::Loads));
+            assert!((sent.moved[0].1.frames as f64 / 48.0 - ms).abs() < 0.1);
+        }
+    }
 }

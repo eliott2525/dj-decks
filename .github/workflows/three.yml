@@ -7,7 +7,8 @@ on:
   push:
     branches: ["three-check/**"]
   pull_request:
-    paths: [three/**, mixer/program/**, mixer/live/src/**, engine/play/src/**, .github/workflows/three.yml]
+    # Everything that is built into the three programs.
+    paths: [three/**, "mixer/Cargo.*", mixer/core/**, mixer/live/**, mixer/program/**, "engine/Cargo.*", engine/core/**, engine/decode/**, engine/live/**, engine/load/**, engine/play/**, engine/stretch/**, library/stick/**, library/store/**, library/types/**, .github/workflows/three.yml]
 permissions:
   contents: read
 concurrency:
