@@ -30,12 +30,11 @@ const volts = Array.from({ length: 3 }, () => [2048, 2048, 2048, 2048, 2048, 204
 volts[2]![4] = 335
 volts[2]![5] = 1985
 let plugged = true
+// The interrupt that makes a look begins with an alarm, and each look sets the next one. When one alarm is lost, there are
+// no looks any more, while the rest of the program goes on. Only the watchdog can help then.
 let stuck = false
-// The program waits for this counter of the chip. When it is stuck, the program waits for ever, and only the watchdog can
-// help.
-const count = chip.ppb.cycleCounter.bind(chip.ppb)
-let frozen = 0
-chip.ppb.cycleCounter = (core: number) => (stuck ? frozen : (frozen = count(core)))
+const ring = chip.timer0.fireAlarm.bind(chip.timer0)
+chip.timer0.fireAlarm = (alarm: number) => { if (!stuck) ring(alarm) }
 
 const nanos = () => chip.clock.nanos
 const wrong = (what: string) => { throw new Error(`${what}, at ${(nanos() / MS).toFixed(3)} ms`) }
@@ -110,10 +109,11 @@ chip.gpio[LIGHTS_LATCH].addListener((now: number) => {
 const shine = () => (chip.gpio[LIGHTS_OFF].value === 0 ? lit : 0n)
 
 // The display: an SSD1309 at the bus. It keeps its dots, in 8 strips of 128 columns.
-const screen = { there: true, message: [] as number[], dots: Array.from({ length: 8 }, () => Array(128).fill(0xa5)), strip: 0, column: 0, on: false, changed: 0, bytes: 0 }
+const screen = { there: true, message: [] as number[], dots: Array.from({ length: 8 }, () => Array(128).fill(0xa5)), strip: 0, column: 0, on: false, changed: 0, bytes: 0, refused: 0 }
 const bus = chip.i2c[0]
 bus.onConnect = (address: number) => {
   if (address !== 0x3c) wrong(`nobody on the bus has the address ${address}`)
+  if (!screen.there) screen.refused++
   bus.completeConnect(screen.there)
 }
 bus.onWriteByte = (byte: number) => {
@@ -148,17 +148,20 @@ const look = (what: string, since: number) => () => {
 let began = 0
 const looks: number[] = []
 let gaps = { least: Infinity, most: 0 }
-// The look in which the program hangs is ended by the watchdog, and doesn't count.
-let spoiled = false
+// The pin also falls when the chip starts again, and that ends no look.
+let busy = false
 chip.gpio[BUSY].addListener((now: number) => {
   if (now === 1) {
-    spoiled = stuck
+    busy = true
     if (start && began && nanos() - began < MS) {
       gaps.least = Math.min(gaps.least, nanos() - began)
       gaps.most = Math.max(gaps.most, nanos() - began)
     }
     began = nanos()
-  } else if (start && !spoiled) looks.push(nanos() - began)
+  } else {
+    if (start && busy) looks.push(nanos() - began)
+    busy = false
+  }
 })
 chip.reset()
 
@@ -240,7 +243,7 @@ const sees = (what: string, lights: bigint) => () => {
 }
 const column = (count: number, place: number) => ((1n << BigInt(count)) - 1n) << BigInt(16 * place)
 const [CUE_A_LIGHT, CUE_B_LIGHT, EFFECT_LIGHT, LIMITER_LIGHT] = [1n << 15n, 1n << 31n, 1n << 47n, 1n << 63n]
-/** What happens, in milliseconds after `start`. `tapes/tests/emulated_mixer.rs` knows what must come out. */
+/** What happens, in milliseconds after `start`. `mixer-watch/tests/emulated.rs` knows what must come out. */
 const script: [number, () => void][] = [
   [20, sees('nobody said anything yet', 0n)],
   // Cue A trembles.
@@ -277,10 +280,12 @@ const script: [number, () => void][] = [
   [751, look('that the mixer is silent', 691)],
   // From now on the display doesn't answer. Nothing else may suffer from that.
   [770, () => { screen.there = false }],
-  // Cue A is held, and the program hangs. The chip has to start again by itself.
+  // Cue A is held, and the looks stop. The chip has to start again by itself.
   [780, orders(3, 0b001, [120, 120, 120, 120])],
   [800, press(CUE_A, true)],
-  [850, () => { stuck = spoiled = true }], [900, () => { stuck = false }],
+  // The picture of 780 ms was refused once. The next try is a second later, and from the beginning.
+  [849, () => { if (screen.refused !== 1) wrong(`a display that doesn't answer was asked ${screen.refused} times`) }],
+  [850, () => { stuck = true }], [851, () => { stuck = false }],
   [1_200, press(CUE_A, false)],
   ...tap(CUE_A, 1_300, 100),
 ]

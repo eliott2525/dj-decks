@@ -1,8 +1,10 @@
 name: Button board
+# The tests of board/, for both boards.
 on:
   push:
-    branches: [main]
-    paths: [board/**, engine/core/**, .github/workflows/board.yml]
+    # board/github-test.sh makes the branches board-check/... and deletes them. No `paths` here: a new branch with a commit
+    # that GitHub has already would start nothing.
+    branches: [main, "board-check/**"]
   pull_request:
     paths: [board/**, engine/core/**, .github/workflows/board.yml]
 permissions:
@@ -24,6 +26,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: board
+          save-if: ${{ !startsWith(github.ref, 'refs/heads/board-check/') }}
       - run: cargo fmt -- --check
       - run: cargo clippy --locked --all-targets -- -D warnings
         if: ${{ !cancelled() }}
@@ -42,6 +45,7 @@ jobs:
             board/firmware
             board
           key: firmware
+          save-if: ${{ !startsWith(github.ref, 'refs/heads/board-check/') }}
       - run: cargo fmt -- --check
         working-directory: board/firmware
       - run: cargo clippy --locked --release -- -D warnings
@@ -90,6 +94,7 @@ jobs:
             board/mixer-firmware
             board
           key: mixer-firmware
+          save-if: ${{ !startsWith(github.ref, 'refs/heads/board-check/') }}
       - run: cargo fmt -- --check
         working-directory: board/mixer-firmware
       - run: cargo clippy --locked --release -- -D warnings

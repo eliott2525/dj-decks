@@ -45,6 +45,19 @@ fn the_real_program_says_what_it_must() {
     let mut boots: Vec<u16> = messages.iter().map(|(_, m)| m.boot).collect();
     boots.dedup();
     assert!(boots.len() == 2 && boots[0] != boots[1], "each start has its own number: {boots:?}");
+    // Each message has the next number. Only the pretended mixer that hears nothing from 560 to 640 ms misses some.
+    let mut missed = 0;
+    for two in messages.windows(2) {
+        let [(_, before), (at, now)] = two else { continue };
+        if now.boot == before.boot && now.number != before.number.wrapping_add(1) {
+            assert!((640_000..652_000).contains(at), "{} and then {} at {at}", before.number, now.number);
+            missed += 1;
+        }
+    }
+    assert_eq!(missed, 1);
+    // While nothing happens, it speaks every 10 ms and not more often.
+    let calm: Vec<u64> = messages.iter().map(|(at, _)| *at).filter(|at| (1_000_000..1_190_000).contains(at)).collect();
+    assert!(calm.len() >= 18 && calm.windows(2).all(|two| (9_000..=11_000).contains(&(two[1] - two[0]))), "{calm:?}");
     // A request comes back in the next message.
     for (request, ms) in [(1, 180), (2, 191), (3, 780)] {
         let back = messages.iter().find(|(_, m)| m.reply == request).unwrap().0;
@@ -71,17 +84,28 @@ fn the_real_program_says_what_it_must() {
     assert!((230_000..234_000).contains(&top) && (280_000..284_000).contains(&bottom), "{top} {bottom}");
     assert!(slider.len() > 30, "a fast slider is told every millisecond: {}", slider.len());
     assert_eq!(slider.last().unwrap().1, 0);
-    // The other knobs go straight to their place. Nothing else moves, also while the converters are away.
+    // The other knobs go straight to their place.
     for (knob, code) in [(Knob::GainA, 1000), (Knob::LowB, 3000), (Knob::Blend, 500)] {
         let place = (u32::from(code - 61u16) * 4095 + 1986) / 3973;
         let last = moves(knob).last().unwrap().1;
         assert!(u32::from(last).abs_diff(place) <= 1, "{knob:?}: {last} and not {place}");
     }
-    for (_, one) in &news {
-        if let Moved { knob, .. } = one {
-            assert!([Knob::SliderA, Knob::GainA, Knob::LowB, Knob::Blend].contains(knob), "{knob:?} moved");
+    // Nothing else moves, also while the converters are away. When they are back, at 500 ms, each knob is told once more, at
+    // the place where it stood (K3).
+    let mut stood = [2048; KNOBS];
+    let mut again = Vec::new();
+    for (at, one) in &news {
+        let Moved { knob, place, .. } = one else { continue };
+        let stood = &mut stood[usize::from(knob.number())];
+        if (500_000..530_000).contains(at) {
+            assert!(place.abs_diff(*stood) <= 1, "{knob:?} went from {stood} to {place} while nobody saw it");
+            again.push(*knob);
+        } else {
+            assert!([Knob::SliderA, Knob::GainA, Knob::LowB, Knob::Blend].contains(knob), "{knob:?} moved at {at}");
+            *stood = *place;
         }
     }
+    assert_eq!(again, Knob::ALL);
 
     let rest: Vec<(u64, News)> =
         news.iter().filter(|(_, n)| !matches!(n, Moved { .. } | Fault(NoLights))).copied().collect();
