@@ -118,7 +118,7 @@ fn volumes(card: u32) -> Vec<String> {
 impl RealCard {
     /// `block` frames, `blocks` times, for both directions.
     pub fn open(which: Which, block: usize, blocks: usize) -> Result<Self, String> {
-        may_ask(block, blocks, which == Which::Ours)?;
+        may_ask(block, blocks)?;
         let (ways, facts) = Self::connect(&which, block, blocks)?;
         let bytes = |channels: usize| vec![0; channels * block * facts.format.bytes()];
         let mut it = Self {
