@@ -278,6 +278,20 @@ def test_the_keys_go_through_the_sidebar(page):
     assert page.locator('#lists [tabindex="0"]').count() == 1
 
 
+def test_the_space_bar_stays_play(page):
+    load(page, 0, 20)
+    until(page, 'app.decks[0]')
+    row(page, 'Closing').click()
+    page.keyboard.press('Space')
+    until(page, 'app.decks[0].busy')
+    assert deck(page, 0)['state'] == 'playing'
+    # Enter opens the one that has the keys.
+    page.keyboard.press('ArrowUp')
+    page.evaluate("app.browse('all')")
+    page.keyboard.press('Enter')
+    assert page.evaluate('app.playlist().name') == 'Warm-up'
+
+
 # ---------- songs in the hand ----------
 
 def test_a_song_is_dropped_on_a_playlist(page):
@@ -378,7 +392,7 @@ def test_the_edge_scrolls(page):
     assert top('lists') < still
     # The songs scroll where a hand can put some, also when it is below the window. A quick pass doesn't move them.
     assert top('list') == 0
-    page.evaluate("app.receive(document.getElementById('list'), { drop() {} })")
+    page.evaluate("const list = document.getElementById('list'); app.receive(list, { scroll: () => list, drop() {} })")
     page.mouse.move(700, 700)
     page.mouse.move(700, 880)
     page.mouse.move(700, 930)

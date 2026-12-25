@@ -63,6 +63,7 @@ A part makes its own elements, in its own place, and never touches those of anot
 - `app.hear(id, start)` and `app.hush()`: a short listen to a song of the list. `app.hearing` is `{id, time}` or null.
 - `app.browse(key)`, `app.show(view)`, `app.refresh()`, `app.say(words)`, `app.call(op, args)`.
 - `app.carry(event, {ids, items, from, label})` at a `pointerdown` takes songs into the hand. `app.receive(element, {over, leave, drop})` makes a place for them.
+  `ids` are all songs in the hand, and `label` is shown for a single one. `over(load, event)` says whether the place takes them there. A `drop` that returns `false` sends them back. `scroll: load => element` gives what scrolls along while the hand is near its edge, or null. `over` comes again then, because another row lies under the hand. The click at the end of a carry never arrives.
 - `app.control(show, send)` for a knob or fader: the hand always wins against an older answer.
 
 **What changed: `app.on(what, fn)`**
