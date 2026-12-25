@@ -294,6 +294,16 @@ The [listening page](listen/) has the same list of beats, the same `ON/OFF` and 
 137. **Every 10 ms or more often** somebody has to give it the time. While something walks, every millisecond is better.
 138. **Sentences.** It says once what happened: the board is there, gone, blind or sees again, and which knobs walk.
 
+### Exact rules: the board and the program
+
+These are for [`deck-mixer --knobs`](program/README.md). No DJM has them, because its knobs can't be unplugged. So they are ours, and an ear has to agree with 140.
+
+139. **Only the board opens the mixer,** once it has said where its knobs stand. A script can't know that somebody closed a real slider, so its answer to the question of rule 117 counts only while no such board was ever there. The board has answered when its message was made after the program woke up. Up to 63 older ones come first, and they open nothing. Before the answer, every control goes to its knob at once, because nobody hears it.
+140. **No board after a standstill.** The program waits 1 s for one that sees its knobs. Then the music goes on with the last places. When a cable is plugged in meanwhile, that board gets 1 s of its own, but after 3 s the music is back whatever the cable does. A slider that was closed while nobody could see it is then heard. The other choice would be a room that stays silent until somebody finds the cable.
+141. **A script and the knobs** may turn the same controls, and the last word counts. The program says when a script moved something away from its knob. When a script has opened the mixer and the first board comes later, nothing jumps: rule 126 holds from the places that the script gave. Cue stays, and an effect goes off. After a standstill, everything is where the knobs are.
+142. **No thread of the sound waits for the cable.** One thread reads the board and leaves numbers behind, and the card takes the newest ones for each block. The lights have a thread of their own, because Linux can let a write to a board that hangs wait for 5 s. When lights are still on their way, the next ones are left out.
+143. **Of two boards** the one with the lower number in Linux counts. When it goes, the other one takes over like a cable that is in again (rule 126).
+
 ### What was measured
 
 Calculated hands, from the converter to the card: the knob trembles by 3 places both ways, the board tells steps of 4, each message comes up to 1 ms late, the card asks for 128 frames at 48,000. Notes of 50 and 100 Hz, both ways, measured as in ["Clicks"](#how-we-measure). The numbers are the loudest moments above 3 kHz, and the limit is -80 dB.
@@ -312,6 +322,7 @@ Calculated hands, from the converter to the card: the knob trembles by 3 places 
 - **The steps of the board aren't heard.** With perfect places and a card that asks eight times as often, Gain, the bass and the filter change by less than 2 dB with a hand of 50 ms. The followers of rule 5 smooth both.
 - **A card with blocks of more than 256 frames is too slow for the filter and for `LEVEL/DEPTH`,** because the mixer reads its controls once in each block. The repair would be in `live`: read them again within a long block.
 - **The whole way,** from the news to the numbers for the card, with noise on both channels: silent before the hands are known. A gap of a second changes no bit. The twin tests of the room find no bit of a channel that was closed by the hand, while the cable was out or while the converter was silent, from 44 ms after the news on. That holds for a chosen case and for 40 random ones of 3 seconds with moving knobs, cables that come out, buttons and switches. Other hands on the headphones side change no bit of the room.
+- **From a hand to the block that uses it:** 3.2 ms in the middle of 200 small moves, 4.3 ms in nine of ten and 5.2 ms at most. That was measured on a busy computer, with the real threads and the real rules of the board, a pair of sockets for the cable and blocks of 128 frames. Calculated it is up to 1.2 ms for the measurements of the board, 1 ms for USB and 2.7 ms for the block: 4.9 ms. The limiter and the sound card come on top.
 - **Seven faults on purpose** are all found: sliders that are open before anybody said so, no walk, a walk that also slows closing, a walk that goes on without the board, a panel that forgets its buttons with the cable, a press that counts twice, and the headphones volume on the room.
 
 **The three curves of the DJM's slider.** Its manual names them without numbers: steep near the top, even, steep near the bottom (p. 26). The Xone:96 has about -22, -14 and -8 dB halfway, and rule 12 gives -12. A switch for this would need a second curve in `core`, because the panel's number goes through the square there, and one more setting on the panel. It isn't built.
@@ -325,7 +336,7 @@ A Rust workspace of its own, in `mixer/`. Nothing in `engine/` changes, and noth
 | `core` | The sound: two inputs, all controls, two outputs | Uses no other library. The five [rules for code that makes sound](../engine/SPEC.md#rules-for-the-code-that-makes-sound) count here too |
 | `bench` | Measures `core` against this file, in blocks of any size | May use the engine's own measures, by path |
 | `live` | [Two live players](#live-sounds) into `core`, and both of its sounds to one card. It opens no card itself | Never waits. One thread writes into a reserve, one reads. The same five rules |
-| `program` | [`deck-mixer`](../three/README.md): `live` as a program of its own, with a socket for each player and one for the controls. Its card is a pretend one | The thread of the card waits only for its clock. The others may wait |
+| `program` | [`deck-mixer`](../three/README.md): `live` as a program of its own, with a socket for each player and one for the controls, or with [the real knobs](program/README.md). Its card is a pretend one | The thread of the card waits only for its clock. The others may wait |
 | `panel` | [The hands](#the-hands): from what the board says to the numbers for the controls, and back to its lights | Opens no cable, has no thread and no clock. The same five rules |
 | `listen` | A web page to try it by ear, with the same `core` inside | A test bench for the ear. It says nothing about how the mixer will look |
 
