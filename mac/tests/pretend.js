@@ -240,7 +240,7 @@
   Object.assign(answers, {
     list() {
       const answer = everything()
-      return { ...answer, tracks: answer.tracks.filter(song => !out.has(song.id)) }
+      return { ...answer, folders: music.folders.map(one => one.place), tracks: answer.tracks.filter(song => !out.has(song.id)) }
     },
     music: () => structuredClone({
       folders: music.folders, files: music.files,
