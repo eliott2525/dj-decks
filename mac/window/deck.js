@@ -683,8 +683,10 @@ app.part('deck', () => {
     if (event.key === ' ' && event.target.closest?.('button, a, summary')) return
     // Shift belongs to others, but on many keyboards + needs it.
     const what = event.shiftKey && event.key !== '+' ? null : KEYS[event.key.toLowerCase()]
-    if (!what || app.view === 'one' && what === 'match' || app.view === 'music' && what === 'grid') return
+    if (!what) return
+    // A key of the decks stays theirs, also on a screen without its button. Otherwise the songs would search for it.
     event.preventDefault()
+    if (app.view === 'one' && what === 'match' || app.view === 'music' && what === 'grid') return
     if (!event.repeat) start('key ' + event.code, side.deeds[what], event)
   })
   drawAll()
