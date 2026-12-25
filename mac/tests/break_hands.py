@@ -1324,10 +1324,13 @@ async def keyboard(run):
 
         # Tab goes around once: what it reaches, and whether each place can be seen.
         reached, dark = [], set()
-        for _ in range(140):
+        for _ in range(170):
             await w.keys.press('Tab')
             now = await w.js(here)
-            if not now or (reached and now['name'] == reached[0] and len(reached) > 4):
+            # Between the last and the first place, some browsers stop at the page itself.
+            if not now:
+                continue
+            if reached[:2] == [*reached[-1:], now['name']] and len(reached) > 4:
                 break
             reached.append(now['name'])
             if not now['ring']:
@@ -1339,6 +1342,9 @@ async def keyboard(run):
                 # Rows of a group can share one stop: then the arrows go on from there.
                 if not any(part in one['name'] for part in reached):
                     w.fault('not by keyboard', f'Tab never reaches {one["role"]} “{one["name"][:40]}”', one['part'], 'press Tab')
+        # A Mac passes these by, unless Keyboard navigation is on in its settings. No browser here can show that.
+        if loose := await w.js('hands.loose()'):
+            w.run.report.numbers.append('buttons without `tabindex="0"`, which Tab passes by on a Mac with ordinary settings (not tried on a Mac): ' + ', '.join(f'{part} {n}' for part, n in loose.items()))
         await w.page.reload()
         await w.until('app.ready', 5000)
         if not await go('^songs$'):

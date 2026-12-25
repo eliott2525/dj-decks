@@ -126,6 +126,11 @@ window.hands = (() => {
     }
     return found.sort((a, b) => a.role < b.role ? -1 : a.role > b.role ? 1 : a.name < b.name ? -1 : a.name > b.name ? 1 : 0)
   }
+  hands.loose = () => {
+    const found = {}
+    for (const e of document.querySelectorAll('button:not([tabindex])')) if (shown(e)) found[part(e)] = (found[part(e)] ?? 0) + 1
+    return found
+  }
   const matches = (e, want, called) => want.split('|').includes(role(e))
     && (called instanceof RegExp ? called.test(name(e)) : name(e) === called)
   hands.find = (want, called, regex) => {
