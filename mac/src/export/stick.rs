@@ -381,10 +381,8 @@ impl There {
         let ids: HashSet<_> = now.ids.iter().map(AudioId::to_string).collect();
         let short = ids.iter().map(|id| &id[..8]).collect();
         let had: HashSet<_> = before.songs.iter().map(|song| song.id).collect();
-        let waits = |song: &decks_types::Song, bytes: u64| {
-            let id = song.id.to_string();
-            self.files.iter().any(|file| file.key.starts_with(&id[..8]) && file.bytes == bytes)
-        };
+        let here: HashSet<_> = self.files.iter().filter_map(|file| Some((file.key.get(..8)?, file.bytes))).collect();
+        let waits = |song: &decks_types::Song, bytes: u64| here.contains(&(&song.id.to_string()[..8], bytes));
         let mut needed = 0;
         if now.new + now.waiting > 0 {
             for (song, file) in now.pack.library.songs.iter().zip(&now.pack.files) {
