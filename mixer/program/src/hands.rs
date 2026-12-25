@@ -12,7 +12,7 @@
 //!
 //! With `--knobs`, the board behind the real knobs turns the same controls, and for each of them the last word counts. As soon
 //! as it is there, it answers the mixer's question, and `ready` opens nothing. After a standstill every control is where its
-//! real knob is, whatever a script said before.
+//! real knob is, whatever a script said before. When no board sees the knobs then, it stays where it was.
 
 use crate::card::{OUT, STALLED, THERE, Told};
 use crate::clock::Clock;

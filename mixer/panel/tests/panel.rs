@@ -424,6 +424,35 @@ fn when_nobody_hears_it_everything_is_there_at_once() {
     assert_eq!((desk.at(Control::Main), desk.at(Control::Low(B))), (1.0, 1.0));
 }
 
+/// A script has the last word until somebody moves the knob. Then the control goes there from where the script left it.
+#[test]
+fn a_knob_takes_its_control_back_from_a_script_slowly() {
+    let mut desk = Desk::started();
+    desk.here([4095; KNOBS]);
+    desk.wait(2_000);
+    let slider = Control::Slider(A);
+    desk.panel.put_aside(slider, 0.0);
+    desk.wait(100);
+    desk.here([4090; KNOBS]);
+    desk.wait(100);
+    assert!(!desk.panel.is_walking());
+    // While the converter is silent, nobody sees the hand. Then only the knob that moved takes its control back.
+    desk.news(News::Fault(Fault::NoKnobs));
+    desk.wait(100);
+    desk.moved(Knob::GainB, 4000);
+    desk.wait(100);
+    assert_eq!(desk.at(slider), 1.0, "nothing was told since the script");
+    desk.moved(Knob::SliderA, 4000);
+    desk.wait(300);
+    assert!((desk.at(slider) - 0.3).abs() < 1e-6, "{}", desk.at(slider));
+    // Another script takes it from the walk, and then the hand closes it.
+    desk.panel.put_aside(slider, 0.8);
+    desk.wait(300);
+    desk.moved(Knob::SliderA, 0);
+    desk.wait(10);
+    assert_eq!(desk.at(slider), 0.0);
+}
+
 /// News that make no sense, in any order, at any time.
 #[test]
 fn random_news_never_give_a_number_outside_its_range() {
@@ -458,6 +487,11 @@ fn random_news_never_give_a_number_outside_its_range() {
                 let (low, _, high) = control.range();
                 assert!((low..=high).contains(&value), "{control:?} got {value} after {news:?}");
             };
+            if below(8) == 0 {
+                // Any number at all, also one that isn't a number.
+                let control = Control::ALL[below(Control::ALL.len() as u64) as usize];
+                panel.put_aside(control, f32::from_bits(below(1 << 32) as u32));
+            }
             panel.news(&news, now, &mut check);
             panel.tick(now + below(20_000), &mut check);
             if below(40) == 0 {
