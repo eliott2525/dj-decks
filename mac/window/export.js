@@ -206,6 +206,7 @@ app.part('export', () => {
     if (done.corrections) words.push(`${count(done.corrections)} ${done.corrections === 1 ? 'correction' : 'corrections'} from a player came back.`)
     if (done.lost) words.push(done.lost)
     if (!id) words.push('It is in ' + (update ? folder : done.folder.slice(0, done.folder.lastIndexOf('/'))) + '.')
+    if (id && stick(id)) words.push('Eject it before you pull it out.')
     if (id) box.dataset.ready = id
     const title = done.failed?.length || done.missing ? `“${name}” has most of it` : `“${name}” is ready`
     say(title, words.join(' '), ...id && stick(id) ? [['Eject', () => stick(id) ? takeOff(id) : close()]] : [], ['Close', close])
@@ -446,7 +447,7 @@ app.part('export', () => {
 
     function drawPlan() {
       const { copy: more, bytes, waiting, stay, going, listsGoing, lost, same, free, short, shortAfter } = changes
-      const repair = !!place.repair
+      const repair = !!place.repair, home = !to.id
       plan.replaceChildren()
       if (place.damaged) line2('The list on this stick can’t be read, so a player finds nothing on it. This writes a new one.', 'problem')
       if (place.update?.older) line2('The newest list on it is damaged, so this compares with the one before.', 'problem')
@@ -457,12 +458,11 @@ app.part('export', () => {
       if (waiting) line2(`${songs(waiting)} ${waiting === 1 ? 'is' : 'are'} there already from the last try`)
       if (stay) line2(`${songs(stay)} ${stay === 1 ? 'stays' : 'stay'}`)
       names([going.length && songs(going.length), listsGoing.length && lists(listsGoing.length)].filter(Boolean).join(' and ') +
-        ` ${going.length + listsGoing.length === 1 ? 'goes' : 'go'} from the stick`, [...listsGoing.map(name => `Playlist “${name}”`), ...going], 'goes')
+        ` ${going.length + listsGoing.length === 1 ? 'goes' : 'go'} from ${home ? 'the folder' : 'the stick'}`, [...listsGoing.map(name => `Playlist “${name}”`), ...going], 'goes')
       if (!more && !waiting && !going.length && !listsGoing.length && !same) line2('Only playlists, beats or names have changed')
       if (same && !repair) line2('Everything is on it already')
       leftOut(tracks)
 
-      const home = !to.id
       if (short) {
         text(fit, home ? `This Mac is too full. ${size(short)} more must be free.` : shortAfter ? `Too full. ${size(short)} more must be free. Choose fewer playlists, or take files off it in Finder.`
           : 'The old and the new songs don’t fit at once.')

@@ -1,6 +1,6 @@
 """Music out: playlists onto a stick, for the player."""
 import re
-from hand import asked, expect, load, opens, picture, run, until
+from hand import asked, expect, load, opens, picture, run, until, work
 
 HAS = "{had: {ids: pretend.tracks.slice(0, 40).map(song => song.id), lists: ['Friday at the Cellar', 'Old party']}}"
 
@@ -59,6 +59,7 @@ def test_two_playlists_go_to_a_new_stick(page):
     start = asked(page, 'exportStart')[-1]
     assert start['quiet'] and start['chosen'] == {'all': False, 'keys': ['own0', 'own1']}, start
     expect(box(page)).to_contain_text('“MY STICK” is ready', timeout=8000)
+    expect(box(page)).to_contain_text('Eject it before you pull it out.')
     picture(page, 'ready')
     assert page.evaluate('pretend.sticks[0].had.lists') == ['Friday at the Cellar', 'Warm-up']
     box(page).get_by_role('button', name='Eject').click()
@@ -222,6 +223,25 @@ def test_playing_and_sorting_go_on(page):
     page.evaluate('app.change("playlistName", {id: "own2", name: "Last ones"})')
     until(page, 'app.moving(0) && app.playlist("own2").name === "Last ones"')
     expect(box(page)).to_contain_text(re.compile(r'\d+ of \d+'))
+
+
+def test_a_copy_costs_the_moving_pictures_nothing(page):
+    page.evaluate('pretend.pace = 60')
+    plug(page)
+    look(page, 'MY STICK', 'Everything from').get_by_role('button', name=re.compile('Copy .* songs')).click()
+    for n in [0, 1]:
+        load(page, n, n + 1)
+        page.evaluate('n => app.press(n, "play")', n)
+    until(page, 'app.moving(0) && app.moving(1) && app.waves.get("1") && app.waves.get("2")')
+    pictures, mean, slowest = work(page, 1.5)
+    # The program tells about ten times in a second how far it is.
+    news = page.evaluate("""() => {
+      const begin = performance.now()
+      for (let done = 0; done < 200; done++) pretend.tell({ copying: { stage: 'Copying', done, total: 900, bytes: done * 9e6, of: 81e8 } })
+      return (performance.now() - begin) / 200 }""")
+    print(f'        {pictures:.0f} pictures in a second, {mean:.1f} ms each, 99% within {slowest:.1f} ms, {news:.2f} ms for each news')
+    expect(box(page)).to_contain_text(re.compile(r'\d+ of \d+|Reading it again'))
+    assert mean < 8 and news < 1, (mean, slowest, news)
 
 
 @opens(size=(1180, 760))
