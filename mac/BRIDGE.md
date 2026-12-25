@@ -38,6 +38,40 @@ program tells without being asked:
   errors. Progress arrives while pending. The AI model and `"continue"` give way to
   the other two. `"cancel"` requests cancellation of both passes immediately. Keep
   browsing and edits responsive.
+- New music, for the new window ([rules M6 to M8](../library/SPEC.md)). The panel
+  of `"choose"` takes several folders and files at once. With `{find: id}` it is for
+  one song without a file: a folder is added like any other, and a file is refused
+  when it has another sound. `dropped({count})` is told when the hand lets go of
+  folders or files from Finder over the window. The program keeps their paths, and
+  `"dropped"` takes them in. It answers like `"choose"`, or null when there are none.
+  Meanwhile the window gets the event "decks-over", with detail true or false.
+- New music never waits for other music, and it is written down before it is looked
+  at. When it comes during a pass, both become one, and both requests get the
+  answer of that one. `"resume"` still rejects during a pass that somebody asked for.
+- `"continue", {look:true}` also looks through all folders again, for the start of
+  Decks. Nobody asked for it, so it has no warnings, and no progress of the first pass
+  when nothing is new. It gives way like `"continue"`.
+- The answer of a pass also has look: {places,troubles,new,changed}, when it looked
+  anywhere. places are those that it went through to their end, so what an earlier
+  look said about files in there is old. new is the number of new songs, and changed
+  is 0 when the list is still the same. A trouble is {kind,place,why}. kind is "file"
+  for one that can't be used, "line" for a line (why) of a playlist file (place) that
+  leads nowhere, and "away" for a folder that isn't there now. warnings has the same
+  as text.
+- `"music"` returns {folders,files,missing}. A folder is {place,songs,there,waits}:
+  its path, how many songs it has, whether it can be read now, and whether it waits
+  for its first look. A folder inside another one isn't told. files are {place,id}, the
+  songs that were added alone. missing are the songs without a file now, as
+  {id,places,folder,away}: where they were, the last place first, the folder of the
+  library around it or null, and whether that whole folder isn't there. The program
+  looks at every file for this, so ask when it is shown.
+- `"takeOut", {ids}` takes songs without a file out of the library, and `"undo"`
+  brings them back. Both return the answer of `"playlists"` and songs, how many there
+  were. `"leave", {place}` forgets a folder or a file that `"music"` has named, with its
+  songs that have no other file, and returns {songs}. It needs the library for itself,
+  like an export, and rejects during a pass that somebody asked for. Neither touches a
+  file, and the library keeps the corrections and places in playlists for when the
+  same sound comes back. After an answer with songs, ask for `"list"`.
 - `"focus", {id}` names the song that is open in the editor, or "" for none. It
   goes first in both passes, after the songs on the decks.
 - `"wave", {id}` returns null or {rate, data}, rate = columns per second,

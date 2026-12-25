@@ -50,6 +50,8 @@ A part makes its own elements, in its own place, and never touches those of anot
 - `app.hear(id, start)` and `app.hush()`: a short listen to a song of the list. `app.hearing` is `{id, time}` or null.
 - `app.browse(key)`, `app.show(view)`, `app.refresh()`, `app.say(words)`, `app.call(op, args)`.
 - `app.carry(event, {ids, items, from, label})` at a `pointerdown` takes songs into the hand. `app.receive(element, {over, leave, drop})` makes a place for them.
+- `app.about(id)` opens what the library knows of one song, with its key to correct, and its file to find when it is missing.
+- `app.first` is the element that takes the place of the list while there are no songs. It shows and hides itself.
 - `app.control(show, send)` for a knob or fader: the hand always wins against an older answer.
 
 **What changed: `app.on(what, fn)`**
