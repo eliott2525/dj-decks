@@ -57,6 +57,8 @@ impl Reader {
             return;
         };
         if places(&before).is_some() && places(&message).is_none() {
+            // K3: nobody sees the knobs now, so what was told of them counts no more.
+            self.places = [None; KNOBS];
             news(News::Fault(Fault::NoKnobs));
         }
         if message.flags.has(Flags::ALONE) && !before.flags.has(Flags::ALONE) {

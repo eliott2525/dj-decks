@@ -88,7 +88,7 @@ R10 and R11 are about the tempo slider, and this board has none. It has rules of
 
 - **K1.** When the board is there, first or again, the mixer is told at once where all 16 knobs and sliders and both switches stand, from the newest message. What the mixer does with a knob that was moved in the meantime is not decided here.
 - **K2.** After that, a knob is told when it stands somewhere else than was told last, and never twice. The board leaves out what only trembles, so the smallest step counts. In one message, the buttons come first, then `TIME`, the switches and the knobs. A lost message loses no place: the next one holds it.
-- **K3.** When the converter doesn't answer, the places in the message mean nothing. It shows once, no place is told, and the buttons go on. When it answers again, the knobs that stand somewhere else are told. When the board came without its converter, all 16 are told then.
+- **K3.** When the converter doesn't answer, the places in the message mean nothing. It shows once, no place is told, and the buttons go on. When it answers, all 16 are told, also those that stand where they stood: the mixer may have stopped a control on its way there.
 - **K4.** `TIME` is told as clicks since the last message, also over a gap. What was turned while the board was gone is not done.
 - **K5.** A switch that stands between two places is not known for a moment. Then nothing is told, and the old place holds. Each switch is on its own.
 
