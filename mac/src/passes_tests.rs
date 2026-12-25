@@ -760,8 +760,11 @@ fn a_quiet_look_finds_new_songs_and_disturbs_nobody() {
     assert_eq!((songs(&told), &result["warnings"]), (vec![room.id(30)], &json!([])));
     let look = room.look("quiet");
     assert_eq!((&look["new"], &look["changed"], &look["places"]), (&json!(1), &json!(1), &json!([room.f.music])));
-    let kinds: Vec<_> = look["troubles"].as_array().unwrap().iter().map(|one| one["kind"].as_str().unwrap()).collect();
-    assert_eq!(kinds, ["file", "away"]);
+    let mut kinds: Vec<_> =
+        look["troubles"].as_array().unwrap().iter().map(|one| one["kind"].as_str().unwrap()).collect();
+    // Which folder came first depends on how far the first look was when the second one came.
+    kinds.sort();
+    assert_eq!(kinds, ["away", "file"]);
 
     // The owner asks for the same meanwhile, and hears of the disk.
     room.begin("quiet", Look::Quietly);
