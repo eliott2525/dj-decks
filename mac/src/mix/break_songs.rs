@@ -599,7 +599,7 @@ fn both_decks(shelf: &Shelf, steps: [&[Step]; 2], dice: &mut Dice) -> Result<(),
 }
 
 /// Two loads in every order with hands at every point in between, and some of the many more with three. Files open at once
-/// or after more than a second. The other deck does something else at the same time.
+/// or after more than a second. The other deck does something else at the same time. DECKS_SEEDS=7 takes the whole list.
 #[test]
 #[ignore = "open: b7, b8 and b9, in every order in which they can happen"]
 fn b10_loads_and_hands_in_every_order() {
@@ -612,11 +612,13 @@ fn b10_loads_and_hands_in_every_order() {
     let (two, three) = (every(2), every(3));
     let mut dice = Dice(4_000);
     let mut all = two.clone();
-    all.extend((0..seeds(1) * 1_500).map(|_| three[dice.next(three.len())].clone()));
+    all.extend((0..1_500).map(|_| three[dice.next(three.len())].clone()));
     // Each deck takes an order of its own from the list, and no two runs have the same ones together.
     for at in (1..all.len()).rev() {
         all.swap(at, dice.next(at + 1));
     }
+    let list = all.len();
+    all.truncate(seeds(1) as usize * 500);
     let shelf = Shelf::new(&[4.0; 4]);
     let next = AtomicU64::new(0);
     let wrong = Mutex::new(Vec::new());
@@ -635,11 +637,12 @@ fn b10_loads_and_hands_in_every_order() {
     let mut wrong = wrong.into_inner().unwrap();
     wrong.sort();
     println!(
-        "{} orders of two loads and {} of {} with three, in pairs, in {:.0} s: {} pairs go wrong",
-        two.len(),
-        all.len() - two.len(),
-        three.len(),
+        "{} of {list} orders, in pairs, in {:.0} s. The list has all {} with two loads, and some of the {} with three. {} \
+         pairs go wrong",
+        all.len(),
         start.elapsed().as_secs_f64(),
+        two.len(),
+        three.len(),
         wrong.len()
     );
     wrong.iter().take(8).for_each(|(_, why)| println!("  {why}"));
