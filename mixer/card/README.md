@@ -62,6 +62,16 @@ At the end it shows which socket plays which output, as measured.
 
 They are proposals. The first real card will correct them. Each input is measured at the pitch of the note alone (930 and 1230 Hz), so hum and noise don't count as the note.
 
+## Which blocks it asks for
+
+**Three blocks of 128 frames,** the same for the outputs and for the inputs. Together they last 8 ms, and a longer pause of the program is a gap. When the card makes gaps, `--blocks 4` or `--block 256` gives more time and more delay.
+
+- **Never more than 256 frames in a block.** Our mixer reads its knobs once in each block, and longer blocks are heard as steps ([rule 123](../SPEC.md): with 512 frames, `LEVEL/DEPTH` was 1 dB over the limit for clicks, and the filter 8 dB). The program doesn't ask the real card for more.
+- **A card can round what it is asked for.** So the program reads back which rate, which block and how many blocks each direction really took. If one of them is different, it ends before anything runs, and says both numbers.
+- **When the card comes back with other blocks** (check 10), it isn't taken, and that is a NO after a minute.
+
+The first line of the log says which card, format and blocks it has.
+
 ## Which check finds which mistake
 
 Each mistake was made on the pretended card, with each check on its own and a person who doesn't look.

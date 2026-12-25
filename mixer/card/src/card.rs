@@ -62,8 +62,8 @@ impl fmt::Display for Format {
 pub const BLOCK: usize = 128;
 pub const BLOCKS: usize = 3;
 
-/// Our mixer reads its knobs once in each block, and with longer blocks they are heard as steps: rules 123 and 124 of
-/// `../SPEC.md`, measured with 512 frames.
+/// Our mixer reads its knobs once in each block, and with longer blocks they are heard as steps: rule 123 of
+/// `../SPEC.md`, measured there with 256 and 512 frames.
 pub const LONGEST: usize = 256;
 
 /// Whether such blocks may be asked for. `ours` is the real card; another one, for a test, may have longer blocks.
