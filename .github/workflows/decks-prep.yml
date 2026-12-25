@@ -356,6 +356,29 @@ jobs:
           path: mac/target/decks-tests.zip
           retention-days: 7
           if-no-files-found: error
+  # These build a small app of their own from the real window, so any Mac will do. The ones with Intel are free at once,
+  # and the packed app needs the others.
+  hands:
+    name: The hands on a Mac
+    if: ${{ startsWith(github.ref, 'refs/heads/export-check/mac/') && !contains(github.ref, '/old') }}
+    runs-on: macos-15-intel
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+      - name: Folders and songs from Finder, in the panel and dropped on the window
+        timeout-minutes: 5
+        run: tests/drop_on_a_mac.sh "$RUNNER_TEMP/pictures"
+      - name: The edge of the window, its menu, and a song in the hand
+        if: ${{ !cancelled() }}
+        timeout-minutes: 6
+        run: bash tests/edge_on_a_mac.sh "$RUNNER_TEMP/pictures/edge"
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: Mac-hands-pictures
+          path: ${{ runner.temp }}/pictures
+          retention-days: 7
+          if-no-files-found: ignore
   mac:
     name: From the window to the player on a Mac
     if: ${{ startsWith(github.ref, 'refs/heads/export-check/mac/') }}
@@ -384,10 +407,6 @@ jobs:
       - name: The shell and the sound output compile with the real SDK
         timeout-minutes: 3
         run: tests/on_a_mac.sh declarations
-      - name: Folders and songs from Finder, in the panel and dropped on the window
-        if: ${{ !cancelled() }}
-        timeout-minutes: 4
-        run: tests/drop_on_a_mac.sh "$RUNNER_TEMP/pictures"
       - name: The tests of the export
         if: ${{ !cancelled() }}
         timeout-minutes: 2
@@ -401,10 +420,6 @@ jobs:
         if: ${{ !cancelled() && needs.package.outputs.page == 'window' }}
         timeout-minutes: 4
         run: tests/mix_on_a_mac.sh "$RUNNER_TEMP/app/Decks.app" "$RUNNER_TEMP/pictures"
-      - name: The edge of the window, its menu, and a song in the hand
-        if: ${{ !cancelled() && needs.package.outputs.page == 'window' }}
-        timeout-minutes: 5
-        run: bash tests/edge_on_a_mac.sh "$RUNNER_TEMP/pictures/edge"
       - name: Prepare, correct, export, find and play
         id: export
         if: ${{ !cancelled() && needs.package.outputs.page == 'ui' }}
