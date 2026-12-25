@@ -8,8 +8,8 @@ It ends with 0 when all was as it should be, with 1 when something wasn't, and w
 ## What it writes into its folder
 
 `plan.json` is the plan, as `sets plan ... json` has printed it. `mixer-1`, `mixer-2` and so on hold what each life of the
-mixer has kept with `--save`: `mixer/program/src/tape.rs` says how. `reports/a-1.json` is what the first life of player A says
-about itself, when it came to its end. `samples.jsonl` has the memory of each program for each second.
+mixer has kept with `--save`: `mixer/program/src/tape.rs` says how. `logs/a-1.json` is what the first life of player A says
+about itself, when it came to its end, and `logs/a-1.txt` is what it wrote. With `--mount`, `kept` has a copy of both. `samples.jsonl` has the memory of each program for each second.
 
 `events.jsonl` says what really happened, one JSON object in each line, in the order in which it was written. It is written
 while the set runs, and each line is whole as soon as it is there. `what` says what it is, and `at` is always the moment, in
@@ -40,6 +40,7 @@ at some moment between `fails` and `failed`, and it was over between `mends` and
 import argparse
 import json
 import os
+import shutil
 import signal
 import subprocess
 import sys
@@ -505,6 +506,8 @@ def main():
             last_words(one)
         with open(os.path.join(folder, "samples.jsonl")) as file:
             samples = list(map(json.loads, file))
+        if options.mount and options.keep:
+            shutil.copytree(one.logs.folder, os.path.join(folder, "kept"))
         failures, checks = verdict.judge(plan, one.log.events, samples, reports(one))
         print("\n" + verdict.table(failures) + "\n")
         for check in checks:
