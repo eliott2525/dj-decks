@@ -3,7 +3,7 @@ use deck_catalogue::Key;
 use deck_core::Beats;
 use deck_look::{
     Bars, OnDeck, Scene,
-    parts::{Zone, loop_shown},
+    parts::{NOT_READ, Zone, loop_shown},
     theme,
 };
 use deck_paint::{Align, Area, Colour, Lines, Paint, Style, area};
@@ -151,6 +151,10 @@ impl Tape {
             if let Some(bars) = &on.bars {
                 marks(paint, &view, bars, first);
             }
+            // Here the sound ends that is there (rule W18).
+            if let Some(x) = on.ends().map(|ends| view.x_of_frame(ends as f64) as f32) {
+                bar(paint, room, x, room.y + EDGE, (3.0, room.h - 2.0 * EDGE), theme::INK);
+            }
             // Where something of the track is, when it is in view.
             let find = |frame: f64| {
                 let x = view.x_of_frame(frame) as f32;
@@ -207,20 +211,25 @@ impl Tape {
         }));
         let place = |i: usize| (groups.start as f64 + i as f64 + 0.5) * step / per_second;
 
-        // The loop has its own colours. It is cut out exactly, so its edges move as smoothly as the rest.
-        let mut parts = [(from, to, None), (0.0, 0.0, None), (0.0, 0.0, None)];
+        // The loop has its own colours, and what wasn't read yet is dark (rule W18). They are cut out exactly, so their edges
+        // move as smoothly as the rest. No loop goes further than what was read.
+        let read = on.ends().map_or(to, |ends| (ends as f64 / view.rate).clamp(from, to));
+        let mut parts =
+            [(from, read, None), (0.0, 0.0, None), (0.0, 0.0, None), (read, to, Some((theme::GROUND, NOT_READ)))];
         if let Some(zone) = zone {
-            let a = (zone.start / view.rate).clamp(from, to);
-            let b = (zone.end / view.rate).clamp(a, to);
-            parts = [(from, a, None), (a, b, Some(if zone.on { 0.6 } else { 0.3 })), (b, to, None)];
+            let a = (zone.start / view.rate).clamp(from, read);
+            let b = (zone.end / view.rate).clamp(a, read);
+            parts[0].1 = a;
+            parts[1] = (a, b, Some((theme::LOOP, if zone.on { 0.6 } else { 0.3 })));
+            parts[2] = (b, read, None);
         }
-        for (from, to, loops) in parts.into_iter().filter(|(from, to, _)| to > from) {
+        for (from, to, other) in parts.into_iter().filter(|(from, to, _)| to > from) {
             let index = |seconds: f64| group(seconds) - 0.5 - groups.start as f64;
             // The groups whose middle lies inside.
             let inside = (index(from).floor() + 1.0).max(0.0) as usize..index(to).ceil().max(0.0) as usize;
             for (band, colour) in [theme::LOW, theme::MID, theme::HIGH].into_iter().enumerate() {
                 self.outline(view, (from, to), inside.clone(), band, &place, &index);
-                let colour = loops.map_or(colour, |part| mixed(colour, theme::LOOP, part));
+                let colour = other.map_or(colour, |(with, part)| mixed(colour, with, part));
                 lines.fill(self.line.iter().copied(), colour);
             }
         }

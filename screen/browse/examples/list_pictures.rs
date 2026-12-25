@@ -325,6 +325,11 @@ fn something_missing(stand: &dyn Fn() -> Stand, songs: &[Song], playlists: &[Pla
     s.picture("gone");
     s.touch("Preview");
     s.picture("gone-preview");
+    let kind = SourceKind::Player(1);
+    s.browse.tell(News::Source(Source::Ready { name: name(), kind }));
+    s.browse.tell(News::Songs(Arc::new(Catalogue::new(songs.to_vec(), playlists.to_vec()))));
+    s.browse.tell(News::Source(Source::Silent { name: name(), kind }));
+    s.picture("silent");
 
     for (picture, source) in [
         ("unreadable", Source::Unreadable { name: name(), kind, why: "Its file system is unknown".into() }),

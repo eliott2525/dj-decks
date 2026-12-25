@@ -509,6 +509,7 @@ dependencies = [
  "blake3",
  "deck-core",
  "deck-decode",
+ "libc",
 ]
 
 [[package]]
@@ -599,10 +600,10 @@ name = "deck-shelf"
 version = "0.0.0"
 dependencies = [
  "beat-finder",
- "blake3",
  "deck-catalogue",
  "deck-core",
  "deck-decode",
+ "deck-load",
  "decks-cover",
  "decks-store",
  "decks-types",

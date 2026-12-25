@@ -1,8 +1,9 @@
 #!/bin/bash
 # How soon can a song of a stick play? Sticks on real file systems, FAT32 and exFAT, each in a new image file. The kernel
 # limits their speed, and forgets everything that it has read before each measurement.
-#   engine/play/loading-on-images.sh NEW OLD WRITE_STICK
-# NEW and OLD are two versions of deck-play, and WRITE_STICK is the example of this package.
+#   engine/play/loading-on-images.sh NEW OLD WRITE_STICK SHELF_NEW SHELF_OLD
+# NEW and OLD are two versions of deck-play, and WRITE_STICK is the example of this package. SHELF_NEW and SHELF_OLD are
+# the example `shelf_times` of screen/shelf, built with two versions of the shelf: what the program with the screen does.
 #
 # It mounts disks as root, so it only runs on GitHub's own machines (.github/workflows/loading.yml). It needs dosfstools,
 # exfatprogs, dmsetup, ffmpeg and jq. The speeds are simulated: a real stick also has pauses of its own, and a Raspberry Pi
@@ -10,6 +11,7 @@
 [ "$GITHUB_ACTIONS" = true ] && [ "$RUNNER_ENVIRONMENT" = github-hosted ] || { echo "Only on GitHub's own machines."; exit 2; }
 set -euo pipefail
 new=$(realpath "$1") old=$(realpath "$2") write=$(realpath "$3")
+shelf_new=$(realpath "$4") shelf_old=$(realpath "$5")
 work=$(mktemp -d) && cd "$work"
 say() { echo "$*" | tee -a "$GITHUB_STEP_SUMMARY"; }
 
@@ -23,6 +25,14 @@ make_song alac.m4a -c:a alac -sample_fmt s16p
 make_song aac.m4a -c:a aac -b:a 256k
 make_song mp3.mp3 -c:a libmp3lame -b:a 320k
 rm long.wav
+# The same with a big cover, for the player with the screen. A WAV has none.
+mkdir covers
+ffmpeg -nostdin -loglevel error -f lavfi -i testsrc2=s=1400x1400 -vf noise=alls=40 -frames:v 1 -q:v 3 cover.jpg
+cp music/wav.wav covers
+for file in flac.flac alac.m4a aac.m4a mp3.mp3; do
+  ffmpeg -nostdin -loglevel error -i music/$file -i cover.jpg -map 0:a -map 1:v -c copy -disposition:v:0 attached_pic covers/$file
+done
+ls -l cover.jpg
 ls -l music
 songs="wav flac alac aac mp3"
 
@@ -139,4 +149,73 @@ for name in exfat fat32; do
     { cat pulled.txt; jq . pulled.json; exit 1; }
   say "- Pulled out while a song was loading: it had $(jq '.memory.track_mb / 8 / 0.0441 | round' pulled.json) s of the song, and played $(jq .seconds pulled.json) s with $(jq .missing_frames pulled.json) missing frames and without beats."
   drop
+
+  # The program with the screen has its own way from the choice of a song to the deck, and `deck-load` in it too.
+  stick $name
+  "$shelf_new" write mnt covers/*
+  mkdir mnt/FOLDER
+  cp covers/* mnt/FOLDER
+  # shelf VERSION SPEED KIND TOP SONG [OTHER]: one line of JSON.
+  forget="sync; echo 3 | sudo tee /proc/sys/vm/drop_caches >/dev/null"
+  shelf() {
+    local program=$shelf_new
+    [ "$1" = new ] || program=$shelf_old
+    # `sudo` takes the variables of this script away.
+    at "$2" env SHELF_COLD="$forget" "$program" load "${@:3}" | jq -c --arg version "$1" --arg speed "$2" --arg kind "$3" --arg other "${6:-}" \
+      '. + {version: $version, speed: ($speed | tonumber), kind: $kind, other: $other}' >>"shelf-$name.jsonl"
+  }
+  for speed in 10 20 35 100; do for song in $songs; do for version in old new; do
+    for round in 1 2 3; do shelf $version $speed stick mnt $song; done
+    [ $speed = 20 ] || [ $speed = 100 ] || shelf $version $speed folder mnt/FOLDER $song
+    [ $speed != 10 ] || [ $song = wav ] || for round in 1 2 3; do shelf $version $speed stick mnt $song wav; done
+  done; done; done
+  # Each cell has the version before, and this one. The middle one of three, or the only one.
+  table() {
+    jq -rs --arg what "$1" 'def mid(all; key): [all[] | key // empty] | sort | if . == [] then "-" else .[length / 2 | floor] | round end;
+      [.[] | select((if .other == "" then .kind else "other" end) == $what)] | group_by([.speed, .song])[] |
+      [.[] | select(.version == "old")] as $a | [.[] | select(.version == "new")] as $b |
+      def cell(key): "\(mid($a; key)), \(mid($b; key))";
+      "| \(.[0].speed) | \(.[0].song) | \(cell(.first_sound_ms)) | \(cell(.wave_ms)) | \(cell(.cover_ms)) | \(cell(.beats_ms)) | \(cell(.whole_ms)) | \(cell(.asked_mb)) | \(cell(.disk_mb)) | \(cell(.peak_mb)) |"' \
+      "shelf-$name.jsonl" | tee -a "$GITHUB_STEP_SUMMARY"
+  }
+  for what in stick folder other; do
+    say ""
+    case $what in
+      stick) say "### The program with the screen: a prepared song ($name)" ;;
+      folder) say "### The program with the screen: a file that nobody prepared, from the same stick ($name)" ;;
+      other) say "### The program with the screen: chosen while the WAV before it is still being read ($name)" ;;
+    esac
+    say ""
+    say "In each cell the shelf before this change, and now. Times in ms after the choice."
+    say ""
+    say "| MB/s | song | first sound | waveform | cover | beats | all of it | MB asked for | MB from the disk | peak MB in memory |"
+    say "|---|---|---|---|---|---|---|---|---|---|"
+    table $what
+  done
+  # Otherwise the times are those of the memory of the computer. The smallest song has 12 MB.
+  jq -es 'length == 164 and all(.[]; .disk_mb > 12)' "shelf-$name.jsonl" >/dev/null || { cat "shelf-$name.jsonl"; exit 1; }
+  # Another way to load gives the same sound, bit for bit.
+  jq -es 'group_by(.song) | length == 5 and all(.[]; [.[].sound] | unique | length == 1)' "shelf-$name.jsonl" >/dev/null ||
+    { echo "The sound is another one."; cat "shelf-$name.jsonl"; exit 1; }
+  say ""
+  say "Both versions gave the same sound, bit for bit."
+  # The goals of chapter 5, for each single try.
+  jq -c 'select(.version == "new" and .kind == "stick") |
+    select(.whole != true or .beats_ms == null or .wave_ms == null or .first_sound_ms > 500 or
+      (.speed >= 35 and .other == "" and ([.whole_ms, .beats_ms] | max) > 2000))' "shelf-$name.jsonl" >"missed-$name.jsonl"
+
+  # The WAV needs 6 seconds at this speed.
+  (sleep 3; pull_out) & pulling=$!
+  at 10 env SHELF_COLD="$forget" "$shelf_new" load stick mnt wav >pulled.json
+  wait $pulling
+  say ""
+  say "Pulled out while it loaded a song: $(cat pulled.json)"
+  jq -e '.first_sound_ms < 500 and .whole == false and (.beats_ms == null or .beats_ms >= .whole_ms)' pulled.json >/dev/null
+  drop
 done
+if [ -s missed-exfat.jsonl ] || [ -s missed-fat32.jsonl ]; then
+  say ""
+  say "**A goal was missed by the program with the screen:**"
+  cat missed-*.jsonl | tee -a "$GITHUB_STEP_SUMMARY"
+  exit 1
+fi

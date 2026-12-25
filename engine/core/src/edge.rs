@@ -29,7 +29,7 @@ impl Edge {
     /// All memory is reserved here.
     pub fn new(rate: u32) -> Edge {
         // `Path` keeps a rate in the same limits.
-        let path = Path::new(rate);
+        let path = Path::alone(rate);
         let here = path.peek();
         Edge { path, here, rate: rate.max(1), frame: 0, touch: 0, total: 0.0, lost: 0.0, ahead: None }
     }

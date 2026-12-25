@@ -32,7 +32,7 @@ use std::{
     },
     sync::{
         Arc, Mutex,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
         mpsc::{Sender, channel},
     },
     thread::{self, JoinHandle},
@@ -347,6 +347,51 @@ fn when_the_player_ends_the_hands_let_go() {
     }
 }
 
+/// It opens, and the first look at it fails, again and again: a hub that is broken, or a board that hangs.
+#[test]
+fn a_board_that_cannot_be_read_is_not_opened_without_a_pause() {
+    let looks = Arc::new(AtomicUsize::new(0));
+    let count = looks.clone();
+    let player = Player::new(move || {
+        count.fetch_add(1, Ordering::Relaxed);
+        let null = || File::open("/dev/null").unwrap();
+        Some(Port::of(null(), null()))
+    });
+    wait(1000);
+    drop(player);
+    let looks = looks.load(Ordering::Relaxed);
+    assert!((2..=5).contains(&looks), "opened {looks} times in a second");
+}
+
+/// A cable that was out for a moment. The first look of the player comes at once, and not at the next quarter of a second.
+#[test]
+fn a_board_that_comes_back_at_once_is_found_at_once() {
+    let (wire, port) = sockets(true);
+    let mut board = Board::new(wire);
+    let (next, mut find) = slot(port);
+    let found = Arc::new(Mutex::new(clock::now()));
+    let tell = found.clone();
+    let player = Player::new(move || {
+        let port = find()?;
+        *tell.lock().unwrap() = clock::now();
+        Some(port)
+    });
+    let mut quickest = Nanos::MAX;
+    for _ in 0..5 {
+        player.says(None);
+        wait(60);
+        let (wire, port) = sockets(true);
+        *next.lock().unwrap() = Some(port);
+        let out = clock::now();
+        // The cable is out as soon as this returns, or a little before.
+        drop(std::mem::replace(&mut board, Board::new(wire)));
+        wait(400);
+        quickest = quickest.min(found.lock().unwrap().saturating_sub(out));
+    }
+    // A shared machine can be late once, but not five times.
+    assert!(quickest < 50 * MS, "found after {} ms at best", quickest / MS);
+}
+
 /// Plugged in and out, quickly and often: no thread and no file stays behind.
 #[test]
 fn many_boards_leave_nothing_behind() {
@@ -382,9 +427,15 @@ fn many_boards_leave_nothing_behind() {
 #[ignore = "only as a child of the next test"]
 fn child_with_a_bad_log() {
     let Ok(log) = std::env::var(LOG) else { return };
+    // A thread that waits for the log for ever can't be waited for either.
+    thread::spawn(|| {
+        wait(60_000);
+        // SAFETY: ends this process, without waiting for anything.
+        unsafe { libc::_exit(1) }
+    });
     let (wire, port) = sockets(true);
     let board = Board::new(wire);
-    let (_, find) = slot(port);
+    let (next, find) = slot(port);
     let player = Player::new(find);
     player.says(None);
     player.loads(&board);
@@ -411,6 +462,14 @@ fn child_with_a_bad_log() {
     drop(board);
     player.gets(State::Paused);
     println!("{LET_GO}");
+    // What was said about that cable is still not written, and the next board works all the same.
+    let (wire, port) = sockets(true);
+    let board = Board::new(wire);
+    *next.lock().unwrap() = Some(port);
+    player.says(None);
+    board.tap(Button::Play);
+    player.gets(State::Playing);
+    println!("{NEXT}");
     std::io::stdout().flush().unwrap();
     // SAFETY: ends without waiting for the thread that still writes the log.
     unsafe { libc::_exit(0) };
@@ -418,6 +477,7 @@ fn child_with_a_bad_log() {
 
 const LOG: &str = "DECK_TEST_LOG";
 const LET_GO: &str = "Cue was let go";
+const NEXT: &str = "The next board plays";
 
 #[test]
 fn a_log_that_nobody_reads_holds_up_no_press() {
@@ -426,7 +486,7 @@ fn a_log_that_nobody_reads_holds_up_no_press() {
         child.args(["--ignored", "--exact", "child_with_a_bad_log", "--nocapture"]).env(LOG, log);
         let out = child.output().unwrap();
         let said = String::from_utf8_lossy(&out.stdout);
-        assert!(said.contains(LET_GO), "{log}: {said}{}", String::from_utf8_lossy(&out.stderr));
+        assert!(said.contains(LET_GO) && said.contains(NEXT), "{log}: {said}{}", String::from_utf8_lossy(&out.stderr));
     }
 }
 
@@ -454,6 +514,47 @@ fn lights_that_never_arrive_hold_up_no_press() {
     drop(board);
     let lets_go = player.gets(State::Paused) - out;
     assert!(lets_go < 200 * MS, "{lets_go}");
+}
+
+/// A light that can't go out, because an older one is still on its way, is tried again after some milliseconds, and not
+/// when the next one is due (80 ms).
+#[test]
+fn lights_that_could_not_go_out_are_tried_again_at_once() {
+    const ONE: usize = Orders::SIZE + 1;
+    let (Sockets { messages, lights }, port) = sockets(true);
+    let mut lights = lights.expect("this board listens");
+    let end = std::os::fd::AsRawFd::as_raw_fd(&lights);
+    // SAFETY: only changes how much it holds: one page.
+    let holds = unsafe { libc::fcntl(end, libc::F_SETPIPE_SZ, 4096) } as usize;
+    let mut other = OpenOptions::new();
+    let other = other.write(true).custom_flags(libc::O_NONBLOCK).open(format!("/proc/self/fd/{end}"));
+    let mut other = other.expect("the end that the player writes to");
+    let board = Board::new(Sockets { messages, lights: None });
+    let (_, find) = slot(port);
+    let player = Player::new(find);
+    player.says(None);
+    let mut bytes = vec![0; holds];
+    let mut waits = Vec::new();
+    for turn in 0..9 {
+        // Room for three more. The fourth waits in the thread that writes, and the others have no place at all.
+        while !matches!(other.write(&vec![0; holds - 3 * ONE]), Ok(many) if many == holds - 3 * ONE) {
+            let _ = lights.read(&mut bytes);
+        }
+        wait(500 + turn * 23);
+        let (now, mut there) = (clock::now(), 0);
+        // The fourth comes now. The one after it is the one that was tried again.
+        while there < holds + 2 * ONE {
+            assert!(clock::now() < now + 3000 * MS, "{there} bytes");
+            there += lights.read(&mut bytes).unwrap_or(0);
+            thread::sleep(Duration::from_micros(200));
+        }
+        waits.push((clock::now() - now) / MS);
+    }
+    drop(board);
+    waits.sort_unstable();
+    println!("Until the next light: {waits:?} ms");
+    // Without another try, they would be spread over the 80 ms.
+    assert!(waits[6] < 30, "{waits:?} ms");
 }
 
 /// The numbers of `linux/uhid.h`.

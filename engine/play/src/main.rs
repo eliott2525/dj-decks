@@ -145,6 +145,7 @@ fn run(args: Vec<OsString>) -> Result<bool, String> {
 }
 
 fn main() -> ExitCode {
+    deck_load::give_songs_back();
     sound::hide_guard_messages();
     match run(std::env::args_os().skip(1).collect()) {
         Ok(true) => ExitCode::SUCCESS,

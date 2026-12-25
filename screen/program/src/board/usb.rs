@@ -118,8 +118,9 @@ fn run(mut link: Link, mut find: impl FnMut() -> Option<Port>, orders: &Sender<O
         if let Some(why) = gone {
             link.closed(clock::now());
             log(&format!("the cable is out: {why}"));
+            // The last look was when this board was opened. So the next one comes now, unless that was only a moment ago: a
+            // board that opens and can't be read would be opened thousands of times a second.
             open = None;
-            looked = None;
         } else if let Some(to) = lights
             && let Some(bytes) = link.lights(clock::now())
         {

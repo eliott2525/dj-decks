@@ -43,13 +43,14 @@ fn catalogue(dice: &mut Dice) -> Catalogue {
 
 fn news(dice: &mut Dice) -> News {
     let name = ["A", "B"][dice.next(2) as usize].to_string();
-    let kind = [SourceKind::Prepared, SourceKind::Folder][dice.next(2) as usize];
-    match dice.next(9) {
+    let kind = [SourceKind::Prepared, SourceKind::Folder, SourceKind::Player(1)][dice.next(3) as usize];
+    match dice.next(10) {
         0 => News::Source(Source::None),
         1 => News::Source(Source::Reading { name, kind, songs: dice.next(100_000) as usize }),
         2 | 3 => News::Source(Source::Ready { name, kind }),
         4 => News::Source(Source::Gone { name, kind }),
         5 => News::Source(Source::Unreadable { name, kind, why: "Nobody knows".into() }),
+        6 => News::Source(Source::Silent { name, kind }),
         _ => News::Songs(Arc::new(catalogue(dice))),
     }
 }

@@ -11,7 +11,7 @@ pub mod port;
 mod wheel;
 
 pub use feel::Feel;
-pub use moves::{Does, Moves, Top, button};
+pub use moves::{Does, Edge, Moves, Top, button};
 
 /// Microseconds on the clock of the player, as in `board-message`.
 pub type Micros = u64;

@@ -8,22 +8,21 @@ use crate::{
 };
 use deck_catalogue::{Catalogue, News, Song, SongId, Source, SourceKind};
 use deck_core::Track;
-use deck_face::{BELOW, Bars, Body, Face, Finger, Input, OVER, OnDeck, Other, Scene, Seen, Wish};
+use deck_face::{BELOW, Bars, Body, Face, Finger, Input, OVER, OnDeck, Other, Scene, Screen, Seen, Wish};
 use deck_paint::{HIGH, MoreFonts, Paint, WIDE, area};
 use deck_shelf::{Opened, Place, Step, Ticket, Told};
+use says::{BROKE_OFF, Eyes, Says, Waits};
 use std::{
     panic::{AssertUnwindSafe, catch_unwind},
     sync::Arc,
 };
 
-/// How long the screen says that a file can't be played (D3), or that something went wrong with the buttons (B11).
-const REFUSED: Nanos = 4 * SECOND;
-/// While the button board is gone.
-const NO_BUTTONS: &str = "The buttons don’t answer";
+mod says;
+
 /// A stick that gives nothing for this long hangs.
 const HANGS: Nanos = SECOND;
-/// A stick that was pulled out breaks a reading off, and its news comes within this time.
-const BROKE_OFF: Nanos = 3 * SECOND;
+/// When a song that was chosen isn't there after this long, something is wrong with the stick (D4).
+const LATE: Nanos = 2 * SECOND;
 
 /// How this show is set up.
 #[derive(Debug, Clone, Copy)]
@@ -64,8 +63,13 @@ struct Chosen {
     ticket: Ticket,
     song: Song,
     id: SongId,
+    at: Nanos,
     /// The number of the load, once the deck was told.
     load: Option<u64>,
+    /// The songs before it still fill the memory (D12).
+    no_room: bool,
+    /// Since then, only the stick can keep it waiting.
+    since: Nanos,
 }
 
 /// A track that went to the deck.
@@ -83,6 +87,8 @@ struct Landed {
     /// When more of it was read the last time, and when the shelf said that this is all.
     grew: Nanos,
     ended: Option<Nanos>,
+    /// The screen said that its file is damaged.
+    told: bool,
 }
 
 impl Landed {
@@ -109,11 +115,8 @@ pub struct Show {
     name: Option<(String, SourceKind)>,
     chosen: Option<Chosen>,
     landed: Vec<Landed>,
-    refused: Option<(Song, Nanos)>,
-    /// The button board was there, and is gone.
-    no_buttons: bool,
-    /// What went wrong with it, and until when that is on the screen.
-    fault: Option<(Arc<str>, Nanos)>,
+    /// What went wrong, for as long as the screen says it.
+    says: Says,
     other: Option<Other>,
     asks_for_folder: bool,
     /// A part of the screen broke this many times. The music never notices.
@@ -135,9 +138,7 @@ impl Show {
             name: None,
             chosen: None,
             landed: Vec::new(),
-            refused: None,
-            no_buttons: false,
-            fault: None,
+            says: Says::default(),
             other: None,
             asks_for_folder: false,
             panics: 0,
@@ -165,9 +166,9 @@ impl Show {
         self.face.seen()
     }
 
-    /// The song that is coming, and the one that was refused.
-    pub fn loading(&self) -> (Option<&Song>, Option<&Song>) {
-        (self.chosen.as_ref().map(|chosen| &chosen.song), self.refused.as_ref().map(|(song, _)| song))
+    /// The song that is coming, and the one that was refused, with the words about it.
+    pub fn loading(&self) -> (Option<&Song>, Option<(&Song, &Arc<str>)>) {
+        (self.chosen.as_ref().map(|chosen| &chosen.song), self.says.refused())
     }
 
     /// Another size of a step, in pixels.
@@ -187,25 +188,24 @@ impl Show {
     }
 
     /// News of the button board.
-    pub fn board(&mut self, said: Said, now: Nanos) {
+    pub fn board(&mut self, said: Said) {
         match said {
-            Said::Here => self.no_buttons = false,
-            Said::Gone => self.no_buttons = true,
-            Said::Fault(fault) => self.fault = Some((fault.to_string().replace('\'', "’").into(), now + REFUSED)),
+            Said::Here => self.says.buttons(true),
+            Said::Gone => self.says.buttons(false),
+            Said::Fault(fault) => self.says.fault(&fault.to_string()),
         }
     }
 
-    /// The words about the button board that are on the screen.
-    pub fn fault(&self) -> Option<Arc<str>> {
-        let words = self.fault.as_ref().map(|(words, _)| words.clone());
-        words.or_else(|| self.no_buttons.then(|| NO_BUTTONS.into()))
+    /// The words on the screen about what is wrong with the buttons or the source, and how many more wait for them.
+    pub fn fault(&self) -> (Option<&Arc<str>>, usize) {
+        (self.says.now(), self.says.waiting())
     }
 
     /// Another source of music.
     pub fn open(&mut self, place: Option<Place>) {
         self.music.open(place);
         // After it was pulled out, the same one can come back. Its name says whether it is.
-        if !matches!(self.source, Source::Gone { .. }) {
+        if !self.source.is_away() {
             self.name = None;
             self.forget_ids();
         }
@@ -213,8 +213,8 @@ impl Show {
 
     /// For a test: from here on the source counts as pulled out, as when the shelf says so.
     pub fn pull(&mut self, now: Nanos) {
-        if let Some((name, kind)) = name_of(&self.source) {
-            self.news(News::Source(Source::Gone { name, kind }), now);
+        if let Some((name, kind)) = self.source.named() {
+            self.news(News::Source(Source::Gone { name: name.into(), kind }), now);
         }
     }
 
@@ -256,6 +256,10 @@ impl Show {
     pub fn picture(&mut self, now: Nanos) -> bool {
         self.guarded(|show| {
             show.hear(now);
+            // On a deck without a track, and in the lists, the middle of the screen says what is wrong with the source.
+            let source_elsewhere =
+                show.face.screen() != Screen::Wave || show.landed.is_empty() && show.chosen.is_none();
+            show.says.picture(now, Eyes { source_elsewhere, asked: show.face.asks() });
             let scene = show.scene(now);
             show.paint.begin();
             if show.setup.body {
@@ -282,10 +286,6 @@ impl Show {
                 Told::Load { ticket, step } => self.step(ticket, step, now),
             }
         }
-        if self.refused.as_ref().is_some_and(|(_, until)| now >= *until) {
-            self.refused = None;
-        }
-        self.fault.take_if(|(_, until)| now >= *until);
         self.keep_up(now);
     }
 
@@ -294,11 +294,12 @@ impl Show {
             News::Songs(songs) => self.songs = songs.clone(),
             News::Source(source) => {
                 self.source = source.clone();
-                if matches!(source, Source::Gone { .. }) {
+                self.says.source(source, now);
+                if source.is_away() {
                     self.landed.iter_mut().for_each(|landed| landed.source_went(now));
                 }
                 // Another stick in place of the one that was there. The same one can go and come back (N4).
-                if let Some(new) = name_of(source)
+                if let Some(new) = source.named().map(|(name, kind)| (name.to_owned(), kind))
                     && self.name.as_ref() != Some(&new)
                     && self.name.replace(new).is_some()
                 {
@@ -322,10 +323,15 @@ impl Show {
                 // The last one can still be heard for a moment, but its own news matters no more.
                 self.landed = vec![landed];
             }
+            Step::NoRoom(waits) => {
+                if let Some(chosen) = self.chosen.as_mut().filter(|chosen| chosen.ticket == ticket) {
+                    (chosen.no_room, chosen.since) = (waits, now);
+                }
+            }
             Step::Refused { why } => {
                 if let Some(chosen) = self.chosen.take_if(|chosen| chosen.ticket == ticket && chosen.load.is_none()) {
                     eprintln!("'{}' can't be played: {why}", chosen.song.title);
-                    self.refused = Some((chosen.song, now + REFUSED));
+                    self.says.refuse(chosen.song, &why, chosen.at, &self.source, now);
                     self.deck.coming(None);
                 }
             }
@@ -338,6 +344,19 @@ impl Show {
             Step::Cover(cover) => {
                 if let Some(landed) = self.landed.iter_mut().find(|landed| landed.ticket == ticket) {
                     landed.on.cover = Some(cover);
+                    landed.done = false;
+                }
+            }
+            Step::Names(song) => {
+                if let Some(landed) = self.landed.iter_mut().find(|landed| landed.ticket == ticket) {
+                    let old = std::mem::replace(&mut landed.on.song, song);
+                    // Its beats are known better by now, or its length.
+                    if landed.on.bars.is_some() {
+                        landed.on.song.bpm = old.bpm;
+                    }
+                    if landed.whole == Some(true) || landed.on.song.seconds <= 0.0 {
+                        landed.on.song.seconds = old.seconds;
+                    }
                     landed.done = false;
                 }
             }
@@ -361,7 +380,12 @@ impl Show {
 
     /// Tells the deck how much of the newest track was read, as long as that grows.
     fn keep_up(&mut self, now: Nanos) {
-        let gone = matches!(self.source, Source::Gone { .. });
+        let gone = self.source.is_away();
+        let late = |chosen: &Chosen| {
+            chosen.load.is_none() && now.saturating_sub(if chosen.no_room { chosen.at } else { chosen.since }) >= LATE
+        };
+        let late = self.chosen.as_ref().filter(|chosen| late(chosen)).map(|chosen| chosen.no_room);
+        let mut waits = !gone && late == Some(false);
         for landed in &mut self.landed {
             let read = landed.track.decoded();
             if read != landed.on.read {
@@ -372,8 +396,16 @@ impl Show {
             if gone || landed.on.id.is_none() && landed.whole.is_some() {
                 landed.source_went(now);
             }
+            // It ended too early, and no news came that its stick is gone: the file is to blame.
+            let early = landed.whole == Some(false) && !landed.lost && landed.on.ends().is_some();
+            if early && !landed.told && landed.ended.is_some_and(|ended| now.saturating_sub(ended) >= BROKE_OFF) {
+                landed.told = true;
+                self.says.only_a_part();
+            }
             // A stick that hangs says nothing at all.
             let hangs = landed.whole.is_none() && now.saturating_sub(landed.grew) > HANGS;
+            // All of the sound can be there while its beats are still looked for.
+            waits |= hangs && !landed.lost && landed.on.ends().is_some();
             self.deck.lost(landed.load, (landed.lost || hangs) && landed.whole != Some(true));
             if landed.done && read == landed.on.read {
                 continue;
@@ -384,9 +416,15 @@ impl Show {
                 // A file that is cut keeps its full width (D9).
                 _ => landed.on.frames.max(frames(&landed.track, &landed.on.song)),
             };
+            if landed.whole == Some(true) && landed.on.rate > 0 {
+                // It can have been a guess.
+                landed.on.song.seconds = landed.on.frames as f64 / f64::from(landed.on.rate);
+            }
             landed.done = landed.whole.is_some();
             self.deck.show(landed.load, Arc::new(landed.on.clone()));
         }
+        let memory = (late == Some(true)).then_some(Waits::Memory);
+        self.says.waits(if waits { Some(Waits::Source) } else { memory }, &self.source);
     }
 
     fn scene(&mut self, now: Nanos) -> Scene {
@@ -395,7 +433,7 @@ impl Show {
         let heard = deck.on.as_ref().map(|on| on.load);
         self.chosen.take_if(|chosen| chosen.load.is_some() && chosen.load <= heard);
         deck.coming = self.chosen.as_ref().map(|chosen| chosen.song.clone());
-        deck.refused = self.refused.as_ref().map(|(song, _)| song.clone());
+        deck.refused = self.says.refused().map(|(song, words)| (song.clone(), words.clone()));
         Scene {
             now,
             today: self.setup.today,
@@ -403,7 +441,7 @@ impl Show {
             deck,
             other: self.other,
             can_open: self.setup.can_open,
-            fault: self.fault(),
+            fault: self.says.now().cloned(),
             silent: self.deck.silent(),
         }
     }
@@ -416,9 +454,17 @@ impl Show {
                     let Some(song) = self.songs.song(id).cloned() else {
                         continue;
                     };
-                    self.refused = None;
+                    self.says.chosen();
                     self.deck.coming(Some(when));
-                    self.chosen = Some(Chosen { ticket: self.music.load(id), song, id, load: None });
+                    self.chosen = Some(Chosen {
+                        ticket: self.music.load(id),
+                        song,
+                        id,
+                        at: when,
+                        load: None,
+                        no_room: false,
+                        since: when,
+                    });
                 }
                 Wish::Cover(id) => self.music.cover(id),
                 Wish::Small(id) => self.music.small(id),
@@ -465,22 +511,15 @@ fn land(deck: &DeckHandle, ticket: Ticket, id: SongId, opened: Opened, now: Nano
         lost: false,
         grew: now,
         ended: None,
+        told: false,
     }
 }
 
-/// How long the track is, or how long it says it is as long as it is being read.
+/// How long the track says it is, or how long it became. One that broke off before it came to the deck is known here only
+/// by what its song says. When it was read to its end, `keep_up` puts the right length in.
 fn frames(track: &Track, song: &Song) -> u64 {
     let said = song.seconds * f64::from(track.rate());
     let said = if said.is_finite() && said > 0.0 { said.min(deck_core::MAX_FRAMES as f64) as u64 } else { 0 };
-    track.expected_len().unwrap_or(said).max(track.decoded())
-}
-
-fn name_of(source: &Source) -> Option<(String, SourceKind)> {
-    match source {
-        Source::None => None,
-        Source::Reading { name, kind, .. }
-        | Source::Ready { name, kind }
-        | Source::Gone { name, kind }
-        | Source::Unreadable { name, kind, .. } => Some((name.clone(), *kind)),
-    }
+    let own = if track.len().is_some() { None } else { track.expected_len() };
+    own.unwrap_or(said).max(track.decoded())
 }

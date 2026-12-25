@@ -269,9 +269,18 @@ impl Robot {
         self.say(&format!("wait {ms}"));
     }
 
-    /// Each look at the screen also checks what must hold on every screen.
+    /// Each look at the screen also checks what must hold on every screen. A drawing that is still busy after 150 ms, with a
+    /// long list on a slow computer, answers with the picture before: that isn't the state now, so it is asked again.
     pub fn state(&mut self) -> Seen {
-        let seen = self.say("state");
+        let mut seen = self.say("state");
+        for _ in 0..40 {
+            if !seen.yes("/frozen") {
+                break;
+            }
+            self.wait(50);
+            seen = self.say("state");
+        }
+        assert!(!seen.yes("/frozen"), "the drawing stands still for 2 seconds\n{}", self.story());
         assert_eq!(seen.count("/panics"), 0, "a part crashed\n{}", self.story());
         for text in seen.texts() {
             let small = text.to_lowercase();

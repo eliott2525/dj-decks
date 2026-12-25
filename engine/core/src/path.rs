@@ -14,6 +14,14 @@ const GAP_MIN_MS: f64 = 0.5;
 /// That was measured and is fine: no wheel of ours comes near it.
 const WHEEL_MAX_MS: f64 = 50.0;
 
+/// Room for the hands that let go while they moved, within the time that this takes, at most [`WHEEL_MAX_MS`]. Two of them are
+/// at least a `gap` apart, because the line of the second one takes the place of the first (rule 57): that makes 101.
+const REST_ROOM: usize = 128;
+
+/// Room for the knots of a hand that leaves off (rule 57a). They fill at most 100 ms, so there is room for 20 reports each
+/// millisecond. A room for one at each frame would need 2 MB on the fastest card, three times.
+const OLD_ROOM: usize = 2048;
+
 /// Smooth windows narrower than this many frames act as zero so division never blows up.
 const MIN_SMOOTH_FRAMES: f64 = 1e-9;
 
@@ -231,11 +239,30 @@ pub(crate) struct Path {
     rests: Bends,
     /// How much further the track went after such releases, without what is in `rests`: a line, flat once all is at rest.
     further: Knot,
+
+    /// Where the hand of another device leaves off (rule 57a): its path goes on alone, with its own numbers, and counts as
+    /// long as `old_moves`. The path of the deck has one, and so do the two that can go on from it in the middle of that: the
+    /// ghost of slip and a hand that has left. The edge of the wheel has none, and neither has the one in here.
+    old: Option<Box<Path>>,
+    old_moves: bool,
+    /// The place where the reports of that hand ended. It is in `rest_y` already.
+    old_y: f64,
 }
 
 impl Path {
     /// Creates a path starting at output frame 0 with [`Wheel::TRACKPAD`]. All memory is reserved here.
     pub fn new(card_rate: u32) -> Path {
+        Path { old: Some(Box::new(Path::with_room(card_rate, 0, |_| OLD_ROOM))), ..Path::alone(card_rate) }
+    }
+
+    /// The same without room for the hand of another device: for the edge, which has no touch.
+    pub fn alone(card_rate: u32) -> Path {
+        let rate = card_rate.clamp(1, MAX_RATE);
+        Path::with_room(card_rate, HAND_ROOM, |ms| knot_room(rate, ms))
+    }
+
+    /// With room for `reports` that wait, and for as many knots in some milliseconds as `room` says.
+    fn with_room(card_rate: u32, reports: usize, room: impl Fn(f64) -> usize) -> Path {
         let rate = card_rate.clamp(1, MAX_RATE);
         let wheel = Wheel::TRACKPAD;
         let (gap_frames, smooth_frames) = wheel_params(wheel, rate);
@@ -246,7 +273,7 @@ impl Path {
             pending_wheel: None,
             gap_frames,
             smooth_frames,
-            queue: RingQueue::with_capacity(HAND_ROOM),
+            queue: RingQueue::with_capacity(reports),
             last_push_at: 0,
             pushed_touch: 0,
             pushed_on: false,
@@ -263,18 +290,22 @@ impl Path {
             prev_report_t: None,
             rest_frame: 0,
             base: Knot::default(),
-            knots: ready(FULL_KNOT, knot_room(rate, 2.0 * WHEEL_MAX_MS)).into(),
+            knots: ready(FULL_KNOT, room(2.0 * WHEEL_MAX_MS)).into(),
             entered: 0,
-            bends: Bends::new(smooth_frames, knot_room(rate, WHEEL_MAX_MS)),
-            rests: Bends::new(rest_frames(wheel, rate), knot_room(rate, WHEEL_MAX_MS)),
+            bends: Bends::new(smooth_frames, room(WHEEL_MAX_MS)),
+            rests: Bends::new(rest_frames(wheel, rate), REST_ROOM),
             further: Knot::default(),
+            old: None,
+            old_moves: false,
+            old_y: 0.0,
         }
     }
 
-    /// Sets the wheel parameters. Takes effect from the next output frame at which no hand is on and the path rests.
+    /// Sets the wheel parameters. Takes effect from the next output frame at which no hand is on and the path rests, or
+    /// with the next touch (rule 57a).
     pub fn set_wheel(&mut self, wheel: Wheel) {
         let cleaned = clean_wheel(wheel);
-        if !self.applied_on && self.frame >= self.rest_frame {
+        if !self.applied_on && self.rests_alone() {
             self.activate_wheel(cleaned);
         } else {
             self.pending_wheel = Some(cleaned);
@@ -305,20 +336,27 @@ impl Path {
         // Speeds and places stay. Moments keep their distance to `self.frame` in seconds.
         self.base.t = f - (f - self.base.t) * scale;
         let end = self.window_end();
-        let room = knot_room(new_rate, WHEEL_MAX_MS) + self.knots.len();
+        // The path of a hand that leaves off gets no more reports, so its room is the same on each card.
+        let is_old = self.queue.capacity() == 0;
+        let room_in = |ms: f64| if is_old { OLD_ROOM } else { knot_room(new_rate, ms) };
+        let room = room_in(WHEEL_MAX_MS) + self.knots.len();
         self.bends = self.bends.with_span(old_end, end, smooth_frames, room);
         let y = self.further.y + self.further.v * (old_end - self.further.t) / f64::from(old_rate);
         self.further = Knot { t: end, y, ..self.further };
-        let room = knot_room(new_rate, WHEEL_MAX_MS);
-        self.rests = self.rests.with_span(old_end, end, rest_frames(self.wheel, new_rate), room);
+        self.rests = self.rests.with_span(old_end, end, rest_frames(self.wheel, new_rate), REST_ROOM);
 
         self.rest_frame = self.rests.last().map_or(0, |t| compute_rest_frame(t, gap_frames + self.rests.span));
         self.base.rest = self.rest_frame.max(self.rest_after(&self.base));
-        let room = knot_room(new_rate, 2.0 * WHEEL_MAX_MS) + self.knots.len();
+        let room = room_in(2.0 * WHEEL_MAX_MS) + self.knots.len();
         for knot in std::mem::replace(&mut self.knots, ready(FULL_KNOT, room).into()) {
             self.push_knot(Knot { t: f - (f - knot.t) * scale, ..knot });
         }
 
+        // Before a report that waits can hand this path over to it, because that one has the new rate already. Its frame counts
+        // only while it moves. The room is for the new rate also when it doesn't.
+        if let Some(old) = &mut self.old {
+            old.set_rate(card_rate);
+        }
         // Rules 26 and 68: reports still waiting take effect at once at `self.frame`.
         self.take_waiting(u64::MAX, self.held());
         self.last_push_at = self.frame;
@@ -384,6 +422,7 @@ impl Path {
         self.last_report_t = None;
         self.prev_report_t = None;
         self.rest_frame = self.frame;
+        self.old_moves = false;
         self.clear_knots();
         self.rests.clear();
         self.further = Knot::default();
@@ -468,6 +507,11 @@ impl Path {
     #[inline]
     pub fn step_on(&mut self) {
         self.frame = self.frame.saturating_add(1);
+        if self.old_moves
+            && let Some(old) = &mut self.old
+        {
+            old.step_on();
+        }
         self.settle();
     }
 
@@ -487,6 +531,7 @@ impl Path {
     /// touch.
     pub fn stop_at(&mut self, frame: u64) {
         self.frame = frame;
+        self.old_moves = false;
         self.clear_knots();
         self.rests.clear();
         self.further = Knot::default();
@@ -510,6 +555,11 @@ impl Path {
         self.knots.extend(other.knots.iter().take(self.knots.capacity()));
         self.bends.copy(&other.bends);
         self.rests.copy(&other.rests);
+        (self.old_moves, self.old_y) = (false, other.old_y);
+        if let (true, Some(old), Some(from)) = (other.old_moves, &mut self.old, &other.old) {
+            old.move_like(from);
+            self.old_moves = true;
+        }
         // The device can have other times by now. They count once this path rests.
         self.pending_wheel = (wheel != self.wheel).then_some(wheel);
     }
@@ -530,8 +580,20 @@ impl Path {
     /// The averaged place and speed at `self.frame`, without moving on (for `Deck::status`).
     #[inline]
     pub fn peek(&self) -> Step {
+        let step = self.peek_alone();
+        match &self.old {
+            Some(old) if self.old_moves => {
+                let old = old.peek_alone();
+                Step { place: step.place + (old.place - self.old_y), speed: step.speed + old.speed }
+            }
+            _ => step,
+        }
+    }
+
+    #[inline]
+    fn peek_alone(&self) -> Step {
         let further = self.further_now();
-        if self.knots.is_empty() || self.is_resting() {
+        if self.knots.is_empty() || self.rests_alone() {
             return Step { place: self.rest_y + further.place, ..further };
         }
         // The average of a straight line is its place in the middle of the window. Each knot since then bends it.
@@ -622,18 +684,36 @@ impl Path {
                 over = self.rests.span;
             }
         }
+        if let Some(old) = self.old.as_ref().filter(|_| self.old_moves) {
+            // Its own window is at the same place in time a `gap` of ours later.
+            let its = old.letting_go(at + self.gap_frames - old.gap_frames).0;
+            speed += its;
+            if its != 0.0 {
+                // It is still on its way, so this release takes as long as after a glide (rule 59).
+                over = self.rests.span;
+            }
+        }
         (speed, at + self.gap_frames, over)
     }
 
     /// The place of the hand itself after the last report, in seconds of music. If it has just let go while it moved,
     /// the track still goes a little further.
     pub fn hand_place(&self) -> f64 {
-        self.rest_y + self.further_now().place
+        let place = self.rest_y + self.further_now().place;
+        match &self.old {
+            Some(old) if self.old_moves => place + (old.hand_place() - self.old_y),
+            _ => place,
+        }
     }
 
     /// Advances `frame` when no hand is active and no reports are queued (O(1) fast path without a hand).
     pub fn advance_idle(&mut self, frames: u64) {
         self.frame = self.frame.saturating_add(frames);
+        if self.old_moves
+            && let Some(old) = &mut self.old
+        {
+            old.advance_idle(frames);
+        }
         self.settle();
         if self.pending_wheel.is_some() {
             self.maybe_activate_pending_wheel();
@@ -642,6 +722,11 @@ impl Path {
 
     /// Whether the averaged path is already at rest at `self.frame`.
     pub fn is_resting(&self) -> bool {
+        self.rests_alone() && !self.old_moves
+    }
+
+    /// The same without the hand of another device that leaves off.
+    fn rests_alone(&self) -> bool {
         self.frame >= self.rest_frame
     }
 
@@ -659,7 +744,7 @@ impl Path {
 
     fn maybe_activate_pending_wheel(&mut self) {
         if !self.applied_on
-            && self.frame >= self.rest_frame
+            && self.rests_alone()
             && let Some(wheel) = self.pending_wheel.take()
         {
             self.activate_wheel(wheel);
@@ -680,6 +765,22 @@ impl Path {
         self.prev_report_t = None;
         self.rest_y = self.current_y;
         self.rest_frame = self.frame;
+    }
+
+    /// A new touch comes from another device while the path still moves, or while the hand before it is still on (rule 57a).
+    /// What that hand did goes on alone, with its own numbers. From here on, this path has those of the new device. A third
+    /// device within these milliseconds waits for the rest, and so does one after more knots than fit in there.
+    fn hand_over(&mut self) {
+        let fits = !self.old_moves && self.knots.len() <= OLD_ROOM;
+        let Some(wheel) = self.pending_wheel.filter(|wheel| *wheel != self.wheel && fits) else { return };
+        let Some(mut old) = self.old.take() else { return };
+        old.move_like(self);
+        old.pending_wheel = None;
+        self.old = Some(old);
+        (self.old_moves, self.old_y) = (true, self.rest_y);
+        self.rests.clear();
+        self.further = Knot::default();
+        self.activate_wheel(wheel);
     }
 
     /// The touch that is on. Only its release can let go of something that moves (rule 57).
@@ -727,6 +828,14 @@ impl Path {
     /// last one still has to go into the path.
     fn take(&mut self, hand: Hand, held: Option<u64>, at: f64, had_report: bool) -> bool {
         let lets_go = !hand.on && held == Some(hand.touch);
+        let mut had_report = had_report;
+        if self.pending_wheel.is_some() && hand.on && hand.touch > self.applied_touch && self.old.is_some() {
+            // What was reported before it at this frame belongs to the hand that leaves.
+            if std::mem::take(&mut had_report) {
+                self.record_point(at, self.current_y);
+            }
+            self.hand_over();
+        }
         if !self.apply_touch_report(hand) {
             return had_report;
         }
@@ -861,6 +970,13 @@ impl Path {
 
     /// Moves the averaging window to `self.frame`. Doing it twice changes nothing.
     fn settle(&mut self) {
+        if self.old_moves
+            && let Some(old) = self.old.as_ref().filter(|old| old.rests_alone())
+        {
+            // It is at rest, and from here on its place is a part of this one.
+            self.further.y += old.peek_alone().place - self.old_y;
+            self.old_moves = false;
+        }
         self.settle_once();
         // A window of one frame or less can be past a corner as soon as it reaches it.
         if self.smooth_frames <= 1.0 {
@@ -874,7 +990,7 @@ impl Path {
         }
         let now = self.window_end();
         // At rest everything is over, also what a rounding error would keep for one frame more.
-        let over = if self.is_resting() { f64::INFINITY } else { now };
+        let over = if self.rests_alone() { f64::INFINITY } else { now };
         while let Some((t, size)) = self.rests.leave(over) {
             self.go_further(size, now - t - 0.5 * self.rests.span);
         }
@@ -891,7 +1007,7 @@ impl Path {
                 self.entered = self.entered.saturating_sub(1);
             }
         }
-        if self.is_resting() {
+        if self.rests_alone() {
             self.clear_knots();
             self.rests.clear();
             self.further.v = 0.0;
@@ -2055,6 +2171,230 @@ mod tests {
             let _ = path.next();
         }
         assert_eq!(path.next(), Step { place: 0.2, speed: 0.0 });
+    }
+
+    /// Reports of a hand that moves at this speed, each `every` milliseconds, from `from` to `to` in output frames.
+    fn steady(path: &mut Path, touch: u64, wheel: (f64, f64), from: u64, to: u64) {
+        let (every, speed) = wheel;
+        let mut at = from as f64;
+        while at < to as f64 {
+            let gone = speed * (at.round() - from as f64) / 48_000.0;
+            path.push(Hand { touch, at: at.round() as u64, gone, on: true }).unwrap();
+            at += every * 48.0;
+        }
+    }
+
+    /// Rule 57a: another device takes the record out of the hand, and from then on its own numbers count.
+    #[test]
+    fn a_touch_with_another_wheel_is_even_from_its_beginning() {
+        for (first, second, lets_go) in [
+            ((Wheel::JOG, 1.0), (Wheel::TRACKPAD, 16.0), true),
+            ((Wheel::JOG, 1.0), (Wheel::TRACKPAD, 16.0), false),
+            ((Wheel::TRACKPAD, 16.0), (Wheel::JOG, 1.0), true),
+            ((Wheel::TRACKPAD, 16.0), (Wheel::JOG, 1.0), false),
+        ] {
+            let mut path = Path::new(48_000);
+            path.set_wheel(first.0);
+            steady(&mut path, 1, (first.1, 1.5), 0, 9600);
+            let gone = 1.5 * 9600.0 / 48_000.0;
+            if lets_go {
+                path.push(Hand { touch: 1, at: 9600, gone, on: false }).unwrap();
+            }
+            steady(&mut path, 2, (second.1, 2.0), 9600, 48_000);
+            let mut steps = Vec::new();
+            for frame in 0..48_000 {
+                // It is told before the touch, as in `deck-live`.
+                if frame == 9000 {
+                    path.set_wheel(second.0);
+                }
+                steps.push(path.next());
+            }
+            let name = format!("{first:?} {second:?} {lets_go}");
+            assert_eq!(path.wheel(), second.0, "{name}");
+            // The old hand is over after its `gap` and 20 ms, and the new one is there after its own `gap` and `smooth`.
+            let over = 9600 + ((first.0.gap + 20.0).max(second.0.gap + second.0.smooth) * 48.0) as usize + 2;
+            let speeds = steps[over..].iter().map(|step| step.speed);
+            let (low, high) = speeds.fold((f64::MAX, f64::MIN), |(low, high), v| (low.min(v), high.max(v)));
+            assert!((low - 2.0).abs() < 0.01 && (high - 2.0).abs() < 0.01, "{name}: from {low} to {high}");
+            // Between the two, the speed stays between nothing and both together, and it never has a corner: from one
+            // frame to the next, its change hardly changes.
+            for (at, w) in steps[9000..over + 100].windows(3).enumerate() {
+                assert!((-0.01..=3.51).contains(&w[1].speed), "{name}: {} at {at}", w[1].speed);
+                let bend = w[2].speed - 2.0 * w[1].speed + w[0].speed;
+                assert!(bend.abs() < 5e-4, "{name}: {bend} at {at}");
+                let jump = w[1].place - w[0].place - (w[0].speed + w[1].speed) / 2.0 / 48_000.0;
+                assert!(jump.abs() < 1e-8, "{name}: {jump} at {at}");
+            }
+            // No way is lost: each hand counts with its own, and the one that let go with its glide.
+            let late = second.0.gap + second.0.smooth / 2.0;
+            let hands = gone + 2.0 * ((47_999 - 9600) as f64 / 48_000.0 - late / 1000.0);
+            let glide = if lets_go { 1.5 * (20.0 - first.0.smooth) / 2000.0 } else { 0.0 };
+            let place = steps[47_999].place;
+            // Without a release, the last way that was reported counts.
+            let known = if lets_go { 1e-6 } else { 1.5 * first.1 / 1000.0 + 1e-6 };
+            assert!((place - hands - glide).abs() < known, "{name}: {place}, not {}", hands + glide);
+        }
+    }
+
+    /// Rule 57a with any two or three devices, any times between them, another card in the middle, and a copy that goes on
+    /// alone. No way is lost, the place never jumps, and at the end all is at rest.
+    #[test]
+    fn any_wheels_one_after_another_lose_no_way() {
+        let wheels = [Wheel::JOG, Wheel::TRACKPAD, Wheel { gap: 5.0, smooth: 0.0 }, Wheel { gap: 0.5, smooth: 50.0 }];
+        for seed in 0..300 {
+            let mut rng = Rng(seed);
+            let mut rate = 48_000;
+            let mut path = Path::new(rate);
+            let mut other = Path::new(rate);
+            let (mut ways, mut was) = (0.0, path.peek());
+            for touch in 1..=12 {
+                let wheel = wheels[(rng.next_u64() % 4) as usize];
+                let speed = (rng.next_u64() % 9) as f64 - 4.0;
+                let every = 1 + rng.next_u64() % 16;
+                let moves = 20 + rng.next_u64() % 100;
+                // It stands still before it lets go, so that nothing glides. The next hand can come while one that stays on
+                // still moves the track.
+                let lets_go = rng.next_u64().is_multiple_of(2);
+                let stays = if lets_go { 60 } else { 2 + rng.next_u64() % 60 };
+                path.set_wheel(wheel);
+                let mut gone = 0.0;
+                for ms in 0..moves + stays + rng.next_u64() % 3 * 20 {
+                    if ms % every == 0 && ms <= moves {
+                        gone = speed * ms as f64 / 1000.0;
+                        path.push(Hand { touch, at: path.frame(), gone, on: true }).unwrap();
+                    }
+                    if ms == moves + stays && lets_go {
+                        path.push(Hand { touch, at: path.frame(), gone, on: false }).unwrap();
+                    }
+                    // Often when the first report of a hand waits.
+                    if rng.next_u64().is_multiple_of(if ms == 0 { 4 } else { 400 }) {
+                        rate = if rate == 48_000 { 96_000 } else { 48_000 };
+                        // What waits comes at once, and none of it has moved on yet. A `smooth` of 0 has no time for that.
+                        let (place, waits) = (path.peek().place, path.queued() > 0);
+                        path.set_rate(rate);
+                        other = Path::new(rate);
+                        was = path.peek();
+                        let far = (was.place - place).abs();
+                        assert!(
+                            far < 1e-9 || waits && wheel.smooth == 0.0,
+                            "seed {seed}, touch {touch}: {far} at once"
+                        );
+                    }
+                    if rng.next_u64().is_multiple_of(100) {
+                        other.move_like(&path);
+                        assert_eq!(other.peek(), path.peek(), "seed {seed}");
+                        // Until the next report, both go the same way.
+                        if ms > moves && ms + 1 < moves + stays {
+                            for _ in 0..rate / 1000 {
+                                assert_eq!(other.next_alone(), path.next(), "seed {seed}");
+                            }
+                            was = path.peek();
+                            continue;
+                        }
+                    }
+                    for _ in 0..rate / 1000 {
+                        let now = path.next();
+                        let went = (now.place - was.place) * f64::from(rate);
+                        // Without a `smooth`, a hand that reports every 16 ms goes by jerks.
+                        assert!(now.speed.is_finite() && went.abs() < 200.0, "seed {seed}, touch {touch}: {went}");
+                        was = now;
+                    }
+                }
+                ways += gone;
+            }
+            for _ in 0..rate / 5 {
+                path.next();
+            }
+            let end = path.peek();
+            assert!((end.place - ways).abs() < 1e-9 && end.speed == 0.0, "seed {seed}: {end:?}, not {ways}");
+            assert!(path.is_resting() && !path.old_moves, "seed {seed}");
+            assert!((path.hand_place() - ways).abs() < 1e-9, "seed {seed}");
+        }
+    }
+
+    /// Rules 26, 57a and 68: the first report of a second device still waits when the card changes. The hand before it goes on
+    /// at the new rate.
+    #[test]
+    fn another_card_while_another_device_waits_makes_no_jump() {
+        for (from, to) in [(48_000, 48_000), (48_000, 96_000), (48_000, 44_100), (96_000, 44_100), (44_100, 192_000)] {
+            let mut path = Path::new(from);
+            path.set_wheel(Wheel::TRACKPAD);
+            let ms = u64::from(from) / 1000;
+            for step in 0..=20 {
+                path.push(Hand { touch: 1, at: step * 8 * ms, gone: step as f64 * 0.016, on: true }).unwrap();
+            }
+            for _ in 0..162 * ms {
+                path.next();
+            }
+            path.set_wheel(Wheel::JOG);
+            path.push(Hand { touch: 2, at: 164 * ms, gone: 0.0, on: true }).unwrap();
+            let mut was = path.peek();
+            path.set_rate(to);
+            let mut most = (path.peek().place - was.place).abs();
+            assert!(path.old_moves && most < 1e-9, "{from} to {to}: {most} at once");
+            for _ in 0..to / 5 {
+                let now = path.next();
+                most = most.max((now.place - was.place).abs());
+                was = now;
+            }
+            // It goes at twice the normal speed.
+            assert!(most < 2.2 / f64::from(from.min(to)), "{from} to {to}: {most} seconds of music in one frame");
+        }
+    }
+
+    /// Rule 57: releases as close together as any device can send them, with the longest way to 0. All of them fit.
+    #[test]
+    fn there_is_room_for_every_hand_that_lets_go() {
+        for (rate, every) in [(48_000, 1), (192_000, 1), (192_000, 95), (192_000, 96), (192_000, 97), (1_000_000, 500)]
+        {
+            let mut path = Path::new(rate);
+            path.set_wheel(Wheel { gap: GAP_MIN_MS, smooth: WHEEL_MAX_MS });
+            let (mut most, mut touch) = (0, 1);
+            for n in 0..u64::from(rate) / 5 {
+                if n % every == 0 {
+                    // The hand lets go of one touch while it moves, and the next one is there already.
+                    path.push(Hand { touch, at: n, gone: 0.001, on: false }).unwrap();
+                    touch += 1;
+                    path.push(Hand { touch, at: n, gone: 0.0, on: true }).unwrap();
+                }
+                path.next();
+                most = most.max(path.rests.steps.len());
+            }
+            assert!(most <= 101, "{rate} each {every}: {most}");
+            assert!(every != 96 || most >= 100, "{most}");
+        }
+    }
+
+    /// Rule 57a: a hand with more reports than its path has room for when it leaves off keeps its numbers for the next touch. A
+    /// report less, and the next touch has its own. Nothing jumps, and no way is lost.
+    #[test]
+    fn a_hand_with_too_many_reports_is_not_handed_over() {
+        let slow = Wheel { gap: 50.0, smooth: 50.0 };
+        for (every, fits) in [(1, false), (9, false), (10, true), (200, true)] {
+            let mut path = Path::new(192_000);
+            path.set_wheel(slow);
+            let gone = |n: u64| n as f64 / 192_000.0;
+            let mut was = path.peek();
+            for n in 0..80_000 {
+                if n < 40_000 && n % every == 0 {
+                    path.push(Hand { touch: 1, at: n, gone: gone(n), on: true }).unwrap();
+                }
+                if n == 39_000 {
+                    path.set_wheel(Wheel::JOG);
+                }
+                if n == 40_000 {
+                    path.push(Hand { touch: 2, at: n, gone: 0.0, on: true }).unwrap();
+                }
+                let now = path.next();
+                assert!((now.place - was.place).abs() < 1.1 / 192_000.0, "each {every}: {was:?}, {now:?} at {n}");
+                was = now;
+                if n == 40_000 {
+                    assert_eq!(path.wheel(), if fits { Wheel::JOG } else { slow }, "each {every}");
+                }
+            }
+            let last = gone(39_999 / every * every);
+            assert!((was.place - last).abs() < 1e-9 && was.speed == 0.0, "each {every}: {was:?}, not {last}");
+        }
     }
 
     #[test]

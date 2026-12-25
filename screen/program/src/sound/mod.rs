@@ -216,7 +216,7 @@ impl Sound {
                 playing = match playing {
                     Playing::Card(card) if card.changed() => match returned(&card.close()) {
                         Ok(player) => open(player, wanted, &mut why),
-                        // It broke, or it holds on to the player. The deck gets a new engine with the same track.
+                        // It broke, or it holds on to the player. The deck gets a new engine that goes on from there.
                         Err(_) => Playing::Lost,
                     },
                     // Another try each second.
@@ -229,8 +229,7 @@ impl Sound {
                         }
                     }
                     Playing::Lost => {
-                        let (remote, player) = crate::deck::engine(rate(wanted));
-                        deck.replace(remote, clock::now());
+                        let player = deck.replace(rate(wanted), clock::now());
                         open(player, wanted, &mut why)
                     }
                     same => same,

@@ -79,6 +79,7 @@ fn ends(mut load: Load, limit: Duration) -> (Option<Duration>, Option<Duration>)
                 Step::End(_) => end = Some(told.after),
                 Step::Read { .. } => read = Some(told.after),
                 Step::Refused(why) => panic!("{why}"),
+                Step::NoRoom(_) => {}
             },
         }
     }

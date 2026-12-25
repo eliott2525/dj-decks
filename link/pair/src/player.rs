@@ -124,7 +124,10 @@ pub fn run(who: Who) -> Result<(), Box<dyn Error>> {
 
     let (guest, journal) = (Arc::new(Guest::new()), Journal::default());
     let music: Box<dyn Music> = match &who.copies {
-        Some(copies) => Box::new(Borrow::new(guest.clone(), copies.clone(), journal.clone())?),
+        Some(copies) => {
+            let of = if who.number == 1 { 2 } else { 1 };
+            Box::new(Borrow::new(guest.clone(), of, copies.clone(), journal.clone())?)
+        }
         None => Box::new(Shelf::new(who.stick.clone().map(Place::Stick), || {})),
     };
     let host = who.stick.clone().filter(|_| who.lends).map(|stick| Host::new(Arc::new(Lend::new(stick))));

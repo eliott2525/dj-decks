@@ -98,7 +98,7 @@ pub struct Engine {
     pub(crate) track: Option<Loaded>,
     /// Real length of `track` as of the last block snapshot (rule 24), so `status()` never reads past it.
     pub(crate) known_len: Option<u64>,
-    track_count: u64,
+    pub(crate) track_count: u64,
     pub(crate) position: f64,
     pub(crate) cue: u64,
     pub(crate) quantize: bool,
@@ -254,7 +254,7 @@ impl Engine {
         self.looping.map(|on| on.lp)
     }
 
-    fn snapshot_track(&self) -> TrackSnap {
+    pub(crate) fn snapshot_track(&self) -> TrackSnap {
         match &self.track {
             Some(loaded) => {
                 // Read `len` before `decoded` so a known length always implies all frames up to it are decoded.
