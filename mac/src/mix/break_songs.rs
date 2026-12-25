@@ -56,6 +56,18 @@ impl Shelf {
     }
 }
 
+impl Shelf {
+    /// The song, with all of its sound.
+    fn open(&self, at: usize) -> (Song, Decoding) {
+        let (song, path) = &self.0[at];
+        let sound = deck_decode::open(path).unwrap();
+        while sound.track.len().is_none() {
+            thread::yield_now();
+        }
+        (song.clone(), sound)
+    }
+}
+
 impl Drop for Shelf {
     fn drop(&mut self) {
         for (_, path) in &self.0 {
@@ -348,6 +360,288 @@ fn b8_a_second_play_after_more_than_a_second_counts() {
         let heard = loudest(&t.run(0.2)[0]);
         assert_eq!(heard > 0.0, starts, "the second Play came {pause} s after the first one");
     }
+}
+
+/// The wrong row is on a disk that has to wake up, and the right one isn't. The right song is on the deck and on the
+/// screen, while the other file still opens for seconds. Nobody waits for that one any more.
+#[test]
+#[ignore = "open: a wrong row that opens slowly blocks Play and Cue on the right song, until its own file is open"]
+fn b9_a_slow_wrong_row_does_not_hold_the_right_song() {
+    let mut t = Trial::new(&[SPEAKERS]);
+    let (wrong, right) = (level("wrong", 5.0, 9000), level("right", 5.0, 3000));
+    let loads = [Arc::new(()), Arc::new(())];
+    t.desk.coming(0, Arc::downgrade(&loads[0]));
+    t.desk.wish(0, Some(&wrong.0)).unwrap();
+    t.desk.coming(0, Arc::downgrade(&loads[1]));
+    let wish = t.desk.wish(0, Some(&right.0)).unwrap();
+    assert_eq!(t.desk.load(0, wish, Ok(right)), Ok(true));
+    let [_slow, done] = loads;
+    drop(done);
+    assert_eq!(t.deck(0)["id"], "right");
+    let cue = t.ask("mixPress", json!({"deck": 0, "press": "cueDown"}));
+    let cued = loudest(&t.run(0.2)[0]);
+    let _ = t.ask("mixPress", json!({"deck": 0, "press": "cueUp"}));
+    t.run(0.1);
+    t.press(0, "play", Value::Null);
+    let played = loudest(&t.run(0.2)[0]);
+    assert!(cued > 0.0 && played > 0.0, "Cue says {cue:?} and plays {cued}. Play plays {played}");
+}
+
+/// What can happen on a deck: the hand chooses a song, the library finds it, its file is open, and the hands on the keys.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Step {
+    Choose(usize),
+    Find(usize),
+    Open(usize),
+    Play,
+    /// Held for a moment.
+    Cue,
+    /// More than a second, as when a disk wakes up.
+    Slow,
+}
+use Step::{Choose, Cue, Find, Open, Play, Slow};
+
+/// Every order in which some loads can go. The library finds the songs one after the other, and each file opens when it
+/// likes.
+fn orders(loads: usize) -> Vec<Vec<Step>> {
+    fn grow(loads: usize, done: &mut Vec<Step>, all: &mut Vec<Vec<Step>>) {
+        let chosen = done.iter().filter(|step| matches!(step, Choose(_))).count();
+        let found = done.iter().filter(|step| matches!(step, Find(_))).count();
+        let mut next: Vec<Step> = (0..found).map(Open).filter(|step| !done.contains(step)).collect();
+        next.extend((found < chosen).then_some(Find(found)));
+        next.extend((chosen < loads).then_some(Choose(chosen)));
+        if next.is_empty() {
+            all.push(done.clone());
+        }
+        for step in next {
+            done.push(step);
+            grow(loads, done, all);
+            done.pop();
+        }
+    }
+    let mut all = Vec::new();
+    grow(loads, &mut Vec::new(), &mut all);
+    all
+}
+
+/// All ways to put these steps, in this order, between the others.
+fn between(order: &[Step], hands: &[Step]) -> Vec<Vec<Step>> {
+    let Some((first, rest)) = hands.split_first() else { return vec![order.to_vec()] };
+    let mut all = Vec::new();
+    for at in 0..=order.len() {
+        for tail in between(&order[at..], rest) {
+            all.push([&order[..at], &[*first], &tail].concat());
+        }
+    }
+    all
+}
+
+/// One deck of the desk, and what a DJ expects of it. Song 0 is on it at first, and song n + 1 is the load n.
+struct Side<'a> {
+    at: usize,
+    shelf: &'a Shelf,
+    loads: Vec<Option<Arc<()>>>,
+    wishes: Vec<Option<u64>>,
+    song: usize,
+    playing: bool,
+    /// Cue goes back here first, and makes no sound.
+    moved: bool,
+    /// The newest load, while its song isn't there.
+    pending: Option<usize>,
+    wished: Option<usize>,
+    /// When Play was pressed for it.
+    eager: Option<Nanos>,
+}
+
+impl<'a> Side<'a> {
+    fn new(at: usize, shelf: &'a Shelf) -> Self {
+        Self {
+            at,
+            shelf,
+            loads: Vec::new(),
+            wishes: Vec::new(),
+            song: 0,
+            playing: false,
+            moved: false,
+            pending: None,
+            wished: None,
+            eager: None,
+        }
+    }
+
+    fn expects(&self) -> Option<usize> {
+        self.playing.then_some(self.song)
+    }
+
+    fn press(&self, t: &mut Trial, press: &str) -> Result<Value, String> {
+        t.ask("mixPress", json!({"deck": self.at, "press": press}))
+    }
+
+    /// Does it on the desk and in the mind of the DJ. Gives what is wrong.
+    fn step(&mut self, t: &mut Trial, step: Step) -> Result<(), String> {
+        let now = t.bench.now();
+        let fresh = |eager: Option<Nanos>| eager.is_some_and(|when| now - when < 1_000_000_000);
+        match step {
+            Choose(n) => {
+                let load = Arc::new(());
+                t.desk.coming(self.at, Arc::downgrade(&load));
+                self.loads.push(Some(load));
+                (self.pending, self.eager) = (Some(n), None);
+            }
+            Find(n) => {
+                let wish = t.desk.wish(self.at, Some(&self.shelf.0[n + 1].0));
+                if wish.is_ok() == self.playing {
+                    return Err(format!("{step:?}: {wish:?}"));
+                }
+                self.wishes.push(wish.ok());
+                if self.playing {
+                    self.loads[n] = None;
+                    self.pending = self.pending.filter(|newest| *newest != n);
+                } else {
+                    self.wished = Some(n);
+                }
+            }
+            Open(n) => {
+                let Some(wish) = self.wishes[n] else { return Ok(()) };
+                let loaded = t.desk.load(self.at, wish, Ok(self.shelf.open(n + 1)));
+                self.loads[n] = None;
+                if self.wished == Some(n) {
+                    (self.song, self.moved) = (n + 1, false);
+                    if self.pending == Some(n) {
+                        self.playing = fresh(self.eager.take());
+                        self.pending = None;
+                        if loaded != Ok(true) {
+                            return Err(format!("{step:?}: {loaded:?}"));
+                        }
+                    }
+                }
+            }
+            Play => {
+                let _ = self.press(t, "play");
+                if self.playing {
+                    (self.playing, self.moved) = (false, true);
+                } else if self.pending.is_some() {
+                    self.eager = if fresh(self.eager) { None } else { Some(now) };
+                } else {
+                    self.playing = true;
+                }
+            }
+            Cue => {
+                let said = self.press(t, "cueDown");
+                let waits = self.pending.is_some() && !self.playing;
+                if said.is_ok() == waits {
+                    return Err(format!("{step:?}: {said:?}"));
+                }
+                let heard = heard(t)[self.at];
+                let held = !waits && !self.playing && !self.moved;
+                (self.playing, self.moved) = (false, false);
+                if heard != held.then_some(self.song) {
+                    return Err(format!("Cue is held, and {heard:?} is heard"));
+                }
+                let _ = self.press(t, "cueUp");
+            }
+            Slow => drop(t.run(1.2)),
+        }
+        Ok(())
+    }
+}
+
+/// The song that each deck plays: deck A into the room, and deck B only into the headphones. 9 is something else.
+fn heard(t: &mut Trial) -> [Option<usize>; 2] {
+    let sound = t.run(0.04);
+    [0, 2].map(|channel| {
+        let number = sound[channel].last().unwrap() * 65_536.0 / 1000.0;
+        (number != 0.0).then(|| if (number - number.round()).abs() < 0.02 { number.round() as usize - 1 } else { 9 })
+    })
+}
+
+/// Both decks at the same time, each with steps of its own. After each step both must play what the DJ expects.
+fn both_decks(shelf: &Shelf, steps: [&[Step]; 2], dice: &mut Dice) -> Result<(), String> {
+    let mut t = Trial::new(&[FOUR]);
+    t.hear("separate");
+    t.turn("phones", 0, 1.0);
+    t.turn("cue", 1, 1.0);
+    t.turn("fader", 1, 0.0);
+    let mut sides = [Side::new(0, shelf), Side::new(1, shelf)];
+    for deck in 0..2 {
+        t.load(deck, shelf.open(0), None);
+    }
+    let mut left = steps;
+    while left.iter().any(|steps| !steps.is_empty()) {
+        let deck = dice.next(2);
+        let Some((step, rest)) = left[deck].split_first() else { continue };
+        left[deck] = rest;
+        let place =
+            |why: String| format!("deck {}, {step:?} number {}: {why}", NAMES[deck], steps[deck].len() - rest.len());
+        sides[deck].step(&mut t, *step).map_err(place)?;
+        let (heard, expected) = (heard(&mut t), [0, 1].map(|deck| sides[deck].expects()));
+        if heard != expected {
+            return Err(place(format!("{heard:?} is heard and not {expected:?}")));
+        }
+    }
+    // And now Play, on a deck that nobody touches any more.
+    for deck in 0..2 {
+        if !sides[deck].playing {
+            sides[deck].step(&mut t, Play)?;
+        }
+        let heard = heard(&mut t)[deck];
+        if heard != sides[deck].expects() {
+            return Err(format!(
+                "deck {}, Play at the end: {heard:?} and not {:?}",
+                NAMES[deck],
+                sides[deck].expects()
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Two loads in every order with hands at every point in between, and some of the many more with three. Files open at once
+/// or after more than a second. The other deck does something else at the same time.
+#[test]
+#[ignore = "open: b7, b8 and b9, in every order in which they can happen"]
+fn b10_loads_and_hands_in_every_order() {
+    let hands: [&[Step]; 8] =
+        [&[Play], &[Cue], &[Play, Play], &[Play, Cue], &[Cue, Play], &[Play, Slow], &[Slow, Play], &[Play, Slow, Play]];
+    let every = |loads: usize| -> Vec<Vec<Step>> {
+        let all = orders(loads);
+        hands.iter().flat_map(|hands| all.iter().flat_map(|order| between(order, hands))).collect()
+    };
+    let (two, three) = (every(2), every(3));
+    let mut dice = Dice(4_000);
+    let mut all = two.clone();
+    all.extend((0..seeds(1) * 1_500).map(|_| three[dice.next(three.len())].clone()));
+    // Each deck takes an order of its own from the list, and no two runs have the same ones together.
+    for at in (1..all.len()).rev() {
+        all.swap(at, dice.next(at + 1));
+    }
+    let shelf = Shelf::new(&[4.0; 4]);
+    let next = AtomicU64::new(0);
+    let wrong = Mutex::new(Vec::new());
+    let work = || {
+        loop {
+            let n = next.fetch_add(1, Ordering::Relaxed);
+            let Some([a, b]) = all.as_chunks::<2>().0.get(n as usize) else { return };
+            let pair: [&[Step]; 2] = [a, b];
+            if let Err(why) = both_decks(&shelf, pair, &mut Dice(7_000 + n)) {
+                wrong.lock().unwrap().push((pair[0].len() + pair[1].len(), format!("{why}\n      {pair:?}")));
+            }
+        }
+    };
+    let start = std::time::Instant::now();
+    thread::scope(|scope| (0..4).for_each(|_| drop(scope.spawn(work))));
+    let mut wrong = wrong.into_inner().unwrap();
+    wrong.sort();
+    println!(
+        "{} orders of two loads and {} of {} with three, in pairs, in {:.0} s: {} pairs go wrong",
+        two.len(),
+        all.len() - two.len(),
+        three.len(),
+        start.elapsed().as_secs_f64(),
+        wrong.len()
+    );
+    wrong.iter().take(8).for_each(|(_, why)| println!("  {why}"));
+    assert!(wrong.is_empty(), "{} wrong", wrong.len());
 }
 
 /// Somebody runs down the list with their headphones on, while deck A plays into the room. Only the last song may stay in
