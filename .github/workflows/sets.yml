@@ -36,10 +36,12 @@ jobs:
           both = ["Linux", "Linux ARM"]
           calculated, real = [], []
           if kind == "calculated":
-              # Each job plays its sets four at a time.
-              for at, (trouble, sets) in enumerate([("random:6", 8), ("random:20", 8), ("worst", 8), ("none", 4)]):
+              # Each job plays its four sets at once and needs about half an hour.
+              for at, (trouble, jobs) in enumerate([("random:6", 2), ("random:20", 2), ("worst", 2), ("none", 1)]):
                   for on, name in enumerate(both):
-                      calculated.append({"on": name, "from": 1000 * (at + 1) + 100 * on + 1, "sets": sets, "minutes": 120, "trouble": trouble})
+                      for job in range(jobs):
+                          first = 1000 * (at + 1) + 100 * on + 4 * job + 1
+                          calculated.append({"on": name, "from": first, "sets": 4, "minutes": 120, "trouble": trouble})
           elif kind == "trial":
               for on, name in enumerate(both):
                   for at, trouble in enumerate(["worst", "random:60", "none"]):
