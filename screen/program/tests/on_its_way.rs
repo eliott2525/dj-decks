@@ -563,6 +563,90 @@ fn random_hands_never_hear_a_song_that_was_replaced() {
     assert!(loads > scripts, "{loads}");
 }
 
+/// The edge turns a paused deck on a random card, and buttons are pressed meanwhile (rule B13). At the end, the deck stands
+/// where these presses put it. After a Cue that is the cue point to the frame, and each jump goes by its beats.
+fn edge_script(seed: u64) {
+    let mut dice = Dice(seed ^ 0xed6e);
+    let mut test = Test::new(dice.one(&[64, 256, 441, 1024, 4096]), &[], 0);
+    // The real wheel tells of itself each millisecond, and the drawn one 60 times a second.
+    let every = dice.one(&[1, 16]);
+    test.deck.set_wheel(if every == 1 { Wheel::JOG } else { Wheel::default() });
+    test.next();
+    test.wait(500);
+    test.deck.act(Act::Place(0.5), test.now);
+    for button in [Button::Quantize, Button::Slip] {
+        if dice.below(2) == 0 {
+            test.down(button);
+        }
+    }
+    test.wait(500);
+    let start = test.deck().place;
+    let mut story = format!("seed {seed}: blocks of {}, every {every} ms", test.card.usual);
+    let mut presses: Vec<_> = (0..1 + dice.below(4)).map(|_| 100 + dice.below(400)).collect();
+    presses.sort_unstable();
+    let speed = dice.one(&[-1.5, -0.4, 0.1, 0.9]);
+    // How far the presses since the last Cue moved the deck, in beats.
+    let (mut cue, mut moved, mut held, mut stops) = (false, 0.0, false, false);
+    for ms in 1..=600 {
+        test.wait(1);
+        if ms % every == 0 {
+            let stands = speed * every as f64 / 1000.0;
+            let edge = Edge { plays: stands / 20.0, stands };
+            if every == 1 { test.deck.wheel_nudge(edge, test.now) } else { test.deck.nudge(edge, test.now) }
+        }
+        if dice.below(150) == 0 {
+            // The computer is busy, and all that was pressed comes late.
+            let late = dice.one(&[5, 20, 60, 300]);
+            test.card.next += late * MS;
+            stops = true;
+            story += &format!(", at {ms} the card stops for {late} ms");
+        }
+        while presses.first() == Some(&ms) {
+            presses.remove(0);
+            if std::mem::take(&mut held) {
+                test.deck.act(Act::Up(Button::Cue), test.now);
+            }
+            // The board says so a moment after the finger.
+            let when = test.now - dice.one(&[0, 0, 200, 1000, 3000, 5000]) * 1000;
+            let act = dice.one(&[
+                Act::Down(Button::Cue),
+                Act::Down(Button::Cue),
+                Act::Jump(8.0),
+                Act::Jump(-8.0),
+                Act::LoopSize(4.0),
+            ]);
+            test.deck.act(act, when);
+            story += &format!(", at {ms} {act:?} from {} us before", (test.now - when) / 1000);
+            match act {
+                Act::Jump(by) => moved += by,
+                Act::Down(Button::Cue) => (cue, moved, held) = (true, 0.0, true),
+                _ => {}
+            }
+        }
+    }
+    if held {
+        test.deck.act(Act::Up(Button::Cue), test.now);
+    }
+    test.wait(1500);
+    let deck = test.deck();
+    let beat = f64::from(RATE / 2);
+    let from = if cue { deck.status.cue as f64 } else { start };
+    let far = (deck.place - from) / beat - moved;
+    // Without a Cue, the turn itself is in it: at most 0.9 seconds, and a jump is 4. Reports that wait for a card that stopped
+    // come all at one frame, which is a very fast hand, and nobody can say how far that runs out.
+    let most = if cue { 0.0 } else { 2.5 };
+    assert!(far.abs() <= most || stops && !cue, "{story}: {far} beats beside\n{deck:?}");
+    assert_eq!((deck.state, deck.status.hand), (State::Paused, false), "{story}");
+}
+
+/// `DECK_SCRIPTS` and `DECK_SEED`, as above.
+#[test]
+fn random_presses_while_the_edge_turns_leave_the_deck_where_they_say() {
+    let number = |name: &str, usual: u64| std::env::var(name).ok().map_or(usual, |n| n.parse().expect("a number"));
+    let (scripts, first) = (number("DECK_SCRIPTS", 100), number("DECK_SEED", 0));
+    (first..first + scripts).for_each(edge_script);
+}
+
 /// `cargo test -p deck-screen --test on_its_way -- --ignored --nocapture`: how long the lock of the buttons is held when a
 /// track of an hour goes (rule P1). It needs 1.3 GB.
 #[test]
