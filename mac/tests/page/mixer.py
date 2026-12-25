@@ -406,6 +406,9 @@ def test_what_the_program_does_not_have_is_not_shown(page):
     expect(named(page, 'Low, deck A')).to_have_count(1)
     expect(named(page, 'Filter, deck A')).to_have_count(0)
     expect(page.locator('.effects')).to_be_hidden()
+    # The rest stays beside the buttons of the screens.
+    goes, screens = page.locator('.goes').bounding_box(), page.locator('#screens').bounding_box()
+    assert 0 <= screens['x'] - goes['x'] - goes['width'] < 30, (goes, screens)
 
 
 @opens(before=BOTH, begins=SHOWN)

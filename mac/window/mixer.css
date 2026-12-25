@@ -28,7 +28,7 @@
 
 /* The top bar */
 #sound { flex: 1; min-width: 0; container: sound / inline-size; position: relative; z-index: 7 }
-.sound { flex: 1; min-width: 0; height: 36px; display: flex; align-items: center; gap: 18px; color: var(--ink) }
+.sound { flex: 1; min-width: 0; height: 36px; display: flex; align-items: center; justify-content: flex-end; gap: 18px; color: var(--ink) }
 .sound > div { display: flex; align-items: center; gap: 8px; flex: none }
 .sound small { font-size: 11px; line-height: 1; color: var(--soft) }
 .sound .dial svg { width: 26px; height: 26px }
