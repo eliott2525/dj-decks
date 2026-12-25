@@ -14,6 +14,7 @@ mod tags;
 mod visit;
 
 pub use bring::{Brought, Coming, Later, Listener};
+pub use deck_load::give_songs_back;
 pub use tags::Tags;
 
 use deck_catalogue::{Catalogue, Cover, News, Song, SongId, Source, SourceKind};

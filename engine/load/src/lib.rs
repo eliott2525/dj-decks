@@ -8,6 +8,8 @@
 //! - A song that doesn't fit into the memory is refused, also when it lies about its length.
 //! - Whoever asks never waits. [`Load::turn`] gives what has happened since the last time.
 //!
+//! A program that loads more than a few songs calls [`give_songs_back`] first.
+//!
 //! The rules are D2 to D9 and D12 of `screen/SPEC.md`, for each program that has a deck.
 #![deny(unsafe_code)]
 
@@ -19,6 +21,7 @@ mod room;
 use deck_core::Track;
 use deck_decode::{Decoding, Outcome};
 use memory::{Memory, Source};
+pub use os::give_songs_back;
 use room::Room;
 use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom};
