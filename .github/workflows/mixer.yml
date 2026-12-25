@@ -54,6 +54,15 @@ jobs:
         run: |
           cargo run --locked --release -p mixer-bench -- --skip-time | tee report.txt
           { echo '```'; cat report.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+      # Two pretend players and a pretend card. It ends with 1 when one of its own checks fails.
+      - name: Live inputs
+        if: ${{ !cancelled() }}
+        # With this line, a program that fails before a pipe fails the step.
+        shell: bash
+        run: |
+          cargo run --locked --release -p mixer-live | tee live.txt
+          cargo run --locked --release -p mixer-live -- --card | tee -a live.txt
+          { echo '```'; cat live.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
       # The page must play the same bits as the program that was tested, and both kinds of processor must agree.
       - uses: oven-sh/setup-bun@v2
         if: ${{ !cancelled() }}
