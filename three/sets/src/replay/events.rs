@@ -341,3 +341,28 @@ impl Events {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+
+    /// The replay can be so far behind that it never waits for a block. It has to know of a restart before the pieces.
+    #[test]
+    fn what_was_written_since_is_read_before_anybody_hears_that_moment() {
+        let folder = std::env::temp_dir().join(format!("sets-events-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("plan.json"), r#"{"failures": []}"#).unwrap();
+        let path = folder.join("events.jsonl");
+        std::fs::write(&path, "{\"at\": 0.0, \"what\": \"set\"}\n{\"at\": 5.0, \"what\": \"other\"}\n").unwrap();
+        let mut events = Events::open(&folder).unwrap().unwrap();
+        events.read().unwrap();
+        let mut file = std::fs::OpenOptions::new().append(true).open(&path).unwrap();
+        writeln!(file, r#"{{"at": 7.0, "what": "starts", "who": "A", "life": 2}}"#).unwrap();
+        events.know(moment(3.0)).unwrap();
+        assert!(events.next.is_empty());
+        events.know(moment(7.0)).unwrap();
+        assert!(matches!(events.next.front(), Some((_, Does::Starts(Channel::A, 2)))));
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
+}

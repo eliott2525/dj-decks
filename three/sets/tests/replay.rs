@@ -387,6 +387,22 @@ fn files_that_a_crash_has_cut_are_played_to_the_cut() {
     assert!(!tapes.replay().is_right(Setup::default()));
 }
 
+/// The file of what the mixer did ends in the middle of the evening, and all others go on.
+#[test]
+fn a_desk_that_ends_too_early_is_found() {
+    let mut tapes = calm();
+    let blocks = tapes.desk.len() / DESK_BYTES;
+    tapes.desk.truncate(blocks / 3 * DESK_BYTES);
+    let report = tapes.replay();
+    assert!(!report.is_right(Setup::default()));
+    assert_eq!((report.blocks as usize, report.cut as usize), (blocks / 3, blocks - blocks / 3));
+    // When the card stops asking, there are no more blocks at all, but there are pieces.
+    tapes.out.truncate(blocks / 3 * OUT_BYTES);
+    let report = tapes.replay();
+    assert_eq!(report.cut, 0);
+    assert!((3_900_000_000..4_100_000_000).contains(&report.rest), "{}", report.rest);
+}
+
 /// The files grow while they are read, each one at its own pace, and what was read is gone from the disk.
 #[test]
 fn files_that_grow_are_followed_and_given_back() {

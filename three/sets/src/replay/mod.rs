@@ -273,6 +273,10 @@ impl std::fmt::Display for Found {
                     report.cut
                 )?;
             }
+            if report.rest > 1_000_000_000 {
+                let rest = report.rest as f64 / 1e9;
+                writeln!(f, "    after its last block, pieces came for {rest:.3} s that no card asked for")?;
+            }
         }
         self.sent.iter().try_for_each(|sent| write!(f, "{sent}"))?;
         if let Some(verdict) = &self.verdict {
@@ -290,6 +294,7 @@ impl Found {
             json!({
                 "folder": name, "right": r.is_right(*setup), "blocks": r.blocks, "open": r.open, "frames": r.frames,
                 "pieces": r.pieces, "different": r.different, "odd": r.odd, "cut": r.cut,
+                "rest": r.rest as f64 / 1e9,
                 "first": r.first.as_ref().map(|d| json!({
                     "block": d.block, "at": d.now as f64 / 1e9, "frame": d.frame, "output": d.output,
                     "kept": d.kept, "made": d.made, "just": d.just,

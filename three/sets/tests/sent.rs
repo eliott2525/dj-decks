@@ -4,7 +4,7 @@
 use deck_sets::deck::{Deck, Shelf, Sound, moment};
 use deck_sets::dice::Dice;
 use deck_sets::plan::{Do, Life, Plan, Step};
-use deck_sets::replay::sent::{Players, Sent};
+use deck_sets::replay::sent::{Players, Sent, Why};
 use deck_sets::same::wild;
 use deck_sets::{PIECE, RATE};
 use mixer_core::{Channel, Frame, SILENCE};
@@ -287,5 +287,25 @@ fn a_life_without_its_beginning_is_compared_when_that_can_be_done() {
         // Whoever plays something else from the beginning on isn't right either.
         pieces.iter_mut().for_each(|piece| piece.2.fill([0.5, -0.5]));
         assert_ne!(compare(&plan, &pieces).right(), Some(true), "seed {seed}");
+    }
+}
+
+/// Another song is loaded while one plays. The old one plays on until the new one has come from the stick.
+#[test]
+fn a_song_that_comes_late_from_the_stick_is_no_fault() {
+    let mut plan = plan(5, 20.0);
+    let life = &mut plan.lives[0][0];
+    let step = |at, what| Step { at: life.at + at, what };
+    life.steps = vec![step(0.5, Do::Play), step(8.0, Do::Load(1)), step(10.0, Do::Play)];
+    for (ms, right) in [(0.7, true), (11.3, true), (90.0, true), (300.0, false)] {
+        let mut other = plan.lives[0][0].clone();
+        other.steps[1].at += ms / 1000.0;
+        let sent = compare(&plan, &player(&plan, &other, &mut Dice::new(5), 0.0));
+        println!("{ms} ms: {:?} {:?} {:?}", sent.right(), sent.moved, sent.first);
+        assert_eq!(sent.is_right(), right, "{ms}");
+        if right {
+            assert_eq!((sent.moved.len(), sent.moved[0].1.why), (1, Why::Loads));
+            assert!((sent.moved[0].1.frames as f64 / 48.0 - ms).abs() < 0.1);
+        }
     }
 }

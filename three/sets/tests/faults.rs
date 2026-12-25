@@ -99,7 +99,11 @@ fn a_player_that_stops_sending() {
     let plan = plan(1, 30.0);
     let mut pieces = player(&plan, &plan.lives[0][0], &[]);
     pieces.truncate(pieces.len() / 3);
-    found("stops sending", compare(&plan, &pieces));
+    let sent = compare(&plan, &pieces);
+    println!("stops sending: {}", short(&sent));
+    // What came is right. That it was only a third of the life is told.
+    let last = sent[0].came.unwrap().1;
+    assert!((sent[0].planned.1 - last - 20.0).abs() < 0.1 && sent[0].arrived == 10 * u64::from(RATE));
 }
 
 /// 4. It loses one piece in a hundred on its way.
@@ -108,7 +112,9 @@ fn a_player_that_loses_pieces() {
     let plan = plan(1, 30.0);
     let mut pieces = player(&plan, &plan.lives[0][0], &[]);
     pieces.retain(|p| p.0 == 0 || !(p.0 / PIECE as u64).is_multiple_of(100));
-    found("loses 1 piece in 100", compare(&plan, &pieces));
+    let sent = compare(&plan, &pieces);
+    println!("loses 1 piece in 100: {}", short(&sent));
+    assert_eq!(sent[0].lost.len(), 30 * RATE as usize / PIECE / 100);
 }
 
 /// 5. Each press after the first counts only from the next block on: no press is exact to the frame any more.
@@ -173,7 +179,10 @@ fn a_player_that_leaves_out_blocks_all_the_time() {
     let plan = plays(30.0);
     let holes: Vec<(u64, u64)> = (1..60).map(|n| (n * 90, 1)).collect();
     let mut pieces = player(&plan, &plan.lives[0][0], &holes);
-    found("a block out twice a second", compare(&plan, &pieces));
+    let sent = compare(&plan, &pieces);
+    println!("a block out twice a second: {}", short(&sent));
+    // The sound between the holes is right, and nobody has seen a reason for them.
+    assert_eq!((sent[0].holes.len(), sent[0].alone.len()), (59, 59));
     let half = pieces.len() / 2;
     pieces[half..].iter_mut().for_each(|p| p.2.fill([0.5, -0.5]));
     found("the same, and then only noise", compare(&plan, &pieces));
