@@ -17,8 +17,10 @@ import small
 import verdict
 import watch
 from guard import Guard
-from run import STICK
-from set import BEFORE, Set, reports
+from set import BEFORE, SETS, Set, reports
+
+# Names, for the evenings that nobody plays.
+SONGS = {"A": ["one", "two"], "B": ["three", "four"]}
 
 WHOLE = "The set came to its end, and no program ended or stood still by itself"
 
@@ -71,7 +73,7 @@ def wrong(plan, events, **more):
 
 
 class Verdicts(unittest.TestCase):
-    PLAN = small.plan(60, small.failure(10, "crash", "A"), small.failure(20, "cable", "B"), small.failure(30, "card", None),
+    PLAN = small.plan(SONGS, 60, small.failure(10, "crash", "A"), small.failure(20, "cable", "B"), small.failure(30, "card", None),
                       small.failure(40, "freeze", "A"), small.failure(50, "stick", "B"))
 
     def assertWrong(self, what, events, right=False, plan=None, **more):
@@ -163,6 +165,17 @@ class Growth(unittest.TestCase):
         one_more = [{**one, "files": 12 + at // 300} for at, one in enumerate(self.some(lambda at: 0))]
         self.assertEqual([name for name, *_ in watch.grows(one_more)], ["files"])
 
+    def test_the_songs_dont_hide_it(self):
+        plan = small.plan(SONGS, 1200)
+        for step, right in [(0, True), (700, False)]:
+            # Another song every five minutes, and 20 s in which two of them are there.
+            samples = [
+                {"who": "A", "life": 1, "threads": 7, "files": 12, "private": 9_000_000 + size + at * step, "song": None if at % 300 < 20 else size}
+                for at in range(1200) for size in [100_000_000 + at // 300 * 7_000_000]
+            ]
+            check = verdict.judge(plan, evening(plan), samples)[1][-1]
+            self.assertEqual(check.right, right, check)
+
     def test_a_real_program_that_grows_is_found(self):
         work = "import time\nkept = []\nwhile True: kept.append(bytearray(b'x' * {})); time.sleep(0.01)"
         for size, grows in [(0, False), (40_000, True)]:
@@ -178,7 +191,7 @@ class Growth(unittest.TestCase):
         self.assertIsNone(watch.look(2**22 + 1))
 
 
-@unittest.skipUnless(os.path.exists(STICK), "needs `run.py --build`")
+@unittest.skipUnless(os.path.exists(SETS), "needs `set.py --build`")
 class Sets(unittest.TestCase):
     """The real programs."""
 
@@ -186,12 +199,12 @@ class Sets(unittest.TestCase):
     def setUpClass(cls):
         cls.guard = Guard()
         cls.addClassCleanup(cls.guard.end)
-        small.sticks(cls.guard.folder, STICK)
+        cls.songs = small.sticks(cls.guard.folder, SETS)
 
     def play(self, seconds, *failures, meanwhile=None, **change):
         """Plays a small set. `meanwhile` gets it 4 s after its beginning."""
         folder = tempfile.mkdtemp(dir=self.guard.folder)
-        plan = small.plan(seconds, *failures)
+        plan = small.plan(self.songs, seconds, *failures)
         one = Set(plan, folder, self.guard.folder)
         for name, value in change.items():
             setattr(one, name, value)

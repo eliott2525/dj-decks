@@ -295,6 +295,11 @@ def judge(plan, events, samples=(), reports=None):
     grown, judged = [], 0
     by_life = {}
     for one in samples:
+        if one["who"] != "mixer":
+            # A song needs a hundred times more memory than everything else, and each one has another length.
+            if one.get("song") is None:
+                continue
+            one = {**one, "private": one["private"] - one["song"]}
         by_life.setdefault((one["who"], one["life"]), []).append(one)
     for (who, life), some in sorted(by_life.items()):
         if len(some) >= ENOUGH:

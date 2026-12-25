@@ -65,6 +65,8 @@ LEAD = 0.1
 BEFORE = 2.0
 # A program that doesn't answer or send for so long, although nothing is wrong with it, is stuck.
 STUCK = 5.0
+# So long after it was chosen, a song is surely read, and the one before is forgotten.
+SETTLED = 15.0
 # How much room there is for logs, on a disk that is easily filled.
 LOGS = 4 << 20
 
@@ -151,6 +153,7 @@ class Set:
             os.mkdir(os.path.join(folder, name), 0o700)
         for who in "AB":
             self.over_cable(who)
+        self.sizes = self._sizes()
         self.logs = Logs(folder, mount, plan)
         self.programs = {who: Program(who) for who in ("mixer", "A", "B")}
         self.lives = dict.fromkeys(self.programs, 0)
@@ -163,6 +166,27 @@ class Set:
         self.repaired = 0.0
         self.busy = []
         self.why = None
+
+    def _sizes(self):
+        """How much memory each song needs on a deck: its file has two bytes for each number, and the deck has four."""
+        sizes = {}
+        for who, stick in self.sticks.items():
+            songs = [song["name"] for song in self.plan["songs"] if song["on"] == who]
+            music = os.path.join(stick, "DECKS/MUSIC")
+            sizes.update(zip(songs, (2 * os.path.getsize(os.path.join(music, file)) for file in sorted(os.listdir(music)))))
+        return sizes
+
+    def _song(self, who, at):
+        """The song that is on this deck, and since when it should be there."""
+        life = max((life for life in self.plan["lives"][who] if life["at"] - LEAD <= at), key=lambda life: life["at"], default=None)
+        if life is None:
+            return None, at
+        found = life["first"], life["at"]
+        for line in life["script"].splitlines():
+            when, _, action = line.strip().partition(" ")
+            if action.startswith("load ") and life["at"] + float(when) <= at:
+                found = action[5:].strip(), life["at"] + float(when)
+        return found
 
     # Programs.
 
@@ -203,6 +227,8 @@ class Set:
         self._start(who, command, path(".txt"), planned=life["at"])
 
     def ended(self, who, how):
+        if self.programs[who].process.stdin:
+            self.programs[who].process.stdin.close()
         self.running.discard(who)
         self.frozen.discard(who)
         self.log("ends", who=who, life=self.lives[who], how=how, code=self.programs[who].process.returncode)
@@ -388,7 +414,10 @@ class Set:
                 self.log("wrong", why=self.why)
             self.over.set()
             self.hands.stop()
+            for one in threads:
+                one.join(5)
             self.log("end", whole=self.why is None)
+            self.log.file.close()
 
     def _finish(self):
         """The scripts of both players are over, so they write their reports and end. Then the mixer ends."""
@@ -415,24 +444,33 @@ class Set:
         with open(os.path.join(self.folder, "samples.jsonl"), "w", buffering=1) as file:
             while not self.over.wait(1):
                 for who in list(self.running):
-                    seen = watch.look(self.programs[who].process.pid)
-                    if seen:
-                        file.write(json.dumps({"at": round(self.log.now(), 3), "who": who, "life": self.lives[who], **seen}) + "\n")
+                    seen, at = watch.look(self.programs[who].process.pid), self.log.now()
+                    if not seen:
+                        continue
+                    more = {"at": round(at, 3), "who": who, "life": self.lives[who]}
+                    if who != "mixer":
+                        song, since = self._song(who, at)
+                        # Until it is read, two songs share the memory.
+                        more["song"] = self.sizes.get(song) if at - since > SETTLED else None
+                    file.write(json.dumps({**more, **seen}) + "\n")
 
     def _computer(self):
         out, into = os.pipe()
         command = [sys.executable, os.path.join(HERE, "watch.py")]
         pulses = [subprocess.Popen([*command, str(cpu)], stdout=into) for cpu in os.sched_getaffinity(0)]
         os.close(into)
+
+        def stop():
+            self.over.wait()
+            for one in pulses:
+                one.kill()
+                one.wait()
+
+        threading.Thread(target=stop, daemon=True).start()
         with open(out) as lines:
             for line in lines:
-                if self.over.is_set():
-                    break
                 one = json.loads(line)
                 self.log("stands", at=one["at"] - self.log.zero, cpu=one["cpu"], late=one["late"])
-        for one in pulses:
-            one.kill()
-            one.wait()
 
 
 def reports(one):
@@ -459,10 +497,9 @@ def last_words(one):
                     print(f"\n{name[:-4]} wrote at last:\n  " + "\n  ".join(lines))
 
 
-def build(with_plan):
+def build():
     cargo = ["cargo", "build", "--locked", "--release"]
-    work = [([*cargo, "-p", "deck-play", "--bins"], f"{ROOT}/engine"), ([*cargo, "-p", "mixer-program"], f"{ROOT}/mixer")]
-    for command, folder in [*work, *([(cargo, f"{HERE}/sets")] if with_plan else [])]:
+    for command, folder in [([*cargo, "-p", "deck-play", "--bins"], f"{ROOT}/engine"), ([*cargo, "-p", "mixer-program"], f"{ROOT}/mixer"), (cargo, f"{HERE}/sets")]:
         subprocess.run(command, cwd=folder, check=True)
 
 
@@ -471,16 +508,20 @@ def main():
     parser.add_argument("words", nargs="*", help="what `sets plan` understands: seed=7 minutes=120 trouble=random:6")
     parser.add_argument("--plan", help="takes a plan from a file. Then it needs --sticks too")
     parser.add_argument("--sticks", help="takes the sticks from a folder with stick-A and stick-B in it")
+    parser.add_argument("--build", action="store_true", help="only builds the programs")
     parser.add_argument("--no-build", action="store_true", help="takes the programs that were built before")
     parser.add_argument("--mount", action="store_true", help="puts the logs on a small disk of their own that can be filled. Needs root or sudo")
     parser.add_argument("--no-save", action="store_true", help="the mixer keeps nothing of what goes in and out")
     parser.add_argument("--keep", help="keeps everything in a new folder. That is 5.4 GB for each hour")
     parser.add_argument("--json", help="writes the results as JSON")
     options = parser.parse_args()
+    if options.build:
+        build()
+        return 0
     if bool(options.plan) != bool(options.sticks) or bool(options.plan) == bool(options.words):
         parser.error("it needs either the words of a plan, or --plan and --sticks")
     if not options.no_build:
-        build(with_plan=not options.plan)
+        build()
     if options.keep:
         os.makedirs(options.keep, 0o700)
     for one in (signal.SIGTERM, signal.SIGHUP):

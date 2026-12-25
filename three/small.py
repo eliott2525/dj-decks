@@ -1,32 +1,28 @@
-"""A small set by hand: two songs for each player, and whatever fails. For the tests of `set.py`, which need no real plan."""
+"""A small set by hand: two songs for each player, and whatever fails. For the tests of `set.py`."""
 
+import json
 import os
 import subprocess
 
-from tracks import Track
+# What these songs are is said by `sets plan`, and `sets stick` calculates them.
+WORDS = ["seed=1", "minutes=5"]
 
-SONGS = {"A": ["Alpha one", "Alpha two"], "B": ["Bravo one", "Bravo two"]}
 
-
-def sticks(folder, write_stick, seconds=60):
-    """Two sticks with numbers in place of music."""
-    for who, songs in SONGS.items():
-        files = [os.path.join(folder, f"{song}.wav") for song in songs]
-        for song, file in zip(songs, files):
-            Track(song, seconds).write_wav(file)
-        subprocess.run([write_stick, os.path.join(folder, f"stick-{who}"), *files], check=True)
-        for file in files:
-            os.remove(file)
+def sticks(folder, sets):
+    """Writes two sticks, and gives the names of the songs on each one."""
+    subprocess.run([sets, "stick", *WORDS, *(os.path.join(folder, f"stick-{who}") for who in "AB")], check=True, stdout=subprocess.DEVNULL)
+    plan = json.loads(subprocess.run([sets, "plan", *WORDS, "json"], check=True, capture_output=True).stdout)
+    return {who: [song["name"] for song in plan["songs"] if song["on"] == who][:2] for who in "AB"}
 
 
 def failure(at, what, who=None, lasts=1.0):
     return {"at": at, "lasts": lasts, "what": what, "who": who, "moment": ""}
 
 
-def plan(seconds, *failures):
+def plan(songs, seconds, *failures):
     """Both songs play and both sliders are up, with a slow hand on B. A player that crashes is started again."""
     lives = {}
-    for who, (first, second) in SONGS.items():
+    for who, (first, second) in songs.items():
         crashes = [(one["at"], one["at"] + one["lasts"]) for one in failures if (one["what"], one["who"]) == ("crash", who)]
         starts, ends = [0.0, *(back for _, back in crashes)], [*(at for at, _ in crashes), seconds]
         lives[who] = [{"at": at, "until": until, "first": first, "script": script(until - at, second)} for at, until in zip(starts, ends) if at < until]
@@ -35,7 +31,7 @@ def plan(seconds, *failures):
     # Both hands do something all the time.
     turns += [[at / 4, "Low(A)", 0.5 + at % 3 / 10] for at in range(8, int(seconds * 4))]
     return {
-        "seed": 0, "seconds": float(seconds), "songs": [{"name": song, "on": who} for who, songs in SONGS.items() for song in songs],
+        "seed": 0, "seconds": float(seconds), "songs": [{"name": song, "on": who} for who, names in songs.items() for song in names],
         "lives": lives, "turns": sorted(turns, key=lambda turn: turn[0]), "failures": sorted(failures, key=lambda one: one["at"]),
         "drifts": {"A": [[0, 0]], "B": [[0, 0]], "card": [[0, 30]]}, "diary": [],
     }
