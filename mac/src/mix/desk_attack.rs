@@ -4,7 +4,7 @@ use super::*;
 
 const OTHER: (&str, usize, u32) = ("other", 2, 48_000);
 
-fn sine(hz: f64) -> impl FnMut(usize) -> i16 {
+pub(super) fn sine(hz: f64) -> impl FnMut(usize) -> i16 {
     move |i| ((i as f64 * hz * std::f64::consts::TAU / RATE as f64).sin() * 30_000.0) as i16
 }
 
@@ -378,7 +378,13 @@ impl Dice {
 }
 
 /// One random thing that a hand, a cable or the library does. The same dice give the same thing.
-fn act(t: &mut Trial, dice: &mut Dice, secret: bool, careful: bool, log: &mut Vec<String>) -> [bool; 2] {
+fn act(
+    t: &mut Trial,
+    dice: &mut Dice,
+    secret: bool,
+    (careful, effects): (bool, bool),
+    log: &mut Vec<String>,
+) -> [bool; 2] {
     let deck = dice.next(2);
     let mut started = [false; 2];
     let value = dice.next(1000) as f64 / 1000.0;
@@ -395,7 +401,18 @@ fn act(t: &mut Trial, dice: &mut Dice, secret: bool, careful: bool, log: &mut Ve
         }
         t.desk.tick();
     }
+    const EFFECTS: [&str; 7] = ["filter", "echo", "reverb", "echoAmount", "echoBeats", "reverbAmount", "reverbLength"];
     let (op, args) = match what {
+        12..=48 if effects && dice.next(3) == 0 => {
+            let name = EFFECTS[dice.next(7)];
+            // Echoes of up to a second. Longer ones hardly come back before the next thing happens.
+            let value = match name {
+                "filter" => value * 2.0 - 1.0,
+                "echoBeats" => value * 2.0,
+                _ => value,
+            };
+            ("mixTurn", json!({"deck": deck, "control": name, "value": value}))
+        }
         0..=16 => ("mixPress", json!({"deck": deck, "press": "play"})),
         17..=21 => ("mixPress", json!({"deck": deck, "press": "cueDown"})),
         22..=28 => ("mixPress", json!({"deck": deck, "press": "cueUp"})),
@@ -471,7 +488,7 @@ fn act(t: &mut Trial, dice: &mut Dice, secret: bool, careful: bool, log: &mut Ve
         assert!(said || args["alone"] == t.desk.opened, "an old answer counted: {args}");
     }
     log.push(format!("{op} {args}: {}", result.is_ok()));
-    if result.is_ok() && what <= 21 {
+    if result.is_ok() && op == "mixPress" && (args["press"] == "play" || args["press"] == "cueDown") {
         started[deck] = true;
     }
     started
@@ -483,15 +500,15 @@ pub(super) fn seeds(few: u64) -> u64 {
 }
 
 /// Every script stands alone, so they run side by side.
-fn random(careful: bool, all: u64) {
+fn random(careful: bool, effects: bool, all: u64) {
     std::thread::scope(|scope| {
         for part in 0..4 {
-            scope.spawn(move || scripts(careful, part * all / 4..(part + 1) * all / 4));
+            scope.spawn(move || scripts((careful, effects), part * all / 4..(part + 1) * all / 4));
         }
     });
 }
 
-fn scripts(careful: bool, seeds: std::ops::Range<u64>) {
+fn scripts(careful: (bool, bool), seeds: std::ops::Range<u64>) {
     let mut wrong: Vec<String> = Vec::new();
     for seed in seeds.clone() {
         let mut dice = [Dice(seed), Dice(seed)];
@@ -571,6 +588,7 @@ fn scripts(careful: bool, seeds: std::ops::Range<u64>) {
             }
             let [one, two] = &mut twins;
             let (Some((channels, a)), Some((_, b))) = (block(one, frames, slept), block(two, frames, slept)) else {
+                armed = [false; 2];
                 continue;
             };
             let rate = f64::from(one.bench.runs.lock().unwrap().as_ref().unwrap().0.rate);
@@ -614,7 +632,12 @@ fn scripts(careful: bool, seeds: std::ops::Range<u64>) {
             } else if !silent {
                 (quiet, silent) = (0.0, true);
             }
-            if sounds && quiet > 0.015 + frames as f64 / rate {
+            // The echo and the reverb go on after the deck. Then only a sound that nobody started is a fault.
+            if careful.1 && armed == [false; 2] && loudest(&a) > 0.0 {
+                found = Some(format!("step {step}: sound, and nobody has pressed Play on this output"));
+                break;
+            }
+            if !careful.1 && sounds && quiet > 0.015 + frames as f64 / rate {
                 found = Some(format!("step {step}: sound, and the decks say that they are silent for {quiet} s"));
                 break;
             }
@@ -629,12 +652,17 @@ fn scripts(careful: bool, seeds: std::ops::Range<u64>) {
 
 #[test]
 fn c1_random_hands_and_cables() {
-    random(false, seeds(12));
+    random(false, false, seeds(12));
 }
 
 #[test]
 fn c2_random_hands_and_cables_with_time_before_each_change() {
-    random(true, seeds(12));
+    random(true, false, seeds(12));
+}
+
+#[test]
+fn c5_random_hands_on_the_effects_too() {
+    random(false, true, seeds(12));
 }
 
 /// Low tones, so that any step in the sound is a fault of the program.

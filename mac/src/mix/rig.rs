@@ -243,12 +243,33 @@ impl Rig {
         }
         if rate != self.rate {
             self.rate = rate;
-            self.mixer = Mixer::new(rate);
-            self.told = [f32::NAN.to_bits(); CONTROLS];
+            self.fresh();
         }
         self.outputs = Outputs::new(rate);
         self.shared.closed.store(true, Ordering::Release);
         self.tell();
+    }
+
+    /// Takes a mixer that has heard nothing: an echo of what was on the last card would go on by itself on the next one. It
+    /// reserves memory.
+    fn fresh(&mut self) {
+        self.mixer = Mixer::new(self.rate);
+        self.told = [f32::NAN.to_bits(); CONTROLS];
+        self.turn();
+        // All knobs arrive before anybody can hear it. They need 30 ms.
+        for _ in 0..(self.rate as usize / 10).div_ceil(PIECE) {
+            self.mixer.render([&[SILENCE; PIECE]; 2], &mut self.room, &mut self.phones);
+        }
+    }
+
+    /// Tells the mixer what has moved.
+    fn turn(&mut self) {
+        for ((control, told), now) in Control::ALL.into_iter().zip(&mut self.told).zip(&self.shared.controls) {
+            let new = now.load(Ordering::Relaxed);
+            if new != *told && self.mixer.turn(Move { control, value: f32::from_bits(new), at: 0 }).is_ok() {
+                *told = new;
+            }
+        }
     }
 
     /// The presses that have taken effect. After the decks have reported, or the window could take an older report for the
@@ -281,12 +302,7 @@ impl Rig {
             return;
         }
         let start = clock();
-        for ((control, told), now) in Control::ALL.into_iter().zip(&mut self.told).zip(&self.shared.controls) {
-            let new = now.load(Ordering::Relaxed);
-            if new != *told && self.mixer.turn(Move { control, value: f32::from_bits(new), at: 0 }).is_ok() {
-                *told = new;
-            }
-        }
+        self.turn();
         // In this order: the desk says what to hear before it opens the way, and before it has dealt with a sleep.
         let open = !self.shared.closed.load(Ordering::Acquire);
         let slept = self.shared.slept();
@@ -349,7 +365,7 @@ impl Stage {
     }
 
     /// Lets the presses that still wait take effect without any sound, after the last card has gone. The decks go on for
-    /// 50 ms: longer than the fall of a pause.
+    /// 50 ms: longer than the fall of a pause. What was in the echo and the reverb is gone.
     pub fn settle(&self, from: Nanos) {
         const BLOCK: usize = 256;
         let mut rig = self.0.lock().unwrap_or_else(|e| e.into_inner());
@@ -363,6 +379,7 @@ impl Stage {
             let now = from + nanos(block * BLOCK, rig.rate);
             rig.fill(&mut out, 2, None, || now);
         }
+        rig.fresh();
     }
 
     /// For the card's callback.

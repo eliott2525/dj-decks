@@ -77,6 +77,8 @@ pub struct Desk {
     shared: Arc<Shared>,
     outputs: Box<dyn Outputs>,
     card: Option<(Opened, Box<dyn Card>)>,
+    /// The deck whose Echo was switched on last.
+    echoed: usize,
     /// Goes up when an output opens, and after a sleep. What the owner says about an output counts for this number only.
     opened: u64,
     /// The device that the owner chose. `None` is the one that the system uses when an output opens.
@@ -123,6 +125,18 @@ pub fn jumps(beats: f64) -> Option<Vec<f64>> {
     Some(all.into_iter().map(|n| n.copysign(beats)).collect())
 }
 
+/// The mixer takes no other tempo. Twice as fast or half as fast still repeats on the beat.
+fn in_range(mut bpm: f64) -> f64 {
+    let (least, _, most) = Control::Tempo.range();
+    while bpm > f64::from(most) {
+        bpm /= 2.0;
+    }
+    while bpm > 0.0 && bpm < f64::from(least) {
+        bpm *= 2.0;
+    }
+    bpm
+}
+
 /// The length to count beats in: the real one, or more than the file says while it isn't known.
 fn frames(song: &Song, sound: &Decoding) -> u64 {
     let track = &sound.track;
@@ -151,6 +165,13 @@ fn control(name: &str, deck: Channel) -> Option<Control> {
         "high" => Control::High(deck),
         "fader" => Control::Slider(deck),
         "cue" => Control::Cue(deck),
+        "filter" => Control::Filter(deck),
+        "echo" => Control::Echo(deck),
+        "reverb" => Control::Reverb(deck),
+        "echoAmount" => Control::EchoAmount,
+        "echoBeats" => Control::EchoBeats,
+        "reverbAmount" => Control::ReverbAmount,
+        "reverbLength" => Control::ReverbLength,
         "blend" => Control::Blend,
         "phones" => Control::Phones,
         "main" => Control::Main,
@@ -166,6 +187,9 @@ impl Desk {
         shared.turn(Control::Slider(Channel::A), 1.0);
         shared.turn(Control::Main, 1.0);
         shared.turn(Control::Phones, 0.8);
+        // In the middle, an effect is as loud as the track. At 0, its button would do nothing.
+        shared.turn(Control::EchoAmount, 0.5);
+        shared.turn(Control::ReverbAmount, 0.5);
         let now = outputs.now();
         let deck = |remote: Remote| {
             let mut remote = Presses { remote, sent: 0, start: 0 };
@@ -178,6 +202,7 @@ impl Desk {
             shared,
             outputs,
             card: None,
+            echoed: 0,
             opened: 0,
             chosen: None,
             system: None,
@@ -332,9 +357,32 @@ impl Desk {
     }
 
     fn look(&mut self) -> bool {
-        let sounding = self.busy(0) | self.busy(1);
+        let busy = [self.busy(0), self.busy(1)];
+        self.follow_beat(busy);
+        let sounding = busy.contains(&true);
         self.sounding.store(sounding, Ordering::Release);
         sounding
+    }
+
+    /// The echo repeats in time with the deck that goes into it: one whose Echo is on, and that plays or is about to. Of
+    /// two, the one whose Echo was switched on last. When its song has no beats, the other deck counts if it plays.
+    /// Without such a deck the time stays, so what still rings out stays in time.
+    fn follow_beat(&mut self, busy: [bool; 2]) {
+        let on = Channel::ALL.map(|deck| self.shared.value(Control::Echo(deck)) > 0.0);
+        if !on.iter().zip(busy).any(|(on, busy)| *on && busy) {
+            return;
+        }
+        let mut order = [self.echoed, 1 - self.echoed];
+        order.sort_by_key(|at| !on[*at]);
+        let now = self.outputs.now();
+        let bpm = order.into_iter().filter(|at| busy[*at]).find_map(|at| {
+            let deck = &mut self.decks[at];
+            let grid = deck.on.as_ref()?.0.grid?;
+            Some(grid.bpm * (1.0 + deck.remote.report(now).status.tempo))
+        });
+        if let Some(bpm) = bpm {
+            self.shared.turn(Control::Tempo, in_range(bpm) as f32);
+        }
     }
 
     /// After a sleep the rig has already gone back to the room. What was said about the output counts no more either.
@@ -456,6 +504,7 @@ impl Desk {
                 deck.remote.press(Press::Beats(beats(grid, song, sound)), now);
             }
         }
+        self.look();
     }
 
     pub fn request(&mut self, op: &str, args: &Value, when: Nanos) -> Result<Value, String> {
@@ -515,7 +564,17 @@ impl Desk {
                 let deck = if args["deck"] == 1 { Channel::B } else { Channel::A };
                 let control = control(args["control"].as_str().unwrap_or_default(), deck).ok_or("Unknown control.")?;
                 let (least, _, most) = control.range();
-                self.shared.turn(control, (number(args, "value")? as f32).clamp(least, most));
+                let mut value = (number(args, "value")? as f32).clamp(least, most);
+                if control.is_switch() {
+                    value = value.round();
+                }
+                if let Control::Echo(deck) = control
+                    && value > self.shared.value(control)
+                {
+                    self.echoed = usize::from(deck == Channel::B);
+                }
+                self.shared.turn(control, value);
+                self.look();
                 Ok(Value::Null)
             }
             "mixPress" => {
@@ -655,6 +714,7 @@ impl Desk {
 
     /// Everything that the page shows. Times are in seconds.
     pub fn state(&mut self) -> Value {
+        self.look();
         let now = self.outputs.now();
         let mut late = self.shared.late.load(Ordering::Relaxed);
         let decks: Vec<Value> = (0..2)
@@ -710,6 +770,10 @@ impl Desk {
             "controls": {
                 "gain": both(Control::Gain), "low": both(Control::Low), "mid": both(Control::Mid),
                 "high": both(Control::High), "fader": both(Control::Slider), "cue": both(Control::Cue),
+                "filter": both(Control::Filter), "echo": both(Control::Echo), "reverb": both(Control::Reverb),
+                "echoAmount": value(Control::EchoAmount), "echoBeats": value(Control::EchoBeats),
+                "reverbAmount": value(Control::ReverbAmount), "reverbLength": value(Control::ReverbLength),
+                "echoTempo": value(Control::Tempo),
                 "blend": value(Control::Blend), "phones": value(Control::Phones), "main": value(Control::Main),
             },
             "meters": {
