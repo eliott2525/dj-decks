@@ -257,6 +257,24 @@ impl LiveMixer {
         })
     }
 
+    /// What went into the two channels in the last block, before the mixer. Only right for blocks of up to 4,096 frames.
+    pub fn channels(&self) -> [&[Frame]; 2] {
+        self.ways.each_ref().map(|w| w.sound.as_slice())
+    }
+
+    /// Where the last block found each control. It isn't a number before the first block.
+    pub fn told(&self) -> impl Iterator<Item = (Control, f32)> {
+        Control::ALL.into_iter().zip(self.told.map(f32::from_bits))
+    }
+
+    /// What the last block had noticed of each player: see [`Inlet::noticed`]. Zeros for one on the mixer's own card.
+    pub fn noticed(&self) -> [[u64; 2]; 2] {
+        self.ways.each_ref().map(|w| match &w.from {
+            Source::Card { .. } => [0; 2],
+            Source::Own(inlet) => inlet.noticed(),
+        })
+    }
+
     /// The card brings `input`, with `ins` numbers for each frame, and asks for `out`, with `outs` for each. A card that only
     /// plays brings nothing. `now` is the moment of this call, on the clock that every [`crate::Feed`] uses too.
     pub fn fill(&mut self, input: &[f32], ins: usize, out: &mut [f32], outs: usize, now: Nanos) {
