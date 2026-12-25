@@ -367,18 +367,19 @@ app.part('export', () => {
       })
       buttons.at(-1).classList.add('main')
       foot.replaceChildren(note, ...buttons)
-      if (isOpen()) calm()
+      if (isOpen()) calm(foot, 500)
       else root.showModal()
       if (had && what !== 'choice') buttons.filter(one => !one.disabled).at(-1)?.focus()
       return buttons
     }
 
-    // Another button can come to where the hand is. The second click of a double-click must not press it.
-    let calms = 0
-    function calm() {
-      foot.classList.add('calm')
-      clearTimeout(calms)
-      calms = setTimeout(() => foot.classList.remove('calm'), 500)
+    // Another button can come to where the hand is. The second click of a double-click must not press it, and neither must a
+    // click that was meant for what stood there before an answer came.
+    const calms = new Map()
+    function calm(part, time) {
+      part.classList.add('calm')
+      clearTimeout(calms.get(part))
+      calms.set(part, setTimeout(() => part.classList.remove('calm'), time))
     }
 
     function close() { root.close() }
@@ -415,6 +416,8 @@ app.part('export', () => {
       waits = !wish && !usable().length
       lost = null
       go = draw('choice', 'Copy to a stick', 'The player reads this stick. Your own files stay as they are.', ['Cancel', close], ['Copy', () => copyNow(false), true])[1]
+      // With a longer name it would come to where Cancel was.
+      go.classList.add('wide')
       drawWhere()
       drawLists()
       choice.scrollTop = 0
@@ -524,6 +527,7 @@ app.part('export', () => {
       all = !!(chosen ? chosen.all : update.all)
       keys = new Set(all ? [] : before)
       drawLists()
+      calm(boxes, 250)
     }
 
     // There is nothing to copy yet, or something is wrong.

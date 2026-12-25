@@ -118,6 +118,7 @@ copy() {
     # The next copy has a file of 400 MB. The stick goes while that is half there.
     reads "$name" 30 || stop "$format: the stick appears again"
     press "Copy to a stick"
+    reads "Everything is on" 40 || stop "$format: the window ticks what the stick had, and says that nothing is new"
     press "All music" middle
     reads "Copy 2" 40 || stop "$format: the second copy has two new songs"
     (
