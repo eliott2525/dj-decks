@@ -104,13 +104,15 @@ pub struct Link {
     says: Option<String>,
     /// When the last cable came in.
     opened: Nanos,
+    /// Until when the controls have moved, in microseconds. See [`Link::hear`].
+    moved: u64,
     lit: Option<Nanos>,
 }
 
 impl Link {
     pub fn new(panel: Panel, shared: Arc<Shared>, known: Arc<Known>) -> Self {
         let turns = Turns { shared, last: [None; CONTROLS], aside: 0, new: 0 };
-        Self { reader: Reader::new(), panel, turns, known, says: None, opened: 0, lit: None }
+        Self { reader: Reader::new(), panel, turns, known, says: None, opened: 0, moved: 0, lit: None }
     }
 
     /// How long a request to the board and its answer took together, in microseconds.
@@ -118,8 +120,11 @@ impl Link {
         self.reader.round_trip()
     }
 
+    /// What the board said, and no time goes by for the controls. When the program stood still, up to 63 messages wait, the
+    /// oldest one first. If the controls moved in between, a slider that was open meanwhile would open for a moment, although
+    /// the message that says "closed" is there already. So they move when all of them have been read, in [`Link::tick`].
     fn hear(&mut self, now: Nanos, what: impl FnOnce(&mut Reader, u64, &mut dyn FnMut(News))) {
-        let (panel, turns, known) = (&mut self.panel, &mut self.turns, &self.known);
+        let (panel, turns, known, moved) = (&mut self.panel, &mut self.turns, &self.known, self.moved);
         what(&mut self.reader, now / 1000, &mut |news| {
             let sees = matches!(news, News::Here { places: Some(_), .. } | News::Moved { .. });
             if sees && !panel.is_known() && known.is_open() {
@@ -127,14 +132,15 @@ impl Link {
                 panel.takes_over(|control| turns.shared.at(control));
             }
             turns.scripts(panel);
-            panel.news(&news, now / 1000, &mut |control, value| turns.turn(control, value));
+            panel.news(&news, moved, &mut |control, value| turns.turn(control, value));
         });
     }
 
     fn tick(&mut self, now: Nanos) {
         let turns = &mut self.turns;
         turns.scripts(&mut self.panel);
-        self.panel.tick(now / 1000, &mut |control, value| turns.turn(control, value));
+        self.moved = now / 1000;
+        self.panel.tick(self.moved, &mut |control, value| turns.turn(control, value));
     }
 
     /// The moment for which the knobs are known, if the board sees them now. Without its converter it speaks, but what it

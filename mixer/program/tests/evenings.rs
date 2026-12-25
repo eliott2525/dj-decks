@@ -298,6 +298,15 @@ impl World {
         (self.now - start) / MS
     }
 
+    /// Runs until the program has the board open again.
+    fn until_open(&mut self, most: u64) {
+        let start = self.now;
+        while !self.open {
+            self.go();
+            assert!(self.now - start < most * MS, "it isn't open within {most} ms");
+        }
+    }
+
     fn script(&mut self, control: Control, value: f32) {
         self.desk.mixer.shared().turn(control, value);
         self.scripts.push(control);
@@ -395,6 +404,39 @@ fn a_slider_that_was_closed_while_the_program_was_frozen_is_never_heard() {
                 // And it isn't stuck.
                 world.board.turn(Knob::SliderA, 4_095);
                 world.until_heard(100);
+            }
+        }
+    }
+}
+
+/// A stop under 100 ms doesn't close the mixer (rule 117). When the program goes on, the messages from while the slider was
+/// open come first, and the one that says that it is closed waits behind them. The old ones must not open it.
+#[test]
+fn a_slider_that_was_open_for_a_moment_of_a_short_freeze_stays_closed() {
+    for seed in SEEDS {
+        for (opened, closed) in [(5, 12), (20, 20), (30, 60), (80, 12)] {
+            for walks in [false, true] {
+                let mut world = World::playing(seed);
+                world.board.turn(Knob::SliderA, 0);
+                world.run(300);
+                if walks {
+                    // The board is just back, so the way up would be a slow one.
+                    world.pull();
+                    world.run(50);
+                    world.plug();
+                    world.until_open(500);
+                }
+                world.freeze(3);
+                world.board.turn(Knob::SliderA, 4_095);
+                world.freeze(opened);
+                world.board.turn(Knob::SliderA, 0);
+                world.freeze(closed);
+                let start = world.now;
+                while world.now < start + 300 * MS {
+                    world.go();
+                    let (is, ms) = (world.at(SLIDER), (world.now - start) / MS);
+                    assert_eq!(is, 0.0, "seed {seed}, {opened} and {closed} ms, walks: {walks}, after {ms} ms");
+                }
             }
         }
     }

@@ -404,6 +404,7 @@ fn every_fault_on_purpose_is_found() {
         (Wrong::OldPresses, Rule::Button, Kind::Everything),
         (Wrong::ClosesSlowly, Rule::Louder, Kind::Everything),
         (Wrong::OldPlaces, Rule::Gate, Kind::Everything),
+        (Wrong::OldFirst, Rule::Old, Kind::Everything),
         (Wrong::OpensAlone, Rule::Alone, Kind::Everything),
         (Wrong::OpensAlone, Rule::Silence, Kind::Shut),
         (Wrong::Ajar, Rule::Louder, Kind::Everything),
@@ -423,7 +424,9 @@ fn every_fault_on_purpose_is_found() {
             s.spawn(|| {
                 while let Some((wrong, rule, kind)) = faults.get(next.fetch_add(1, Ordering::Relaxed) as usize).copied()
                 {
-                    let found = (0..30).find_map(|seed| {
+                    // This one needs a slider that is open only while the program stands still. 1 evening in 120 has that.
+                    let first = if wrong == Wrong::OldFirst { 90 } else { 0 };
+                    let found = (first..first + 30).find_map(|seed| {
                         let (_, found) = evening(seed, kind, wrong, Some(rule));
                         found.into_iter().find(|(r, ..)| *r == rule).map(|(_, t, what)| (seed, t / MS, what))
                     });

@@ -47,6 +47,8 @@ pub enum Wrong {
     ClosesSlowly,
     /// After a standstill the gate opens at once, with the old places.
     OldPlaces,
+    /// The controls already move when the first of the messages that waited has been read.
+    OldFirst,
     /// While the board is gone, a slider goes up by itself.
     OpensAlone,
     /// A closed slider is 1% open. Rule 2 of the mixer still closes that, so this shows only in the numbers.
@@ -190,6 +192,8 @@ pub struct World {
     /// The knobs that a hand turned round or let go in this step, and where that was. It can lie between two blocks.
     pub corners: Vec<(usize, f64)>,
     unseen: u64,
+    /// A slider that went up just now, although the program had already read that it is closed, and to where.
+    pub rose: Option<(usize, f32)>,
     fault: Option<Fault>,
     pub messages: u64,
 }
@@ -280,6 +284,7 @@ impl World {
             stood_open: [0; 2],
             corners: Vec::new(),
             unseen: 0,
+            rose: None,
             fault,
             messages: 0,
             plan,
@@ -373,6 +378,7 @@ impl World {
     fn hands_move(&mut self) {
         let t = self.t;
         self.corners.clear();
+        self.rose = None;
         for (i, (hand, moves)) in self.hands.iter_mut().zip(&self.plan.moves).enumerate() {
             while let Some(next) = moves.get(hand.next).filter(|m| m.at <= t) {
                 hand.from = hand.at(next.at);
@@ -492,8 +498,14 @@ impl World {
         let shut = self.shut[channel].is_some_and(|(_, since)| self.frames - since + reserve >= FOLLOWS + 96);
         // The panel may have opened it already, and the next block takes that number.
         let shut = shut && self.shared.at(Control::Slider(Channel::ALL[channel])) == 0.0;
-        let known = self.fresh > (self.stood_open[channel] + 10 * MS).max(self.unseen + 30 * MS);
-        (shut && known || self.players[channel].other) && self.stood_open[channel] < self.t && !self.is_quiet(channel)
+        (shut && self.has_read_shut(channel) || self.players[channel].other)
+            && self.stood_open[channel] < self.t
+            && !self.is_quiet(channel)
+    }
+
+    /// Whether the newest message that the program has read was made when this slider had been closed for a while.
+    fn has_read_shut(&self, channel: usize) -> bool {
+        self.fresh > (self.stood_open[channel] + 10 * MS).max(self.unseen + 30 * MS)
     }
 
     fn is_quiet(&self, channel: usize) -> bool {
@@ -556,6 +568,7 @@ impl World {
             return;
         }
         self.ran = t;
+        let had = Channel::ALL.map(|channel| self.shared.at(Control::Slider(channel)));
         if !self.open {
             if t - self.looked >= FIND {
                 self.looked = t;
@@ -570,12 +583,15 @@ impl World {
             self.link.quiet(now);
             self.ticked = t;
         } else if !self.wired {
+            // The controls don't move in here. They do right after it, in the next round.
             self.open = false;
             self.link.closed(now);
-            self.ticked = t;
         } else {
             while let Some((made, bytes)) = self.linux.pop_front() {
                 self.link.message(now, &bytes);
+                if self.read != t && self.fault.as_ref().is_some_and(|f| f.wrong == Wrong::OldFirst) {
+                    self.link.quiet(now);
+                }
                 (self.fresh, self.read) = (made, t);
                 self.messages += 1;
             }
@@ -591,6 +607,8 @@ impl World {
         }
         while self.link.says().is_some() {}
         self.spoil();
+        let now = Channel::ALL.map(|channel| self.shared.at(Control::Slider(channel)));
+        self.rose = (0..2).find(|&i| now[i] > had[i] && self.has_read_shut(i)).map(|i| (i, now[i]));
     }
 
     /// The card asks for a block. It gets it at `after`, which is later when the program stops in the middle.

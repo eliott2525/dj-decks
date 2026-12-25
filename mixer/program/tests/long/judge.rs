@@ -43,6 +43,8 @@ pub enum Rule {
     Place,
     /// A slider that is closed isn't exactly 0, or something is louder than the hand asks for.
     Louder,
+    /// A slider opens by an old message, although the program has read a newer one that says that it is closed.
+    Old,
     /// A control moved faster than rule 123 lets it.
     Faster,
     /// The board was away, and a control that gets louder went to its knob faster than rule 126 lets it.
@@ -212,6 +214,9 @@ impl Judge {
     /// After every step of the world.
     pub fn step(&mut self, world: &World) {
         let t = world.t;
+        if let Some((channel, to)) = world.rose {
+            self.find(Rule::Old, t, || format!("slider {channel} goes to {to}, and the newest message says 0"));
+        }
         let reached = world.alive && world.wired && world.open && world.sees;
         let runs = !world.frozen && !world.card_gone;
         let (silent, age) = (t.saturating_sub(world.read), t.saturating_sub(world.fresh));
