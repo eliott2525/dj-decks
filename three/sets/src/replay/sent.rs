@@ -4,7 +4,9 @@
 //! the script doesn't say, and both can be seen in what it sent:
 //!
 //! - **How late its thread woke up for the first block.** The player adds that to the time that each press needs, so every
-//!   press of its life counts the same few frames earlier. The first sound shows how many.
+//!   press of its life counts the same few frames earlier. The first sound shows how many. When that was more than 1 ms, the
+//!   player measures it again as soon as it woke up in time for a whole second (rule 2 of `engine/SPEC.md`), and from then
+//!   on every press counts by the new number. The first press after that shows it.
 //! - **Which blocks it left out**, because it was frozen or got no processor. The sound goes on where it was, and everything
 //!   later is late by whole blocks. The moments at which the pieces came show it: from then on, all of them come later.
 //!
@@ -74,6 +76,10 @@ const LOADS: i64 = 2 * RATE as i64;
 const GOES_ON: f64 = 60.0;
 /// So many frames, 2 ms, a thread can wake up late without anything that others see.
 const AWAKE: u64 = RATE as u64 / 500;
+/// When the delay of its card was off by more than 1 ms for a whole second, a player measures it again. That is rule 2 of
+/// `engine/SPEC.md`. Both are frames.
+const OFF: u64 = RATE as u64 / 1000;
+const FOR: u64 = RATE as u64;
 /// The first sound of the calculated deck is looked for this many frames after the one of the player.
 const LATEST: u64 = RATE as u64 / 10;
 
@@ -102,6 +108,17 @@ pub struct Late {
     pub why: Why,
 }
 
+/// The player has measured the delay of its card again, because its first block had woken up more than 1 ms later than all
+/// blocks of this second. All three are frames.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Again {
+    /// The first and the last piece of that second. The presses after it count by the new delay.
+    pub from: u64,
+    pub to: u64,
+    /// In place of [`Sent::earlier`].
+    pub earlier: u64,
+}
+
 /// What came of one life.
 #[derive(Debug, Clone)]
 pub struct Sent {
@@ -116,6 +133,8 @@ pub struct Sent {
     pub alone: Vec<(f64, u64)>,
     /// Every press counts so many frames earlier than on a computer that never wakes up late.
     pub earlier: u64,
+    /// From when on it is another number.
+    pub again: Option<Again>,
     /// Blocks that the player left out: the frame before which they are missing, and how many frames.
     pub holes: Vec<(u64, u64)>,
     /// So many times a press said that the holes before it were others than the pieces said.
@@ -153,6 +172,7 @@ impl Sent {
             same: 0,
             alone: Vec::new(),
             earlier: 0,
+            again: None,
             holes: Vec::new(),
             placed: 0,
             moved: Vec::new(),
@@ -513,13 +533,27 @@ impl Comparing {
         (lag(piece) - self.least) / BLOCK - (self.gone(piece.number) / PIECE as u64) as f64
     }
 
+    /// How late the thread of the sound usually wakes up for a block, in nanoseconds.
+    fn wakes(&self, number: u64) -> Nanos {
+        // The delay is counted in whole frames, and 48 of them can be a little more than 1 ms or a little less. The player has
+        // measured it again, so it was more.
+        const PART: Nanos = 400_000_000 / RATE as Nanos;
+        match self.sent.again {
+            None => moment(self.sent.earlier),
+            Some(again) if number < again.from => moment(self.sent.earlier) + PART,
+            Some(again) => moment(again.earlier).saturating_sub(PART),
+        }
+    }
+
     /// The calculated deck makes its piece with this number.
     fn step(&self, deck: &mut Deck, number: u64, around: &Around, out: &mut [Frame]) {
         let time = moment(number + self.gone(number));
         let at = self.least + time as f64 / 1e9;
         deck.stick_is_out(around.sticks.iter().rev().find(|(_, since)| *since <= at).is_some_and(|(out, _)| *out));
-        let usual = moment(self.sent.earlier);
-        let now = time + self.late.get(&number).copied().unwrap_or(usual);
+        let usual = self.wakes(number);
+        // In the second in which the player has measured its delay again, no block was begun late. So its piece was sent late.
+        let in_time = self.sent.again.is_some_and(|again| (again.from..=again.to).contains(&number));
+        let now = time + self.late.get(&number).copied().filter(|_| !in_time).unwrap_or(usual);
         // A piece that came late says that its block was begun late, or only that it was sent late. Both sound the same, but
         // not when the hand slept in the next block: what this block then didn't get can't have been read before it.
         let mut read = self.slept.get(&number).copied();
@@ -700,7 +734,8 @@ impl Comparing {
             came.extend_from_slice(&piece.sound);
         }
         let (from, to) = (piece.number.saturating_sub(BEFORE * PIECE as u64), piece.number + came.len() as u64);
-        let (begins, less) = (self.life.at, self.gone(frame) + self.sent.earlier);
+        let earlier = self.sent.again.map_or(self.sent.earlier, |again| again.earlier);
+        let (begins, less) = (self.life.at, self.gone(frame) + earlier);
         let counts = |step: &Step| (((step.at - begins) * f64::from(RATE)) as u64 + DELAY).saturating_sub(less);
         let mut near: Vec<usize> = (0..self.life.steps.len()).collect();
         near.sort_by_key(|i| counts(&self.life.steps[*i]).abs_diff(frame));
@@ -803,6 +838,39 @@ impl Comparing {
                 }
             }
         }
+        // By how many frames a press counted later than it should. Without it, both would sound the same until then.
+        let later = |now_known: &Self, i: usize| {
+            let mut life = now_known.life.clone();
+            life.steps.remove(i);
+            let (without, _) = now_known.play(&life, from, now, to, around)?;
+            Some(differ(&came, &without)? - differ(&with, &without)?)
+        };
+        // The player may have measured the delay of its card again. The calculated deck does it by the same rule, and only when
+        // it is told that all blocks of the second before this press woke up in time. So this can't explain any other number of
+        // frames, and nothing in a life whose first block came in time. It happens once, and every press after it has to fit.
+        let measures = self.sent.earlier >= OFF && self.sent.again.is_none();
+        let is_load = |i: &usize| matches!(self.life.steps[*i].what, Do::Load(_));
+        let presses: Vec<usize> = near.iter().copied().filter(|i| measures && !is_load(i)).take(3).collect();
+        for i in presses {
+            if !self.may_guess() {
+                return None;
+            }
+            let Some(later) = later(self, i).and_then(|later| u64::try_from(later).ok()).filter(|l| *l >= OFF) else {
+                continue;
+            };
+            let pressed = ((self.life.steps[i].at - begins) * f64::from(RATE)) as u64;
+            let again =
+                self.sent.earlier.checked_sub(later).and_then(|earlier| self.second_before(pressed, now, earlier));
+            if again.is_none() {
+                continue;
+            }
+            self.sent.again = again;
+            if explains(self, &self.life) {
+                self.doubt = false;
+                return after(self);
+            }
+            self.sent.again = None;
+        }
         // A hand on the wheel says every millisecond where it is. When blocks were left out, it matters between which two of
         // these moments the thread woke up then, and for the block before. Nobody sees that to the tenth of a millisecond.
         // It may be heard much later, when the hand did something while the deck was silent.
@@ -813,7 +881,7 @@ impl Comparing {
                 if !self.may_guess() {
                     return None;
                 }
-                let other = late.unwrap_or(moment(self.sent.earlier)).saturating_add_signed(tenths * 100_000);
+                let other = late.unwrap_or(self.wakes(number)).saturating_add_signed(tenths * 100_000);
                 self.late.insert(number, other.min((0.99 * BLOCK * 1e9) as Nanos));
                 if explains(self, &self.life) {
                     return after(self);
@@ -828,13 +896,10 @@ impl Comparing {
             if !self.may_guess() {
                 return None;
             }
-            let mut life = self.life.clone();
-            let step = life.steps.remove(i);
-            let Some((without, _)) = self.play(&life, from, now, to, around) else { continue };
-            let (Some(planned), Some(really)) = (differ(&with, &without), differ(&came, &without)) else { continue };
+            let Some(later) = later(self, i) else { continue };
+            let step = self.life.steps[i];
             // The player had left out fewer or more blocks by then than it seemed: a slow computer can bring all pieces late for
             // seconds. Then every press after it is moved by whole blocks too.
-            let later = really - planned;
             let blocks = later / PIECE as i64;
             let pressed = self.when(0) + step.at - self.life.at;
             let counted_at = pressed + later as f64 / f64::from(RATE);
@@ -884,6 +949,17 @@ impl Comparing {
             }
         }
         None
+    }
+
+    /// The second just before something that was pressed at this frame of time, up to the piece `now` at most, as the one in
+    /// which the player has measured its delay again. `None` when it hadn't lived for so long yet.
+    fn second_before(&self, pressed: u64, now: u64, earlier: u64) -> Option<Again> {
+        const PIECES: u64 = PIECE as u64;
+        let time = |number: u64| number + self.gone(number);
+        let before = |from: u64, until: u64| (0..=from / PIECES).rev().map(|n| n * PIECES).find(|n| time(*n) <= until);
+        let to = before(now, pressed.checked_sub(PIECES)?)?;
+        let from = before(to, time(to).checked_sub(FOR)?)?;
+        Some(Again { from, to, earlier })
     }
 
     fn differs(&mut self, piece: &Piece, at: usize, calculated: Frame, around: &Around) {

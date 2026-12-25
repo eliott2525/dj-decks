@@ -422,3 +422,112 @@ fn a_song_that_comes_late_from_the_stick_is_no_fault() {
         }
     }
 }
+
+/// So many nanoseconds a frame lasts.
+const FRAME: f64 = 1e9 / RATE as f64;
+
+/// A life with presses all along, and how a real player plays it. Its thread wakes up `first` frames late for its first block,
+/// and later about one frame. Until `quiet`, in seconds since its start, one block in every half second wakes up a little later.
+fn measured(first: f64, quiet: f64, change: impl Fn(&mut Life)) -> (Plan, Vec<Piece>) {
+    let mut plan = plan(6, 24.0);
+    let life = &mut plan.lives[0][0];
+    let step = |at, what| Step { at: life.at + at, what };
+    life.steps = vec![
+        step(1.5, Do::Play),
+        step(4.0, Do::Tempo(3.1)),
+        step(8.0, Do::Play),
+        step(14.000_01, Do::Play),
+        step(16.0, Do::Scratch(1.5, 200.0, 2.0)),
+        step(19.0, Do::Play),
+        step(20.0, Do::Play),
+        step(22.0, Do::Tempo(-1.7)),
+    ];
+    let mut real = life.clone();
+    change(&mut real);
+    let mut dice = Dice::new(6);
+    let mut deck = Deck::new(&real, Shelf::new(&plan.songs));
+    let mut pieces = Vec::new();
+    for number in 0..24 * RATE as u64 / PIECE as u64 {
+        let begins = moment(number * PIECE as u64);
+        let late = match number {
+            0 => first,
+            _ if number % 94 == 0 && (begins as f64) < quiet * 1e9 => 8.0,
+            _ => 1.0,
+        };
+        let now = begins + (late * FRAME) as u64;
+        let mut sound = vec![SILENCE; PIECE];
+        deck.piece(now, &mut sound);
+        // Some are sent late, although their block was begun in time.
+        let sends = if number % 50 == 7 { 0.002 } else { dice.between(0.000_05, 0.000_2) };
+        pieces.push((number * PIECE as u64, real.at + now as f64 / 1e9 + sends, sound));
+    }
+    (plan, pieces)
+}
+
+/// The first block woke up a little more than 1 ms late, and later there was a second in which every block was in time. Then the
+/// player measures the delay of its card again, and its presses count 1 ms later than before. A set on another computer has shown
+/// this: its first press after a pause of 100 seconds was the first one that counted by the new delay.
+#[test]
+fn a_player_that_measures_its_delay_again_is_no_fault() {
+    // It measures again in a pause, or while it plays, or just before a hand comes on the wheel.
+    for (first, quiet, press) in
+        [(49.3, 9.0, 14.0), (49.3, 5.0, 8.0), (49.3, 14.5, 16.0), (52.0, 9.0, 14.0), (75.0, 9.0, 14.0)]
+    {
+        // A block that wakes up 8 frames late only keeps the player from measuring again when 1 ms more is too much.
+        let holds = first - 8.0 < 48.0;
+        let (plan, mut pieces) = measured(first, quiet, |_| ());
+        let sent = compare(&plan, &pieces);
+        println!(
+            "{first} {quiet}: {:?} {:?} {:?} {:.0} s guessed",
+            sent.earlier,
+            sent.again,
+            sent.first,
+            sent.guessed.get()
+        );
+        assert!(sent.is_right() && sent.same == sent.arrived && sent.moved.is_empty(), "{first} {quiet}: {sent:?}");
+        // When nothing keeps it from that, it has measured again before anything was heard.
+        assert_eq!((sent.earlier, sent.again.is_some()), if holds { (first as u64, true) } else { (1, false) });
+        if let Some(again) = sent.again {
+            assert_eq!(again.earlier, 1, "{first} {quiet}");
+            let ends = again.to as f64 / f64::from(RATE);
+            assert!((press - 0.02..press).contains(&ends), "{first} {quiet}: {ends}");
+        }
+        // One wrong bit is still found, also after that.
+        let at = (pieces.len() * 7 / 8..).find(|at| pieces[*at].2[77][0].abs() > 0.01).unwrap();
+        pieces[at].2[77][0] = f32::from_bits(pieces[at].2[77][0].to_bits() ^ 1);
+        assert_eq!(compare(&plan, &pieces).first.map(|first| first.frame), Some(pieces[at].0 + 77), "{first} {quiet}");
+    }
+    // It never had such a second, so nothing has changed.
+    let (plan, pieces) = measured(49.3, 24.0, |_| ());
+    let sent = compare(&plan, &pieces);
+    assert!(sent.is_right() && sent.again.is_none() && sent.earlier == 49, "{sent:?}");
+}
+
+/// The same place, and the same first block. But what the player does there isn't what its rule says.
+#[test]
+fn a_press_that_is_late_when_the_player_could_measure_its_delay_again_is_found() {
+    let late = |steps: std::ops::Range<usize>, frames: f64| {
+        move |life: &mut Life| life.steps[steps.clone()].iter_mut().for_each(|step| step.at += frames / f64::from(RATE))
+    };
+    let (never, now) = (24.0, 9.0);
+    for (what, first, quiet, steps, frames) in [
+        ("it measures again, and this press is late too", 49.3, now, 3..4, 1.0),
+        ("it measures again, and this press is late too", 49.3, now, 3..4, 5.0),
+        ("it measures again, and this press is late too", 49.3, now, 3..4, 48.0),
+        ("it measures again, and this press is early", 49.3, now, 3..4, -1.0),
+        ("it measures again, and all presses are late too", 49.3, now, 3..8, 5.0),
+        ("only this press is late, by as much as a new delay would make it", 49.3, never, 3..4, 48.0),
+        ("all presses are late from here on, but by less than 1 ms", 49.3, never, 3..8, 40.0),
+        ("all presses are late from here on, by more than the first block was", 49.3, never, 3..8, 60.0),
+        ("all presses are late from here on, and the first block was in time", 1.0, never, 3..8, 48.0),
+        ("all presses are early from here on", 49.3, never, 3..8, -48.0),
+    ] {
+        let (plan, pieces) = measured(first, quiet, late(steps, frames));
+        let sent = compare(&plan, &pieces);
+        println!("{what}, {frames}: {:?} {:?}", sent.again, sent.first);
+        assert_eq!(sent.right(), Some(false), "{what}, {frames}: {sent:?}");
+        // At this press, or at the next one at the latest.
+        let at = sent.first.unwrap().at - plan.lives[0][0].at;
+        assert!((13.99..16.1).contains(&at), "{what}, {frames}: {at}");
+    }
+}

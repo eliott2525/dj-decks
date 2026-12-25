@@ -627,6 +627,8 @@ class Verdicts(unittest.TestCase):
         self.assertIn("3 times a hand on the wheel was read late, by 2.0 ms", both(late_hands=3, late_hands_at=[[9.0, "hand", 96, "stood"]]).measured)
         moved = both(moved=[[9.0, "Play", -96, "hole"], [12.0, "Load", 4800, "loads"]]).measured
         self.assertIn("1 presses that counted at another moment, by 2.0 ms at most, 1 songs that came late from the stick while another one played, by 100.0 ms", moved)
+        self.assertIn(", 1 times a player measured the delay of its card again", both(again=[6835200, 1]).measured)
+        self.assertNotIn("measured the delay", both(again=None).measured)
         # Nothing of a life came. The cable was out from its beginning to its end, or nobody knows why.
         self.assertIsNone(both(right=None, came=None, open="nothing came").right)
         plan = small.plan(SONGS, 60, small.failure(10, "crash", "A"), small.failure(10.5, "cable", "A", 49.5))
@@ -780,7 +782,7 @@ class Looks(unittest.TestCase):
         self.assertIn("Nothing comes from player A", self.looks((10.1, "coming"), (14.9, "coming"), (15.1, "coming")))
 
 
-class Waits(unittest.TestCase):
+class HandsRest(unittest.TestCase):
     """The hands share the computer with the programs, so they must not keep it busy while they wait."""
 
     def test_hands_that_nobody_hears_take_no_time(self):

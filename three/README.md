@@ -149,7 +149,7 @@ On GitHub's shared computers, on Linux and on Linux ARM, three times each. All 3
 
 **How a real player is compared with the calculated one.** `sets replay` plays the life of each player again in calculated time, and compares every number that it sent. Which numbers those are depends on the script and on four things of real time:
 
-- How late its thread woke up for the first block. All presses count the same few frames earlier then.
+- How late its thread woke up for the first block. All presses count the same few frames earlier then. When it was more than 1 ms, the player measures it again after a second in which every block was in time ([rule 2 of the engine](../engine/SPEC.md)). From then on the presses count by the new number.
 - Which blocks it left out. A press right at such a hole counts later, until four blocks in a row agree about the new time.
 - When a press or a hand on the wheel was read too late, because no processor was free.
 - When a song that is loaded while another one plays has come from the stick. Until then the other one plays on.
