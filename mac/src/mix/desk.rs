@@ -1,19 +1,23 @@
 //! The window's side of the two decks and the mixer. One thread owns it, so presses stay in their order.
-use super::output::{Card, Device, Opened, Outputs};
-use super::rig::{Listen, RATES, Shared, Stage, rig};
+use super::output::{Card, Device, Opened, Outputs, Place, Seen};
+use super::rig::{RATES, Shared, Stage, rig};
 use crate::library::Song;
 use deck_core::{Beats, Loaded, MAX_FRAMES, Press, State, TEMPO_MAX};
 use deck_decode::Decoding;
 use deck_live::{Nanos, Remote, Report};
 use decks_types::Grid;
-use mixer_core::{Channel, Control};
+use mixer_core::{Channel, Control, Listen};
 use serde_json::{Value, json};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-/// The card is looked at this often, and tried again after it was lost. After the last sound it stays open for as long.
+/// The card is looked at this often. After the last sound it stays open for as long.
 const LOOK: Nanos = 500_000_000;
+
+/// The same, while the headphones mix goes out. When macOS doesn't tell that something else plays it now, everybody hears
+/// it until the next look. The thread comes by after 100 ms at the latest, so that is 150 ms.
+const SOON_AGAIN: Nanos = 50_000_000;
 
 /// The engine has seen a press after this many blocks. No time would do: some cards take seconds to begin.
 const SOON: u64 = 6;
@@ -58,12 +62,16 @@ pub struct Desk {
     shared: Arc<Shared>,
     outputs: Box<dyn Outputs>,
     card: Option<(Opened, Box<dyn Card>)>,
-    /// The device that played last. Only on that one does the choice of what to hear stay.
-    last: Option<Device>,
-    /// The device that the owner chose. `None` follows the system.
+    /// Goes up when an output opens, and after a sleep. What the owner says about an output counts for this number only.
+    opened: u64,
+    /// The device that the owner chose. `None` is the one that the system uses when an output opens.
     chosen: Option<String>,
-    /// The output of the system, when it can't be used and the one before plays on instead.
-    refused: Option<String>,
+    /// The output of the system at the last look.
+    system: Option<String>,
+    /// An output was lost, or didn't open. No other one opens before the owner has chosen it.
+    waits: bool,
+    /// The owner said that only headphones play this output. It ends with everything that may have changed that.
+    alone: bool,
     /// The Mix view is open. Without it, the card stops as soon as the decks are silent.
     open: bool,
     /// Since when both decks are silent outside the Mix view.
@@ -164,9 +172,11 @@ impl Desk {
             shared,
             outputs,
             card: None,
-            last: None,
+            opened: 0,
             chosen: None,
-            refused: None,
+            system: None,
+            waits: false,
+            alone: false,
             open: false,
             quiet: None,
             looked: 0,
@@ -189,9 +199,10 @@ impl Desk {
         self.note = (self.note.0 + 1, text);
     }
 
-    /// The output of the system now.
-    fn system(&self) -> Option<String> {
-        self.outputs.devices().into_iter().find(|device| device.default).map(|device| device.id)
+    /// Back to the room alone, as every output begins.
+    fn room(&mut self) {
+        self.shared.set_listen(Listen::Room);
+        self.alone = false;
     }
 
     /// Stops the card without a click.
@@ -203,76 +214,79 @@ impl Desk {
         self.card.take().is_some()
     }
 
-    /// Opens the chosen output, or else the one `before`, or else the one of the system, or else the one that just
-    /// played. Another device than the last one always starts with the room alone, so the headphones can never move into
-    /// the speakers by themselves. Gives the first reason for which an output didn't open, also when another one did.
-    fn start(&mut self, before: Option<Option<String>>) -> Result<(), String> {
-        let asked = before.is_some();
-        let elsewhere = self.card.as_ref().is_some_and(|(_, card)| card.moved());
+    /// Opens the output with this id, or the one of the system. It begins with the room alone. When it turns out to be
+    /// something else than what was asked for, not one number of the sound reaches it.
+    fn open(&mut self, id: Option<&str>, channels: Option<usize>) -> Result<(), String> {
         // Two cards never run at the same time.
-        let ran = self.stop();
+        self.stop();
         // Before anything opens: the first blocks come before we know which device it is.
-        let heard = self.shared.listen();
-        self.shared.set_listen(Listen::Room);
-        let mut choices = vec![self.chosen.clone()];
-        for other in before.into_iter().chain([None]) {
-            if !choices.contains(&other) {
-                choices.push(other);
-            }
-        }
-        // A headset that starts a call becomes the output of the system and can't be used. The one before is still there.
-        let wanted = choices.len();
-        if let Some(last) = self.last.as_ref().filter(|last| ran && !choices.contains(&Some(last.id.clone()))) {
-            choices.push(Some(last.id.clone()));
-        }
-        let mut trouble = None;
-        let mut opened = None;
-        for (at, id) in choices.into_iter().enumerate() {
-            match self.outputs.open(id.as_deref(), &self.stage) {
-                Ok(card) => {
-                    let spare = at >= wanted;
-                    self.refused = if spare { self.system() } else { None };
-                    self.chosen = id.filter(|_| !spare);
-                    opened = Some(card);
-                    break;
-                }
-                Err(why) => {
-                    trouble.get_or_insert(why);
-                }
-            }
-        }
+        self.room();
+        let opened = self.outputs.open(id, &self.stage);
         self.looked = self.outputs.now();
-        let result = trouble.clone().map_or(Ok(()), Err);
-        let Some((opened, card)) = opened else {
-            let why = trouble.unwrap_or_default();
-            if ran {
-                self.silence();
-                self.tell(format!("The sound output is gone, so both decks are paused. {why}"));
-            }
-            self.trouble = Some(why);
-            return result;
-        };
-        let last = self.last.replace(opened.device.clone());
-        let moved = last.filter(|last| last.id != opened.device.id);
-        if moved.is_none() && !elsewhere && heard.fits(opened.device.channels) {
+        let (opened, card) = opened?;
+        let device = &opened.device;
+        if id.is_some_and(|id| id != device.id) || channels.is_some_and(|n| n != device.channels) {
+            return Err(format!("{} isn't what it was before.", device.name));
+        }
+        self.system = self.outputs.system().map(|device| device.id);
+        self.card = Some((opened, card));
+        self.opened += 1;
+        (self.waits, self.trouble) = (false, None);
+        self.shared.sound();
+        Ok(())
+    }
+
+    /// Opens the same device again and nothing else, with what was `heard` on it. Only the headphones mix on a shared output
+    /// doesn't come back: it needs the hand of the owner, every time. Says whether it was taken away.
+    fn again(&mut self, device: &Device, heard: Listen) -> Result<bool, String> {
+        self.open(Some(&device.id), Some(device.channels))?;
+        if !heard.shares() {
             self.shared.set_listen(heard);
         }
-        let back = heard != self.shared.listen();
-        let back = if back { " You hear the room again, without Cue." } else { "" };
-        match moved {
-            Some(last) if ran && !asked => {
-                self.tell(format!("Sound moved from {} to {}.{back}", last.name, opened.device.name));
-            }
-            None if self.refused.is_some() => {
-                let why = trouble.unwrap_or_default();
-                self.tell(format!("{why} Sound stays on {}.{back}", opened.device.name));
-            }
-            _ if !back.is_empty() => self.tell(format!("Sound goes to {}.{back}", opened.device.name)),
-            _ => {}
+        Ok(heard.shares())
+    }
+
+    /// The output is gone, or its sound may come out somewhere else. The decks pause, and nothing opens before the owner has
+    /// chosen an output. The sound ends here and doesn't fall: every moment more could be heard by the wrong people.
+    fn lose(&mut self, name: &str, why: Option<String>) {
+        self.card = None;
+        self.room();
+        self.silence();
+        let why = why.unwrap_or_else(|| format!("{name} was disconnected or changed."));
+        self.tell(format!("{why} Both decks are paused. Choose where the sound goes."));
+        (self.waits, self.trouble) = (true, Some(why));
+    }
+
+    /// What a look at the card has found.
+    fn check(&mut self) {
+        let Some((opened, card)) = &mut self.card else { return };
+        let device = opened.device.clone();
+        match card.look() {
+            Seen::Fine => self.follow(&device),
+            Seen::Lost => self.lose(&device.name, None),
+            Seen::Again => match self.again(&device, self.shared.listen()) {
+                Ok(true) => {
+                    self.tell(format!("{} was opened again. You hear the room again, without Cue.", device.name));
+                }
+                Ok(false) => {}
+                Err(why) => self.lose(&device.name, Some(why)),
+            },
         }
-        self.trouble = None;
-        self.card = Some((opened, card));
-        result
+    }
+
+    /// The system can take another output at any time, for example when headphones connect. The sound of a mix stays where it
+    /// is, and the owner hears of the other one.
+    fn follow(&mut self, plays: &Device) {
+        let system = self.outputs.system();
+        let id = system.as_ref().map(|device| device.id.clone());
+        if id == self.system {
+            return;
+        }
+        self.system = id;
+        if let Some(system) = system.filter(|system| self.chosen.is_none() && system.id != plays.id) {
+            self.chosen = Some(plays.id.clone());
+            self.tell(format!("Your Mac plays through {} now. Decks stays on {}.", system.name, plays.name));
+        }
     }
 
     /// Without an output, the decks pause. Otherwise they would start by themselves when one comes back.
@@ -322,39 +336,37 @@ impl Desk {
         sounding
     }
 
-    /// A few times each second while a card runs or is missing. Says whether it wants to be called again.
+    /// After a sleep the rig has already gone back to the room. What was said about the output counts no more either.
+    fn woke(&mut self) {
+        if !self.shared.slept() {
+            return;
+        }
+        self.opened += 1;
+        if self.alone {
+            self.room();
+            self.tell("This computer slept. You hear the room, without Cue.".into());
+        }
+        self.shared.awake();
+    }
+
+    /// A few times each second while a card runs. Says whether it wants to be called again.
     pub fn tick(&mut self) -> bool {
         let sounding = self.look();
         let now = self.outputs.now();
-        // Only the Mix view opens an output. Outside it, one that is gone stays gone.
+        self.woke();
         if self.open || sounding && self.card.is_some() {
             self.quiet = None;
         } else if self.card.is_none() || now.saturating_sub(*self.quiet.get_or_insert(now)) >= LOOK {
             self.close();
             return false;
         }
-        if now.saturating_sub(self.looked) >= LOOK {
+        let rest = if self.shared.listen() == Listen::Room { LOOK } else { SOON_AGAIN };
+        if now.saturating_sub(self.looked) >= rest {
             self.looked = now;
-            let changed = self.card.as_mut().is_none_or(|(_, card)| card.changed());
-            if changed || self.refused.is_some() && self.usable() {
-                let _ = self.start(None);
-            }
+            self.check();
         }
-        true
-    }
-
-    /// Whether the system has another output now than the one that couldn't be used, and than the one that plays.
-    fn usable(&mut self) -> bool {
-        let system = self.system();
-        if system == self.refused {
-            return false;
-        }
-        let plays = self.card.as_ref().map(|(opened, _)| &opened.device.id);
-        if system.as_ref() == plays {
-            self.refused = system;
-            return false;
-        }
-        true
+        // While it waits for a choice, only the page can end that.
+        self.card.is_some()
     }
 
     /// Stops the card and the decks. A press that still waits must not start a deck when Mix opens again.
@@ -444,8 +456,11 @@ impl Desk {
         match op {
             "mixOpen" => {
                 self.open = true;
-                if self.card.is_none() {
-                    let _ = self.start(None);
+                if self.card.is_none()
+                    && !self.waits
+                    && let Err(why) = self.open(self.chosen.clone().as_deref(), None)
+                {
+                    (self.waits, self.trouble) = (true, Some(why));
                 }
                 Ok(self.state())
             }
@@ -466,16 +481,26 @@ impl Desk {
                 Ok(list.iter().map(device).collect())
             }
             "mixOutput" => {
-                let new = args["id"].as_str().filter(|id| !id.is_empty()).map(String::from);
-                let before = std::mem::replace(&mut self.chosen, new);
-                self.start(Some(before))?;
+                self.choose(args["id"].as_str().filter(|id| !id.is_empty()))?;
                 Ok(self.state())
             }
             "mixListen" => {
-                let to = Listen::ALL.iter().find(|(_, name)| args["to"] == *name).ok_or("Choose what to hear.")?.0;
-                let channels = self.card.as_ref().ok_or_else(|| self.missing())?.0.device.channels;
-                if !to.fits(channels) {
-                    return Err("This output has too few channels for that.".into());
+                self.woke();
+                let to = Listen::ALL.into_iter().find(|to| args["to"] == name(*to)).ok_or("Choose what to hear.")?;
+                // The plug may have moved since the last look, while the owner read the question.
+                if to != Listen::Room {
+                    self.check();
+                }
+                let device = &self.card.as_ref().ok_or_else(|| self.missing())?.0.device;
+                if let Some(why) = refusal(to, device) {
+                    return Err(why);
+                }
+                if to.shares() && !self.alone {
+                    // The answer can come late, when another output plays or the same one was opened again.
+                    if args["alone"] != self.opened {
+                        return Err("First say that only your headphones play this output.".into());
+                    }
+                    self.alone = true;
                 }
                 self.shared.set_listen(to);
                 Ok(Value::Null)
@@ -494,6 +519,36 @@ impl Desk {
             }
             _ => Err("Unknown request.".into()),
         }
+    }
+
+    /// The owner chooses an output, or the one of the system. When it doesn't open, the one that played goes on.
+    fn choose(&mut self, id: Option<&str>) -> Result<(), String> {
+        // One that was pulled out just now doesn't go on when the new one doesn't open.
+        let (note, ran) = (self.note.clone(), self.card.is_some());
+        self.check();
+        let lost = self.trouble.clone().filter(|_| ran && self.card.is_none());
+        let before = self.card.as_ref().map(|(opened, _)| opened.device.clone());
+        let heard = self.shared.listen();
+        let new = id.map(String::from).or_else(|| self.outputs.system().map(|device| device.id));
+        let there = new.is_some() && new == before.as_ref().map(|device| device.id.clone());
+        if !there && let Err(mut why) = self.open(id, None) {
+            match before.map(|before| (self.again(&before, heard), before)) {
+                Some((Ok(false), _)) => {}
+                Some((Ok(true), _)) => why.push_str(" You hear the room again, without Cue."),
+                Some((Err(worse), before)) => self.lose(&before.name, Some(worse)),
+                None => (self.waits, self.trouble) = (true, Some(why.clone())),
+            }
+            return Err(why);
+        }
+        self.chosen = id.map(String::from);
+        if !there {
+            // What the look had to say was about the output before.
+            self.note = note;
+            if let Some(why) = lost {
+                self.tell(format!("{why} Both decks are paused."));
+            }
+        }
+        Ok(())
     }
 
     fn press(&mut self, at: usize, args: &Value, when: Nanos) -> Result<(), String> {
@@ -636,9 +691,14 @@ impl Desk {
             let mut output = device(&opened.device);
             output["rate"] = opened.rate.into();
             output["block"] = opened.block.into();
+            output["opened"] = self.opened.into();
+            // Whether the headphones mix may take the place of the room here, and why something can't be heard at all.
+            output["alone"] = self.alone.into();
+            let never = Listen::ALL.map(|to| (name(to).to_string(), Value::from(refusal(to, &opened.device))));
+            output["never"] = Value::Object(never.into_iter().collect());
             output
         });
-        let listen = Listen::ALL[self.shared.listen() as usize].1;
+        let listen = name(self.shared.listen());
         json!({
             "open": self.open, "decks": decks, "output": output, "trouble": self.trouble, "follows": self.chosen.is_none(),
             "listen": listen, "note": {"number": self.note.0, "text": self.note.1},
@@ -676,6 +736,34 @@ fn seek(grid: Option<Grid>, from: f64, to: f64, end: f64, playing: bool) -> Opti
         }
     };
     (way.abs() > 0.001).then_some(way)
+}
+
+fn name(listen: Listen) -> &'static str {
+    match listen {
+        Listen::Room => "room",
+        Listen::Phones => "phones",
+        Listen::Split => "split",
+        Listen::Separate => "separate",
+    }
+}
+
+/// Why this can't be heard on this output, if so.
+fn refusal(to: Listen, on: &Device) -> Option<String> {
+    let name = &on.name;
+    if to != Listen::Room && on.place == Place::Speakers {
+        return Some(format!("{name} is a loudspeaker. Connect headphones to hear Cue."));
+    }
+    if to.shares() && on.channels > 3 {
+        return Some(format!(
+            "On {name}, outputs 1 and 2 are for the room. Choose Separate outputs, with your headphones on 3 and 4."
+        ));
+    }
+    if !to.fits(on.channels) {
+        let needs = if to == Listen::Separate { 4 } else { 2 };
+        return Some(format!("Needs an output with {needs} channels. This one has {}.", on.channels));
+    }
+    (to.shares() && on.place == Place::Several)
+        .then(|| format!("{name} plays on several devices at once. Choose your headphones alone to hear Cue."))
 }
 
 fn device(d: &Device) -> Value {

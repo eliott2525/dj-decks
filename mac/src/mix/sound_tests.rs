@@ -7,7 +7,8 @@ use std::sync::{MutexGuard, PoisonError};
 
 const HEADPHONES: u32 = u32::from_be_bytes(*b"hdpn");
 const SPEAKERS: u32 = u32::from_be_bytes(*b"ispk");
-const DEVICE: u32 = 7;
+/// The number of the whole system.
+const SYSTEM: u32 = 1;
 const FRAMES: usize = 256;
 
 type Listener = extern "C" fn(u32, u32, *const [u32; 3], *mut c_void) -> i32;
@@ -33,6 +34,9 @@ struct Callback {
 
 /// A Mac with one device, which has a socket for headphones and speakers.
 struct Mac {
+    /// macOS gives a device a new number each time that it is plugged in.
+    number: u32,
+    transport: [u8; 4],
     rate: f64,
     /// What the device plays on. `None` when it doesn't say.
     source: Option<u32>,
@@ -48,6 +52,8 @@ struct Mac {
 }
 
 const NEW: Mac = Mac {
+    number: 7,
+    transport: *b"bltn",
     rate: 48_000.0,
     source: Some(HEADPHONES),
     deaf: false,
@@ -59,6 +65,8 @@ const NEW: Mac = Mac {
 };
 static MAC: Mutex<Mac> = Mutex::new(NEW);
 static CLOCK: AtomicU64 = AtomicU64::new(1_000_000_000);
+/// How long the Mac has slept so far. Only one of its two clocks counts that.
+static SLEPT: AtomicU64 = AtomicU64::new(0);
 /// CoreAudio was told to use a thread of its own.
 static APART: AtomicU32 = AtomicU32::new(0);
 
@@ -73,7 +81,7 @@ extern "C" fn mach_absolute_time() -> u64 {
 
 #[unsafe(no_mangle)]
 extern "C" fn mach_continuous_time() -> u64 {
-    CLOCK.load(Ordering::SeqCst)
+    CLOCK.load(Ordering::SeqCst) + SLEPT.load(Ordering::SeqCst)
 }
 
 #[unsafe(no_mangle)]
@@ -96,7 +104,7 @@ unsafe extern "C" fn CFStringGetCString(text: *const c_char, to: *mut c_char, si
 
 #[unsafe(no_mangle)]
 unsafe extern "C" fn AudioObjectGetPropertyData(
-    _: u32,
+    object: u32,
     what: *const [u32; 3],
     _: u32,
     _: *const c_void,
@@ -106,18 +114,22 @@ unsafe extern "C" fn AudioObjectGetPropertyData(
     let mac = mac();
     let one = |n: u32| n.to_ne_bytes().to_vec();
     let text = |text: &'static CStr| (text.as_ptr() as usize).to_ne_bytes().to_vec();
+    // Its one stream has the number after its own.
+    if ![SYSTEM, mac.number, mac.number + 1].contains(&object) {
+        return -1;
+    }
     let answer = match &unsafe { *what }[0].to_be_bytes() {
-        b"dev#" | b"dOut" => one(DEVICE),
+        b"dev#" | b"dOut" => one(mac.number),
         b"livn" => one(1),
         b"nsrt" => mac.rate.to_ne_bytes().to_vec(),
         // One buffer with two channels.
         b"slay" => [1u64, 2, 0].map(u64::to_ne_bytes).concat(),
         b"fsz#" => [15f64, 4096.0].map(f64::to_ne_bytes).concat(),
         b"fsiz" => one(FRAMES as u32),
-        b"stm#" => one(DEVICE + 1),
+        b"stm#" => one(mac.number + 1),
         b"ltnc" => one(0),
         b"ssc#" => [HEADPHONES, SPEAKERS].map(u32::to_ne_bytes).concat(),
-        b"tran" => one(u32::from_be_bytes(*b"bltn")),
+        b"tran" => one(u32::from_be_bytes(mac.transport)),
         b"uid " => text(c"uid"),
         b"lnam" => text(c"Built-in Output"),
         b"ssrc" => mac.source.map(one).unwrap_or_default(),
@@ -157,8 +169,8 @@ unsafe extern "C" fn AudioObjectAddPropertyListener(
     call: Listener,
     context: *mut c_void,
 ) -> i32 {
-    assert_eq!((object, unsafe { *what }), (DEVICE, [*b"ssrc", *b"outp", [0; 4]].map(u32::from_be_bytes)));
     let mut mac = mac();
+    assert_eq!((object, unsafe { *what }), (mac.number, [*b"ssrc", *b"outp", [0; 4]].map(u32::from_be_bytes)));
     mac.source = mac.meanwhile.take().or(mac.source);
     if mac.deaf {
         return -1;
@@ -235,8 +247,9 @@ fn listeners() -> Vec<(Listener, usize)> {
 
 /// Tells them that the device may play on something else.
 fn announce(listeners: &[(Listener, usize)]) {
+    let number = mac().number;
     for (call, context) in listeners {
-        call(DEVICE, 1, &[*b"ssrc", *b"outp", [0; 4]].map(u32::from_be_bytes), *context as *mut c_void);
+        call(number, 1, &[*b"ssrc", *b"outp", [0; 4]].map(u32::from_be_bytes), *context as *mut c_void);
     }
 }
 
@@ -284,7 +297,7 @@ impl Cued {
         t.run(5);
         t.ask("mixPress", json!({"deck": 1, "press": "play"}));
         t.run(20);
-        t.ask("mixListen", json!({"to": "phones"}));
+        t.ask("mixListen", json!({"to": "phones", "alone": 1}));
         t.run(20);
         assert!(t.run(20).iter().all(|n| *n > 0.1), "the headphones mix is heard");
         t
@@ -294,25 +307,39 @@ impl Cued {
         self.desk.request(op, &args, CLOCK.load(Ordering::SeqCst)).unwrap();
     }
 
+    /// Without a card, time passes all the same.
     fn run(&mut self, blocks: usize) -> Vec<f32> {
         let one = |_| {
-            let heard = block();
+            let runs = mac().runs;
+            let heard = if runs { block() } else { 0.0 };
+            CLOCK.fetch_add(if runs { 0 } else { LENGTH }, Ordering::SeqCst);
             self.desk.tick();
             heard
         };
         (0..blocks).map(one).collect()
     }
 
-    /// The device was opened again, and only the room is on it. The room works.
-    fn has_the_room(&mut self, starts: u32) {
-        assert_eq!((self.desk.shared.listen(), mac().starts), (Listen::Room, starts));
-        assert!(self.desk.state()["note"]["text"].as_str().unwrap().contains("room again"));
+    /// The device is closed, and nothing opens by itself. The owner chooses it again, with whatever it plays on now. Then
+    /// it has the room and nothing of the headphones mix, and the room works.
+    fn is_lost_and_chosen(&mut self) {
+        let starts = mac().starts;
+        assert!(self.desk.state()["output"].is_null() && !mac().runs);
+        assert!(self.desk.state()["note"]["text"].as_str().unwrap().contains("Choose where the sound goes"));
+        assert_eq!((loudest(&self.run(1000)), mac().starts), (0.0, starts));
+        self.ask("mixOutput", json!({"id": ""}));
+        assert_eq!((self.desk.shared.listen(), mac().starts), (Listen::Room, starts + 1));
+        self.ask("mixPress", json!({"deck": 1, "press": "play"}));
         assert_eq!(loudest(&self.run(20)), 0.0);
         self.ask("mixTurn", json!({"control": "fader", "deck": 1, "value": 1.0}));
         self.run(20);
         assert!(self.run(20).iter().all(|n| *n > 0.1));
         self.ask("mixTurn", json!({"control": "fader", "deck": 1, "value": 0.0}));
         self.run(20);
+    }
+
+    fn refusal(&mut self) -> String {
+        let args = json!({"to": "phones", "alone": self.desk.opened});
+        self.desk.request("mixListen", &args, CLOCK.load(Ordering::SeqCst)).unwrap_err()
     }
 }
 
@@ -323,37 +350,38 @@ fn an_announced_change_is_silent_from_the_next_block_on() {
     mac().source = Some(SPEAKERS);
     announce(&listeners());
     assert_eq!(loudest(&t.run(200)), 0.0);
-    t.has_the_room(2);
+    t.is_lost_and_chosen();
+    assert_eq!(t.refusal(), "Built-in Output is a loudspeaker. Connect headphones to hear Cue.");
 }
 
 #[test]
 fn news_without_a_change_and_old_news_leave_the_sound_alone() {
     let mut t = Cued::new(|_| ());
-    let first = listeners();
-    announce(&first);
+    let mut old = listeners();
+    announce(&old);
     assert!(t.run(200).iter().all(|n| *n > 0.1));
     assert_eq!((t.desk.shared.listen(), mac().starts), (Listen::Phones, 1));
 
-    mac().source = Some(SPEAKERS);
-    announce(&first);
-    t.run(200);
-    t.has_the_room(2);
-    // They are headphones all the same, says the owner. The news from before comes late, for the output that is closed and
-    // for the one that plays.
-    t.ask("mixListen", json!({"to": "phones"}));
+    for source in [SPEAKERS, HEADPHONES] {
+        mac().source = Some(source);
+        announce(&listeners());
+        t.run(200);
+        t.is_lost_and_chosen();
+        old.extend(listeners());
+    }
+    t.ask("mixListen", json!({"to": "phones", "alone": 3}));
     t.run(20);
-    let second = listeners();
-    assert!(second.len() == 1 && first[0].1 != second[0].1);
-    announce(&first);
-    announce(&second);
+    // The news from before comes late, for the outputs that are closed and for the one that plays.
+    assert!(old.len() == 3 && listeners() == old[2..]);
+    announce(&old);
     assert!(t.run(200).iter().all(|n| *n > 0.1));
-    assert_eq!((t.desk.shared.listen(), mac().starts), (Listen::Phones, 2));
+    assert_eq!((t.desk.shared.listen(), mac().starts), (Listen::Phones, 3));
 }
 
 #[test]
 fn a_change_while_the_output_opens_is_not_missed() {
     let mut t = Cued::new(|_| ());
-    // At another rate it must open again. It is still the same output, so it would go on with the headphones mix.
+    // At another rate it opens again by itself. It is still the same output.
     {
         let mut mac = mac();
         mac.rate = 44_100.0;
@@ -364,7 +392,7 @@ fn a_change_while_the_output_opens_is_not_missed() {
     }
     assert_eq!(mac().source, Some(SPEAKERS));
     assert_eq!(loudest(&t.run(200)), 0.0);
-    t.has_the_room(3);
+    t.is_lost_and_chosen();
 }
 
 #[test]
@@ -374,7 +402,7 @@ fn a_source_that_nobody_can_read_counts_as_another_one() {
         mac().source = None;
         announce(&listeners());
         assert_eq!(loudest(&t.run(200)), 0.0, "{before:?}");
-        t.has_the_room(2);
+        t.is_lost_and_chosen();
     }
 }
 
@@ -384,6 +412,43 @@ fn a_change_that_is_not_announced_is_heard_until_the_next_look() {
     let mut t = Cued::new(|mac| mac.deaf = true);
     mac().source = Some(SPEAKERS);
     let heard = t.run(200).iter().filter(|n| **n > 0.0).count() as u64 * LENGTH / 1_000_000;
-    assert!((1..=510).contains(&heard), "{heard} ms of the headphones mix after the change");
-    t.has_the_room(2);
+    assert!((1..=60).contains(&heard), "{heard} ms of the headphones mix after the change");
+    t.is_lost_and_chosen();
+}
+
+/// While the card plays, and also between the opening and the first block, which can take seconds.
+#[test]
+fn a_sleep_ends_the_headphones_mix_and_an_open_question() {
+    let mut t = Cued::new(|_| ());
+    SLEPT.fetch_add(10_000_000_000, Ordering::SeqCst);
+    assert_eq!(loudest(&t.run(100)), 0.0);
+    assert!(t.desk.state()["note"]["text"].as_str().unwrap().contains("slept"));
+
+    t.ask("mixClose", json!({}));
+    t.ask("mixOpen", json!({}));
+    SLEPT.fetch_add(10_000_000_000, Ordering::SeqCst);
+    let late = json!({"to": "phones", "alone": t.desk.opened});
+    block();
+    assert!(t.desk.request("mixListen", &late, CLOCK.load(Ordering::SeqCst)).is_err());
+    assert_eq!(t.desk.shared.listen(), Listen::Room);
+}
+
+/// Out and in again before anybody looked: the name, the rate and the channels are the same as before. Speakers can be on
+/// it now.
+#[test]
+fn a_device_that_came_back_is_not_trusted() {
+    let mut t = Cued::new(|_| ());
+    mac().number = 9;
+    t.run(200);
+    t.is_lost_and_chosen();
+}
+
+#[test]
+fn several_devices_at_once_never_get_the_headphones_mix() {
+    let mut t = Cued::new(|_| ());
+    // It is another device, so it has another number.
+    (mac().number, mac().transport) = (9, *b"grup");
+    t.run(200);
+    t.is_lost_and_chosen();
+    assert!(t.refusal().contains("several devices at once"));
 }

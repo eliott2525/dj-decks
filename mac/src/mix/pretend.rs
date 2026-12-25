@@ -1,7 +1,7 @@
 //! Pretend outputs for the tests on Linux. They ask for sound at the pace of a real card and measure what comes, without
 //! playing it. They are never part of the Mac app.
 use super::desk::check_rate;
-use super::output::{Card, Device, Opened, Outputs};
+use super::output::{Card, Device, Opened, Outputs, Place, Seen};
 use super::rig::Stage;
 use deck_live::Nanos;
 use serde_json::{Value, json};
@@ -29,12 +29,13 @@ static ROWS: Mutex<[Row; 4]> = Mutex::new([
 /// The loudest number in each channel since the last question.
 static HEARD: [AtomicU32; 4] = [const { AtomicU32::new(0) }; 4];
 
-/// What only a test can do: pull a plug, change the channels of a device, and listen to the card.
+/// What only a test can do: pull a plug, change the channels or the rate of a device, and listen to the card.
 pub fn test(args: &Value) -> Value {
     let mut rows = ROWS.lock().unwrap();
     for row in rows.iter_mut().filter(|row| args["device"] == row.0) {
         row.4 = args["plugged"].as_bool().unwrap_or(row.4);
         row.2 = args["channels"].as_u64().map_or(row.2, |n| n as usize);
+        row.3 = args["rate"].as_u64().map_or(row.3, |n| n as u32);
     }
     json!(HEARD.each_ref().map(|n| f32::from_bits(n.swap(0, Ordering::Relaxed))))
 }
@@ -48,11 +49,11 @@ fn row(id: Option<&str>) -> Option<Row> {
 
 fn device(row: Row) -> Device {
     let default = self::row(None).is_some_and(|first| first.0 == row.0);
-    Device { id: row.0.into(), name: row.1.into(), channels: row.2, default }
+    let place = if row.0 == "speakers" { Place::Speakers } else { Place::Unknown };
+    Device { id: row.0.into(), name: row.1.into(), channels: row.2, default, place }
 }
 
 struct Pretend {
-    follows: bool,
     row: Row,
     stop: Arc<AtomicBool>,
     thread: Option<JoinHandle<()>>,
@@ -94,13 +95,19 @@ impl Outputs for System {
             }
         });
         let opened = Opened { device: device(row), rate, block: BLOCK as u32 };
-        Ok((opened, Box::new(Pretend { follows: id.is_none(), row, stop, thread: Some(thread) })))
+        Ok((opened, Box::new(Pretend { row, stop, thread: Some(thread) })))
     }
 }
 
 impl Card for Pretend {
-    fn changed(&mut self) -> bool {
-        row(if self.follows { None } else { Some(self.row.0) }) != Some(self.row)
+    fn look(&mut self) -> Seen {
+        let (id, _, channels, rate, _) = self.row;
+        match row(Some(id)) {
+            Some(now) if now.2 != channels => Seen::Lost,
+            Some(now) if now.3 != rate => Seen::Again,
+            Some(_) => Seen::Fine,
+            None => Seen::Lost,
+        }
     }
 }
 

@@ -157,6 +157,7 @@ One line per choice. If we change our mind, the old line moves to "Replaced" wit
 | Which chip reads the buttons? | 6 |
 | Buy, salvage or build the wheel? | 7 |
 | Where do Cue and Play go? | 8 |
+| When a sound output is lost: do both decks pause, or run on in silence? The Mac app [pauses them for now](mac/README.md#when-an-output-changes) | 9 |
 | Which computer runs the mixer, and which cables carry the sound? | 10 |
 | Can both players share one USB stick? | 11 |
 | How much do we want to spend in total? | 5, before the first purchase |

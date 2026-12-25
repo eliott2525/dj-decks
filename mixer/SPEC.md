@@ -140,6 +140,21 @@ It is one filter whose memory never depends on the knobs. Only the way its resul
 82. 0 dB is the loudest peak of one track with everything in the middle. The limiter starts at +5 dB.
 83. A light goes up at once and falls by 20 dB in 1.7 s. It goes out completely at -120 dB.
 
+### Exact rules: the outputs of the sound card
+
+The mixer makes two sounds, one for the room and one for the headphones. These rules say on which outputs of a sound card they go. All of them are a proposal: the owner hasn't decided them.
+
+90. **Four outputs or more.** 1 and 2 are the room, always. 3 and 4 are the headphones, or silent. The headphones mix can't be sent to 1 and 2, whatever the program asks for. The others are silent.
+91. **Fewer than four.** Everybody who is connected hears the same thing, so there is one choice for all: the room, the headphones mix, or the split with the headphones mix on the left and the room on the right. It starts with the room.
+92. **A closed way adds nothing.** Not one bit of the headphones mix is in the room, also when it holds numbers that aren't numbers.
+93. **A switch** takes 10 ms, and so does the start. The sound of a card that was just opened rises from silence.
+94. **After a change** the program can close all ways at once, without a fall. What comes next has only what it is asked for then.
+95. **Something that doesn't fit** the number of outputs becomes the room alone, from the first number on. A card that suddenly asks for fewer outputs never gets the headphones mix on 1 and 2.
+
+These rules end at the numbers that go to the card. Which socket plays which number, and what is plugged into it, only a listening test with the real card can show.
+
+What a program does when a card is lost is not the job of the mixer. [What the Mac app does](../mac/README.md#when-an-output-changes).
+
 ## What a leak is, and what isn't
 
 **The rule: the room never gets a sound that came into a channel while its slider was closed.**
@@ -200,6 +215,7 @@ Test sounds are single notes, noise and single impulses. They are made to be mea
 | Unchanged in the middle | Noise through one channel, everything in the middle. The output against the input, bit for bit | Exactly the input times one half, 1.5 ms later (rule 52) |
 | Leaks into the room | The twin tests and the silent test [above](#what-a-leak-is-and-what-isnt) | Not one bit |
 | Leaks between headphones and room | The same, the other way round | Not one bit |
+| Outputs of the card | Twins with other headphones, on cards with 1 to 16 outputs, from every choice to every other one. In `core`, not in the bench | Rules 90 to 95, in every bit |
 | Curve of the EQ | An impulse for each place of the knobs, and its spectrum | Within 0.5 dB of the calculated curve of a digital filter at this rate, from 20 Hz to 20 kHz at 96 kHz and more, and up to 8 kHz at 44.1 and 48 kHz. Rules 22 to 27 |
 | Curve of the filter | The same | Edge within 3% of rule 31, slope and lift within 0.5 dB |
 | Clicks | Notes of 50 and 100 Hz at full volume, while one control jumps from end to end, and while a hand moves it. What appears above 3 kHz was made by the mixer. The engine's own measure. 0 dB is one track at full volume in the room, so what comes out is doubled first | Below -80 dB with one hand that needs at least 50 ms from end to end. Two controls at once can add up. The filter may be louder, but at most 3 dB louder than a perfect filter with the same hand. A jump in no time, which only a computer can do, is measured and shown |

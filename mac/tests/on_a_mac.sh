@@ -177,7 +177,8 @@ stop_app() {
 window() {
     local app=$1 to=$2 number said on after share other
     local view="the Mix view opened" output="the app opened a sound output"
-    local another="it followed the system to another output" service="it came back after the sound service stopped"
+    local another="it stayed on its output when the system took another one"
+    local service="it didn't move to another output when the sound service stopped"
     disposable
     mkdir -p "$to"
     if alive; then
@@ -232,11 +233,15 @@ window() {
                 result "$another" "NOT TRIED, there is no second output"
             elif [[ $on == *BlackHole* || $on == *"connecting $other" ]]; then
                 result "$another" "NOT TRIED, that was the output already"
-            # Another answer than before isn't enough: the lines of the first output are too old by now.
             elif [[ $after == *BlackHole* || $after == *"connecting $other" ]]; then
+                result "$another" "NO, it moved to it, see moved.png"
+            # The lines of the first output are too old by now. What keeps the computer awake has its name all the time.
+            elif [[ $on != com.apple.audio.* ]]; then
+                result "$another" "NOT TRIED, macOS doesn't say which output is open"
+            elif [[ ${after%%$'\n'*} == "${on%%$'\n'*}" ]]; then
                 result "$another" yes
             else
-                result "$another" "NO, see moved.png"
+                result "$another" "NO, it is closed, see moved.png"
             fi
             sudo killall coreaudiod
             sleep 10
@@ -245,10 +250,12 @@ window() {
             echo "Open: ${after:-no output}"
             if ! alive; then
                 result "$service" "NO, the app stopped with it"
+            elif [[ $on != *BlackHole* && $after == *BlackHole* || -n $other && $after == *"connecting $other" ]]; then
+                result "$service" "NO, it moved, see again.png"
             elif [[ -n $after ]]; then
-                result "$service" yes
+                result "$service" "yes, it opened the same one again"
             else
-                result "$service" "NO, see again.png"
+                result "$service" "yes, it waits for a choice, see again.png"
             fi
         fi
     fi

@@ -20,6 +20,9 @@ function mixView({ notice, quiet, loaded, unfinished }) {
 
   let open = false, gone = false, state = null, asking = false, timer = 0, frame = 0
   let noteSeen = null, outputs = '', shown = '', answered = 0, lost = false
+  // What the owner wants to hear, until they have said that only headphones play this output. And when the list of
+  // outputs was asked for last.
+  let wanted = null, listed = 0, choosing = false
 
   function text(element, value) {
     if (element.textContent !== value) element.textContent = value
@@ -591,27 +594,39 @@ function mixView({ notice, quiet, loaded, unfinished }) {
     const { output, listen, follows, trouble } = state
     for (const button of $('hear').children) {
       const { to } = button.dataset
-      const few = { split: 2, separate: 4 }[to] > (output?.channels ?? 0)
+      const never = output?.never[to]
       mark(button, 'aria-pressed', !!output && listen === to)
-      button.disabled = !output || few
-      button.title = !output ? 'Connect a sound output first' : few
-        ? `Needs an output with ${to === 'split' ? 2 : 4} channels. This one has ${output.channels}.`
-        : { room: 'The sound for the audience', phones: 'The cued decks, for everyone on this output',
+      button.disabled = !output || choosing || !!never
+      button.title = !output ? 'Connect a sound output first' : never
+        || { room: 'The sound for the audience', phones: 'The cued decks, for everyone on this output',
           split: 'Cued decks left, room right', separate: 'Room on 1–2, headphones on 3–4' }[to]
     }
+    if (wanted && (wanted.on !== output?.opened || output.alone)) wanted = null
+    $('sure').hidden = !wanted
+    $('hearing').hidden = !!wanted
+    // Without an output, the choice of one takes the place of what to hear.
+    $('hear').hidden = !output
+    $('places').hidden = !!output || !$('places').children.length
+    $('hearLabel').hidden = !output && $('places').hidden
+    text($('hearLabel'), output ? 'You hear' : 'Play the room on')
     const [words, warn] = hearing()
     text($('hearing'), words)
     $('hearing').title = words
     $('hearing').classList.toggle('warn', warn)
     $('hearing').classList.toggle('problem', warn)
     const key = [output?.id, follows, trouble].join()
-    if (key !== outputs) {
+    // While it waits for a choice, one that is plugged in appears by itself.
+    if (key !== outputs || !output && now() - listed > 500) {
       outputs = key
       listOutputs()
     }
   }
 
+  // Whether the headphones mix takes the place of the room.
+  const shares = to => to === 'phones' || to === 'split'
+
   async function listOutputs() {
+    listed = now()
     let all = []
     try { all = await call('mixOutputs') }
     catch (error) { tell(error.message) }
@@ -623,33 +638,61 @@ function mixView({ notice, quiet, loaded, unfinished }) {
     if (JSON.stringify(options) !== JSON.stringify(Array.from(select.options, o => [o.value, o.text]))) {
       select.replaceChildren(...options.map(([id, name]) => new Option(name, id)))
     }
-    select.value = state.follows || !state.output ? '' : state.output.id
-    select.title = select.selectedOptions[0]?.text ?? ''
+    // Nothing is chosen while nothing plays, so that every choice in the menu is a new one.
+    if (state.output) select.value = state.follows ? '' : state.output.id
+    else select.selectedIndex = -1
+    select.title = select.selectedOptions[0]?.text ?? 'No output is open'
+    // The menu has all of them. These are the first ones, with the one of the system in front.
+    const near = state.output ? [] : [...all].sort((a, b) => b.default - a.default).slice(0, 3)
+    if (near.map(o => o.id).join('\n') === Array.from($('places').children, b => b.dataset.id).join('\n')) return
+    $('places').replaceChildren(...near.map(o => {
+      const button = document.createElement('button')
+      button.textContent = button.title = o.name
+      button.dataset.id = o.id
+      button.onclick = () => choose(o.id)
+      return button
+    }))
+    showWays()
   }
 
   // Fresh before the menu opens.
   $('ways').onpointerenter = $('output').onfocus = () => { if (state) listOutputs() }
-  $('output').onchange = async () => {
+  $('output').onchange = () => choose($('output').value)
+
+  async function choose(id) {
     const select = $('output')
-    select.disabled = true
+    // What to hear waits too: a press now would be about an output that the owner doesn't see yet.
+    select.disabled = choosing = true
+    wanted = null
     tell('')
+    showWays()
     try {
       const asked = now()
-      take(await call('mixOutput', { id: select.value }), asked)
+      take(await call('mixOutput', { id }), asked)
     } catch (error) {
       // The program went back to the output before.
       await ask()
       tell(error.message + (state?.output ? ` Sound still goes to ${state.output.name}.` : ''))
     }
-    select.disabled = false
+    select.disabled = choosing = false
+    showWays()
     listOutputs()
   }
-  for (const button of $('hear').children) {
-    button.onclick = () => {
-      tell('')
-      call('mixListen', { to: button.dataset.to }).then(ask, error => tell(error.message))
+  function listenTo(to, alone) {
+    wanted = null
+    tell('')
+    // One question for each output, before the headphones mix takes the place of the room.
+    if (shares(to) && !alone && !state.output?.alone) {
+      wanted = { to, on: state.output?.opened }
+      return showWays()
     }
+    call('mixListen', { to, alone }).then(ask, error => tell(error.message))
   }
+  for (const button of $('hear').children) button.onclick = () => listenTo(button.dataset.to)
+  const [yes, no] = $('sure').querySelectorAll('button')
+  // The answer names the output that the question was about.
+  yes.onclick = () => { if (wanted) listenTo(wanted.to, wanted.on) }
+  no.onclick = () => { wanted = null; showWays() }
   // A menu would swallow the moment in which a held button is let go.
   $('mix').oncontextmenu = e => e.preventDefault()
 
@@ -771,6 +814,7 @@ function mixView({ notice, quiet, loaded, unfinished }) {
     leave() {
       letGo(new Event('leave'))
       open = false
+      wanted = null
       tell('')
       $('mix').hidden = true
       playing(true)
