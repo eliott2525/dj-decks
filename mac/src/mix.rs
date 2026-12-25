@@ -40,7 +40,7 @@ const FILES: std::ops::RangeInclusive<u32> = 8_000..=192_000;
 enum Ask {
     /// From the page, made at this moment.
     Page(Request, Nanos),
-    /// The library has found the song for a load.
+    /// The library has found the song for a load, or for a listen in the headphones.
     Song(Request, Result<(audio::Source, Song), String>),
     /// Its file is open.
     Ready(Request, u64, Result<(Song, Decoding), String>),
@@ -132,7 +132,9 @@ impl Mix {
 
     /// Called by the thread that also saves corrections, so none can fall between this and [`Mix::regrid`].
     pub fn song(&self, request: Request, found: Result<(audio::Source, Song), String>) {
-        if let (Ok(at), Ok((_, song))) = (deck(&request), &found) {
+        if request.op == "mixLoad"
+            && let (Ok(at), Ok((_, song))) = (deck(&request), &found)
+        {
             self.songs.lock().unwrap().coming[at] = Some(song.id.clone());
         }
         self.send(Ask::Song(request, found));
@@ -165,6 +167,32 @@ impl Mix {
     }
 }
 
+/// A file is open. Its request gets an answer in any case.
+fn hand_over(asks: &mpsc::Sender<Ask>, ready: Ask) {
+    if let Err(e) = asks.send(ready)
+        && let Ask::Ready(request, ..) = e.0
+    {
+        request.reply(Err("The decks stopped. Reopen Decks to continue.".into()));
+    }
+}
+
+/// Where a listen begins, in seconds: at the place that the page gives, or on the first beat.
+fn place(request: &Request, song: &Song) -> Result<f64, String> {
+    match &request.args["start"] {
+        Value::Null => Ok(song.grid.map_or(0.0, |grid| grid.first)),
+        start => start.as_f64().filter(|n| (0.0..1e6).contains(n)).ok_or_else(|| "Choose a place in the track.".into()),
+    }
+}
+
+/// Waits until the decoder has come to this place, in seconds, or `gone` says that nobody waits for it any more.
+fn reach(sound: &Decoding, place: f64, gone: impl Fn() -> bool) {
+    // The engine starts with 50 ms.
+    let frames = ((place + 0.2) * f64::from(sound.track.rate())) as u64;
+    while sound.track.decoded() < frames && sound.track.len().is_none() && !gone() {
+        thread::sleep(Duration::from_millis(5));
+    }
+}
+
 fn answer(desk: &mut Desk, ask: Ask, asks: &mpsc::Sender<Ask>, waiting: &AtomicIsize) {
     match ask {
         Ask::Page(request, when) => {
@@ -173,6 +201,24 @@ fn answer(desk: &mut Desk, ask: Ask, asks: &mpsc::Sender<Ask>, waiting: &AtomicI
                 waiting.fetch_sub(1, Ordering::AcqRel);
             }
             request.reply(result);
+        }
+        Ask::Song(request, found) if request.op == "mixHear" => {
+            let ready = desk.listen().and_then(|wish| {
+                let (source, song) = found?;
+                Ok((wish, source, place(&request, &song)?, song))
+            });
+            let (wish, source, start, song) = match ready {
+                Ok(all) => all,
+                Err(why) => return request.reply(Err(why)),
+            };
+            let (asks, listens) = (asks.clone(), desk.listens());
+            thread::spawn(move || {
+                let ready = audio::open(&source, FILES).map(|sound| {
+                    reach(&sound, start, || listens.load(Ordering::Acquire) != wish);
+                    (song, sound)
+                });
+                hand_over(&asks, Ask::Ready(request, wish, ready));
+            });
         }
         Ask::Song(request, found) => {
             let song = found.as_ref().ok().map(|(_, song)| song);
@@ -185,12 +231,13 @@ fn answer(desk: &mut Desk, ask: Ask, asks: &mpsc::Sender<Ask>, waiting: &AtomicI
             let asks = asks.clone();
             thread::spawn(move || {
                 let ready = audio::open(&source, FILES).map(|sound| (song, sound));
-                if let Err(e) = asks.send(Ask::Ready(request, wish, ready))
-                    && let Ask::Ready(request, ..) = e.0
-                {
-                    request.reply(Err("The decks stopped. Reopen Decks to continue.".into()));
-                }
+                hand_over(&asks, Ask::Ready(request, wish, ready));
             });
+        }
+        Ask::Ready(request, wish, ready) if request.op == "mixHear" => {
+            let start = ready.as_ref().map_or(Ok(0.0), |(song, _)| place(&request, song));
+            let result = start.and_then(|start| desk.hear(wish, start, ready)).map(Value::Bool);
+            request.reply(result);
         }
         Ask::Ready(request, wish, ready) => {
             let result = deck(&request).and_then(|at| desk.load(at, wish, ready)).map(Value::Bool);

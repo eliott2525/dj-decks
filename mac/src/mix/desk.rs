@@ -2,13 +2,13 @@
 use super::output::{Card, Device, Opened, Outputs, Place, Seen};
 use super::rig::{RATES, Shared, Stage, rig};
 use crate::library::Song;
-use deck_core::{Beats, Loaded, MAX_FRAMES, Press, State, TEMPO_MAX};
+use deck_core::{Beats, Loaded, MAX_FRAMES, Press, State, TEMPO_MAX, Track};
 use deck_decode::Decoding;
 use deck_live::{Nanos, Remote, Report};
 use decks_types::Grid;
 use mixer_core::{Channel, Control, Listen};
 use serde_json::{Value, json};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -19,9 +19,6 @@ const LOOK: Nanos = 500_000_000;
 /// it until the next look. The thread comes by after 100 ms at the latest, so that is 150 ms.
 const SOON_AGAIN: Nanos = 50_000_000;
 
-/// The engine has seen a press after this many blocks. No time would do: some cards take seconds to begin.
-const SOON: u64 = 6;
-
 /// Longer than the fall of the sound before a card stops.
 const FALL: Duration = Duration::from_millis(15);
 
@@ -31,6 +28,9 @@ const NEAR: f64 = deck_core::BEATS_MIN;
 
 pub const NAMES: [&str; 2] = ["A", "B"];
 
+/// The number of the player for a song of the list, after the two decks.
+const LIST: usize = 2;
+
 /// The songs that need a correction from the Prepare view: for each deck the one that it has, and the one that it waits
 /// for.
 #[derive(Default)]
@@ -39,8 +39,42 @@ pub struct Songs {
     pub coming: [Option<String>; 2],
 }
 
-struct Deck {
+/// The presses on their way to one deck, with a number for each.
+struct Presses {
     remote: Remote,
+    /// How many went there. [`Shared::done`] says how many of them have taken effect.
+    sent: u64,
+    /// The number of the last one that can start the deck. Until it has taken effect, the deck may still do so.
+    start: u64,
+}
+
+/// A song of the list in the headphones.
+struct Listed {
+    id: String,
+    /// The rate of its file.
+    rate: f64,
+    /// Where it begins, in seconds.
+    start: f64,
+}
+
+impl Presses {
+    fn press(&mut self, press: Press, when: Nanos) {
+        self.sent += 1;
+        self.remote.press(press, when);
+    }
+
+    fn report(&mut self, now: Nanos) -> Report {
+        self.remote.report(now)
+    }
+
+    /// Whether it plays, or was asked to and may still start. `done` was read before.
+    fn busy(&mut self, done: u64, now: Nanos) -> bool {
+        done < self.start || sounds(&self.remote.report(now))
+    }
+}
+
+struct Deck {
+    remote: Presses,
     on: Option<(Song, Decoding)>,
     /// How many tracks were put on this deck, as the engine counts them.
     loads: u64,
@@ -48,20 +82,26 @@ struct Deck {
     wish: u64,
     /// Its song, while the file opens, with the beats as they were saved last.
     opening: Option<(String, Option<Grid>)>,
-    /// The blocks that were made when Play or Cue was pressed last. Until [`SOON`], the deck may still start.
-    pressed: Option<u64>,
-    /// Where the last click on the overview goes, in frames, and the blocks at that moment.
-    sought: Option<(u64, f64)>,
+    /// Where a new track or the last click on the overview goes, in frames, and the number of its last press.
+    sought: (u64, f64),
     cue: bool,
     bend: bool,
 }
 
 pub struct Desk {
     decks: [Deck; 2],
+    /// The way to the player for a song of the list, what it plays, and how many tracks it has got.
+    list: Presses,
+    listed: Option<Listed>,
+    lists: u64,
+    /// The newest wish to listen. An older one that is ready later is forgotten.
+    listens: Arc<AtomicU64>,
     stage: Arc<Stage>,
     shared: Arc<Shared>,
     outputs: Box<dyn Outputs>,
     card: Option<(Opened, Box<dyn Card>)>,
+    /// The deck whose Echo was switched on last.
+    echoed: usize,
     /// Goes up when an output opens, and after a sleep. What the owner says about an output counts for this number only.
     opened: u64,
     /// The device that the owner chose. `None` is the one that the system uses when an output opens.
@@ -108,6 +148,18 @@ pub fn jumps(beats: f64) -> Option<Vec<f64>> {
     Some(all.into_iter().map(|n| n.copysign(beats)).collect())
 }
 
+/// The mixer takes no other tempo. Twice as fast or half as fast still repeats on the beat.
+fn in_range(mut bpm: f64) -> f64 {
+    let (least, _, most) = Control::Tempo.range();
+    while bpm > f64::from(most) {
+        bpm /= 2.0;
+    }
+    while bpm > 0.0 && bpm < f64::from(least) {
+        bpm *= 2.0;
+    }
+    bpm
+}
+
 /// The length to count beats in: the real one, or more than the file says while it isn't known.
 fn frames(song: &Song, sound: &Decoding) -> u64 {
     let track = &sound.track;
@@ -136,6 +188,13 @@ fn control(name: &str, deck: Channel) -> Option<Control> {
         "high" => Control::High(deck),
         "fader" => Control::Slider(deck),
         "cue" => Control::Cue(deck),
+        "filter" => Control::Filter(deck),
+        "echo" => Control::Echo(deck),
+        "reverb" => Control::Reverb(deck),
+        "echoAmount" => Control::EchoAmount,
+        "echoBeats" => Control::EchoBeats,
+        "reverbAmount" => Control::ReverbAmount,
+        "reverbLength" => Control::ReverbLength,
         "blend" => Control::Blend,
         "phones" => Control::Phones,
         "main" => Control::Main,
@@ -145,33 +204,32 @@ fn control(name: &str, deck: Channel) -> Option<Control> {
 
 impl Desk {
     pub fn new(outputs: Box<dyn Outputs>) -> Self {
-        let ([a, b], rig) = rig(48_000);
+        let ([a, b, list], rig) = rig(48_000);
         let shared = rig.shared();
         // Deck A can be heard as soon as it plays, and deck B waits behind its closed fader.
         shared.turn(Control::Slider(Channel::A), 1.0);
         shared.turn(Control::Main, 1.0);
         shared.turn(Control::Phones, 0.8);
+        // In the middle, an effect is as loud as the track. At 0, its button would do nothing.
+        shared.turn(Control::EchoAmount, 0.5);
+        shared.turn(Control::ReverbAmount, 0.5);
         let now = outputs.now();
-        let deck = |mut remote: Remote| {
+        let deck = |remote: Remote| {
+            let mut remote = Presses { remote, sent: 0, start: 0 };
             remote.press(Press::Quantize(true), now);
-            Deck {
-                remote,
-                on: None,
-                loads: 0,
-                wish: 0,
-                opening: None,
-                pressed: None,
-                sought: None,
-                cue: false,
-                bend: false,
-            }
+            Deck { remote, on: None, loads: 0, wish: 0, opening: None, sought: (0, 0.0), cue: false, bend: false }
         };
         Self {
             decks: [deck(a), deck(b)],
+            list: Presses { remote: list, sent: 0, start: 0 },
+            listed: None,
+            lists: 0,
+            listens: Arc::default(),
             stage: Stage::new(rig),
             shared,
             outputs,
             card: None,
+            echoed: 0,
             opened: 0,
             chosen: None,
             system: None,
@@ -201,13 +259,14 @@ impl Desk {
 
     /// Back to the room alone, as every output begins.
     fn room(&mut self) {
+        self.hush();
         self.shared.set_listen(Listen::Room);
         self.alone = false;
     }
 
     /// Stops the card without a click.
     fn stop(&mut self) -> bool {
-        if self.card.is_some() && self.look() {
+        if self.card.is_some() {
             self.stage.hush();
             self.outputs.rest(FALL);
         }
@@ -296,7 +355,6 @@ impl Desk {
         // What was pressed on the dead output comes first. Otherwise the pause here would undo a pause, and be a start.
         self.stage.settle(now);
         for deck in &mut self.decks {
-            deck.pressed = None;
             if deck.remote.report(now).status.state == State::Playing {
                 deck.remote.press(Press::Play, now);
             }
@@ -305,8 +363,9 @@ impl Desk {
         self.look();
     }
 
-    /// Lets go of everything that only counts while it is held.
+    /// Lets go of everything that only counts while it is held. A song of the list too: nobody would end it.
     pub fn release(&mut self) {
+        self.hush();
         let now = self.outputs.now();
         for deck in &mut self.decks {
             if std::mem::take(&mut deck.cue) {
@@ -318,22 +377,45 @@ impl Desk {
         }
     }
 
-    fn blocks(&self) -> u64 {
-        self.shared.blocks.load(Ordering::Acquire)
-    }
-
-    /// Whether a deck is playing, or was just asked to.
+    /// Whether a deck is playing, or was asked to and may still start.
     fn busy(&mut self, at: usize) -> bool {
         let now = self.outputs.now();
-        let blocks = self.blocks();
-        let deck = &mut self.decks[at];
-        sounds(&deck.remote.report(now)) || deck.pressed.is_some_and(|pressed| blocks < pressed + SOON)
+        let done = self.shared.done(at);
+        self.decks[at].remote.busy(done, now)
     }
 
     fn look(&mut self) -> bool {
-        let sounding = self.busy(0) | self.busy(1);
+        let busy = [self.busy(0), self.busy(1)];
+        self.follow_beat(busy);
+        let list = self.listed.is_some() && self.list.busy(self.shared.done(LIST), self.outputs.now());
+        if !list && self.listed.is_some() {
+            // At its end, the headphones go back to their mix.
+            self.hush();
+        }
+        let sounding = list || busy.contains(&true);
         self.sounding.store(sounding, Ordering::Release);
         sounding
+    }
+
+    /// The echo repeats in time with the deck that goes into it: one whose Echo is on, and that plays or is about to. Of
+    /// two, the one whose Echo was switched on last. When its song has no beats, the other deck counts if it plays.
+    /// Without such a deck the time stays, so what still rings out stays in time.
+    fn follow_beat(&mut self, busy: [bool; 2]) {
+        let on = Channel::ALL.map(|deck| self.shared.value(Control::Echo(deck)) > 0.0);
+        if !on.iter().zip(busy).any(|(on, busy)| *on && busy) {
+            return;
+        }
+        let mut order = [self.echoed, 1 - self.echoed];
+        order.sort_by_key(|at| !on[*at]);
+        let now = self.outputs.now();
+        let bpm = order.into_iter().filter(|at| busy[*at]).find_map(|at| {
+            let deck = &mut self.decks[at];
+            let grid = deck.on.as_ref()?.0.grid?;
+            Some(grid.bpm * (1.0 + deck.remote.report(now).status.tempo))
+        });
+        if let Some(bpm) = bpm {
+            self.shared.turn(Control::Tempo, in_range(bpm) as f32);
+        }
     }
 
     /// After a sleep the rig has already gone back to the room. What was said about the output counts no more either.
@@ -347,6 +429,8 @@ impl Desk {
             self.tell("This computer slept. You hear the room, without Cue.".into());
         }
         self.shared.awake();
+        // The release can have been lost while the computer slept.
+        self.release();
     }
 
     /// A few times each second while a card runs. Says whether it wants to be called again.
@@ -418,15 +502,18 @@ impl Desk {
         let grid = beats(song.grid, &song, &sound);
         deck.remote.press(Press::Load(Loaded { track: sound.track.clone(), beats: grid }), now);
         // The first beat becomes the cue point, as the Prepare view shows it.
-        if let Some(way) = song.grid.and_then(|g| jumps(g.first * g.bpm / 60.0)) {
+        let mut place = 0.0;
+        if let Some((way, first)) = song.grid.and_then(|g| Some((jumps(g.first * g.bpm / 60.0)?, g.first))) {
             for jump in way {
                 deck.remote.press(Press::Jump(jump), now);
             }
             deck.remote.press(Press::CueDown, now);
             deck.remote.press(Press::CueUp, now);
+            place = first * f64::from(sound.track.rate());
         }
         deck.loads += 1;
-        deck.sought = None;
+        // Until then, the report is about the track before.
+        deck.sought = (deck.remote.sent, place);
         self.songs.lock().unwrap().on[at] = Some(song.id.clone());
         deck.on = Some((song, sound));
         // The owner left the Mix view while the file opened. It is on the deck when they come back.
@@ -435,6 +522,89 @@ impl Desk {
             self.look();
         }
         Ok(true)
+    }
+
+    /// Why a song of the list can't be in the headphones now, if so. They need a way of their own: on every other one, the
+    /// room could be connected too.
+    fn no_way(&self) -> Result<(), String> {
+        let device = &self.card.as_ref().ok_or_else(|| self.missing())?.0.device;
+        if self.shared.listen() == Listen::Separate {
+            return Ok(());
+        }
+        Err(match refusal(Listen::Separate, device) {
+            None => "A deck is playing. Pause it, or choose Separate outputs, with your headphones on 3 and 4.".into(),
+            Some(_) => format!(
+                "A deck is playing. Pause it to listen to this song. {} has no outputs 3 and 4 for your headphones.",
+                device.name
+            ),
+        })
+    }
+
+    /// The newest wish to listen, for whoever opens the file.
+    pub fn listens(&self) -> Arc<AtomicU64> {
+        self.listens.clone()
+    }
+
+    /// The owner wants to listen to a song of the list. What they heard before ends here. The number belongs to this wish.
+    pub fn listen(&mut self) -> Result<u64, String> {
+        self.woke();
+        // The plug may have moved since the last look.
+        self.check();
+        self.hush();
+        self.no_way()?;
+        Ok(self.listens.load(Ordering::Acquire))
+    }
+
+    /// The file is open. Plays it from `start`, in seconds, beside the mixer. `false` when a newer wish has replaced this
+    /// one, or the owner has ended it.
+    pub fn hear(&mut self, wish: u64, start: f64, ready: Result<(Song, Decoding), String>) -> Result<bool, String> {
+        self.woke();
+        if self.listens.load(Ordering::Acquire) != wish {
+            return Ok(false);
+        }
+        let (song, sound) = ready?;
+        self.no_way()?;
+        let rate = f64::from(sound.track.rate());
+        if sound.track.len().is_some_and(|len| start * rate >= len as f64) {
+            return Err("Choose a place in the track.".into());
+        }
+        // Count in seconds, and on a long way in minutes: the engine takes no more than 64 presses at once.
+        let bpm = if start > 32.0 * FAR { 1.0 } else { 60.0 };
+        let steps = Some(Grid { bpm, first: 0.0, bar: false });
+        let now = self.outputs.now();
+        self.rest_list(now);
+        self.list.press(Press::Load(Loaded { track: sound.track.clone(), beats: beats(steps, &song, &sound) }), now);
+        self.lists += 1;
+        for jump in jumps(start * bpm / 60.0).unwrap_or_default() {
+            self.list.press(Press::Jump(jump), now);
+        }
+        self.list.press(Press::Play, now);
+        self.list.start = self.list.sent;
+        self.listed = Some(Listed { id: song.id, rate, start });
+        self.shared.set_song(true);
+        self.look();
+        Ok(true)
+    }
+
+    /// Pauses the player of the list, whatever it does. Play would start one that has just ended. After it, a new track can
+    /// start at once: a press of Play for a track that comes onto a playing one doesn't count (rule 22 of the engine).
+    fn rest_list(&mut self, now: Nanos) {
+        self.list.press(Press::CueDown, now);
+        self.list.press(Press::CueUp, now);
+    }
+
+    /// Ends the listening, also one whose file still opens.
+    fn hush(&mut self) {
+        self.listens.fetch_add(1, Ordering::AcqRel);
+        self.shared.set_song(false);
+        if self.listed.take().is_some() {
+            let now = self.outputs.now();
+            self.rest_list(now);
+            // The song leaves memory.
+            let nothing = Loaded { track: Track::from_frames(48_000, &[]), beats: Arc::default() };
+            self.list.press(Press::Load(nothing), now);
+            self.lists += 1;
+        }
     }
 
     /// The beats of a song were corrected in the library. The sound, the place, the cue point and the loop stay. A song
@@ -450,6 +620,7 @@ impl Desk {
                 deck.remote.press(Press::Beats(beats(grid, song, sound)), now);
             }
         }
+        self.look();
     }
 
     pub fn request(&mut self, op: &str, args: &Value, when: Nanos) -> Result<Value, String> {
@@ -502,6 +673,9 @@ impl Desk {
                     }
                     self.alone = true;
                 }
+                if to != Listen::Separate {
+                    self.hush();
+                }
                 self.shared.set_listen(to);
                 Ok(Value::Null)
             }
@@ -509,7 +683,22 @@ impl Desk {
                 let deck = if args["deck"] == 1 { Channel::B } else { Channel::A };
                 let control = control(args["control"].as_str().unwrap_or_default(), deck).ok_or("Unknown control.")?;
                 let (least, _, most) = control.range();
-                self.shared.turn(control, (number(args, "value")? as f32).clamp(least, most));
+                let mut value = (number(args, "value")? as f32).clamp(least, most);
+                if control.is_switch() {
+                    value = value.round();
+                }
+                if let Control::Echo(deck) = control
+                    && value > self.shared.value(control)
+                {
+                    self.echoed = usize::from(deck == Channel::B);
+                }
+                self.shared.turn(control, value);
+                self.look();
+                Ok(Value::Null)
+            }
+            "mixHush" => {
+                self.hush();
+                self.look();
                 Ok(Value::Null)
             }
             "mixPress" => {
@@ -555,7 +744,7 @@ impl Desk {
         let name = args["press"].as_str().unwrap_or_default();
         let missing = self.card.is_none().then(|| self.missing());
         let now = self.outputs.now();
-        let blocks = self.blocks();
+        let done = self.shared.done(at);
         let deck = &mut self.decks[at];
         // These two only end something. They always count.
         match name {
@@ -579,14 +768,10 @@ impl Desk {
         let (song, sound) = deck.on.as_ref().ok_or_else(|| format!("Deck {} has no track.", NAMES[at]))?;
         let playing = sounds(&deck.remote.report(now));
         let press = match name {
-            "play" | "cueDown" => {
-                deck.pressed = Some(blocks);
-                if name == "play" {
-                    Press::Play
-                } else {
-                    deck.cue = true;
-                    Press::CueDown
-                }
+            "play" => Press::Play,
+            "cueDown" => {
+                deck.cue = true;
+                Press::CueDown
             }
             "bend" => {
                 deck.bend = true;
@@ -609,15 +794,13 @@ impl Desk {
                 let end = frames(song, sound).min(sound.track.expected_len().unwrap_or(MAX_FRAMES)) as f64;
                 let rate = f64::from(sound.track.rate());
                 // Two clicks in a row: the second one starts where the first one goes, and not where it began.
-                let sought = deck.sought.filter(|(since, _)| blocks < since + SOON);
-                let from = sought.map_or(status.position, |(_, to)| to);
+                let from = if done < deck.sought.0 { deck.sought.1 } else { status.position };
                 let way = seek(song.grid, from / rate, to, end / rate, playing);
                 let Some(way) = way else { return Ok(()) };
                 let target = from + way * rate;
                 if playing && target + rate > sound.track.decoded() as f64 && sound.track.len().is_none() {
                     return Err("This part of the track is still loading.".into());
                 }
-                deck.sought = Some((blocks, target));
                 let mut send = |press| deck.remote.press(press, when);
                 // A loop would come along.
                 send(Press::LoopExit);
@@ -626,7 +809,8 @@ impl Desk {
                 let mut bpm = song.grid.map_or(60.0, |g| g.bpm);
                 let far = (way * bpm / 60.0).abs() > 32.0 * FAR;
                 if far {
-                    bpm /= FAR;
+                    // Below 1, the engine knows no beats.
+                    bpm = (bpm / FAR).max(1.0);
                 }
                 let other = far || song.grid.is_none();
                 if other {
@@ -639,17 +823,23 @@ impl Desk {
                 if other {
                     send(Press::Beats(beats(song.grid, song, sound)));
                 }
+                deck.sought = (deck.remote.sent, target);
                 return Ok(());
             }
             _ => return Err("Unknown button.".into()),
         };
+        let starts = matches!(press, Press::Play | Press::CueDown);
         deck.remote.press(press, when);
+        if starts {
+            deck.remote.start = deck.remote.sent;
+        }
         self.look();
         Ok(())
     }
 
     /// Everything that the page shows. Times are in seconds.
     pub fn state(&mut self) -> Value {
+        self.look();
         let now = self.outputs.now();
         let mut late = self.shared.late.load(Ordering::Relaxed);
         let decks: Vec<Value> = (0..2)
@@ -699,12 +889,27 @@ impl Desk {
             output
         });
         let listen = name(self.shared.listen());
+        let hear = self.listed.as_ref().map(|listed| {
+            let report = self.list.report(now);
+            let s = report.status;
+            let here = s.track == self.lists;
+            let place = if here && report.heard.track == s.track { report.heard.position } else { s.position };
+            json!({
+                "id": listed.id, "position": if here { place / listed.rate } else { listed.start },
+                "speed": if here { s.speed } else { 0.0 },
+            })
+        });
         json!({
+            "hear": hear,
             "open": self.open, "decks": decks, "output": output, "trouble": self.trouble, "follows": self.chosen.is_none(),
             "listen": listen, "note": {"number": self.note.0, "text": self.note.1},
             "controls": {
                 "gain": both(Control::Gain), "low": both(Control::Low), "mid": both(Control::Mid),
                 "high": both(Control::High), "fader": both(Control::Slider), "cue": both(Control::Cue),
+                "filter": both(Control::Filter), "echo": both(Control::Echo), "reverb": both(Control::Reverb),
+                "echoAmount": value(Control::EchoAmount), "echoBeats": value(Control::EchoBeats),
+                "reverbAmount": value(Control::ReverbAmount), "reverbLength": value(Control::ReverbLength),
+                "echoTempo": value(Control::Tempo),
                 "blend": value(Control::Blend), "phones": value(Control::Phones), "main": value(Control::Main),
             },
             "meters": {

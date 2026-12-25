@@ -14,6 +14,8 @@ bash tests/try.sh /tmp/decks-window
 
 Then open `/tmp/decks-window/index.html`. [A pretend program](../tests/pretend.js) answers, with 5,000 invented songs and no sound. Songs 4 to 9 are the awkward ones: no beats, no key, a very long title, a missing file, and two that aren't prepared yet. `?songs=0` starts empty. In a test, `pretend.asks` has every message that the window sent, `pretend.slow` makes the answers late, and `pretend.desk` is the state of the decks.
 
+The tests of each part are one file in [tests/page](../tests/page/hand.py), which belongs to the same owner as the part: `songs.py`, `decks.py` and so on. Push a commit to `export-check/page/<part>`, and GitHub runs all of them in Chromium and WebKit, without Rust.
+
 ## Parts
 
 | Part | Files |
@@ -45,7 +47,7 @@ A part makes its own elements, in its own place, and never touches those of anot
 
 - `app.load(deck, id)`, `app.press(deck, press, value, event)`, `app.turn(control, deck, value)`.
 - `app.change(op, args)` for every correction, playlist and undo. One after the other, and quitting waits for them.
-- `app.hear(id, start)` and `app.hush()`: a short listen to a song of the list. `app.hearing` is `{id, time}` or null.
+- `app.hear(id, start)` and `app.hush()`: a short listen to a song of the list. `app.hearing` is `{id, time}` or null. While a deck plays, it is in the headphones, or refused when they have no outputs of their own.
 - `app.browse(key)`, `app.show(view)`, `app.refresh()`, `app.say(words)`, `app.call(op, args)`.
 - `app.carry(event, {ids, items, from, label})` at a `pointerdown` takes songs into the hand. `app.receive(element, {over, leave, drop})` makes a place for them.
 - `app.control(show, send)` for a knob or fader: the hand always wins against an older answer.
@@ -53,10 +55,3 @@ A part makes its own elements, in its own place, and never touches those of anot
 **What changed: `app.on(what, fn)`**
 
 `songs`, `song` (id), `playlists`, `open`, `view`, `decks` (another song on a deck), `state` (30 times a second, with the time of the question), `frame` (each picture), `wave` (id), `cover` (id), `hearing`, `progress`, `listening`, `ready`, `closing`.
-
-## Agreed, and not in the program yet
-
-The pretend program has the first line already. When the real one has it, it moves to [BRIDGE.md](../BRIDGE.md).
-
-- `mixTurn` also takes `filter` (deck, from -1 to 1, 0 is off), `echo` and `reverb` (deck, 0 or 1), and without a deck `echoAmount`, `reverbAmount` and `reverbLength` (0 to 1) and `echoBeats` (1/16 to 4). `mixState.controls` has the same names. The program takes the tempo of the echo from the decks by itself.
-- `mixHear {id, start}` plays a song of the list in the headphones while a deck plays, and `mixHush` ends it. It refuses with a reason when the headphones have no way of their own, so it can never reach the room. `mixState.hear` is null or `{id, position, speed}`. `app.hear` uses it, so no other part changes.

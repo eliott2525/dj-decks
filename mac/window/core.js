@@ -21,6 +21,12 @@ const app = (() => {
     // The deck that the keys work on.
     active: 0,
     state: null, decks: [null, null],
+    // The song that is on its way to each deck, by id.
+    loading: [null, null],
+    // The decks don't answer, so what the window shows of them can be old.
+    stale: false,
+    // Why the library couldn't be read, or null.
+    failed: null,
     ready: false, closing: false,
     now, clamp,
   }
@@ -41,7 +47,8 @@ const app = (() => {
     box.textContent = words
     box.hidden = !words
     clearTimeout(quiet)
-    quiet = setTimeout(() => { box.hidden = true }, 4000)
+    // Long enough to read it.
+    quiet = setTimeout(() => { box.hidden = true }, Math.max(4000, 70 * (words?.length ?? 0)))
   }
 
   app.element = (html, parent) => {
@@ -66,21 +73,35 @@ const app = (() => {
     app.playlists = answer.playlists
     app.deleted = answer.deleted
     app.canUndo = answer.canUndo
-    if (app.open !== 'all' && !app.playlist()) app.open = 'all'
+    const gone = app.open !== 'all' && !app.playlist()
+    if (gone) app.open = 'all'
     app.tell('playlists')
+    if (gone) app.tell('open')
   }
 
   app.playlist = (key = app.open) => app.playlists.find(one => one.key === key)
 
+  // The program answers a list, a change and its news about single songs in one line. So whatever comes after this answer
+  // is newer than it, and a song that the page doesn't know yet is in the next list.
   app.refresh = async () => {
-    const answer = await app.call('list')
+    let answer
+    try { answer = await app.call('list') } catch (error) {
+      app.failed = error.message
+      app.tell('songs')
+      throw error
+    }
+    app.failed = null
     app.songs = new Map(answer.tracks.map(song => [song.id, song]))
     app.folders = answer.folders
     app.model = answer.model
+    app.playlists = answer.playlists
     app.waves.again()
     app.covers.again()
     app.tell('songs')
     takeLists(answer)
+    if (app.ready) return
+    app.ready = true
+    app.tell('ready')
   }
 
   app.browse = key => {
@@ -90,7 +111,9 @@ const app = (() => {
 
   app.show = view => {
     app.view = view
-    document.body.className = view
+    // Other parts have classes there too.
+    document.body.classList.remove('one', 'two', 'music')
+    document.body.classList.add(view)
     app.tell('view')
   }
 
@@ -98,7 +121,12 @@ const app = (() => {
   // turn comes, after the changes before it, and gives nothing when there is nothing left to do.
   let work = Promise.resolve(), unsaved = null
   app.change = (op, args) => {
-    if (app.closing) return Promise.reject(Error('Decks is closing.'))
+    if (app.closing) {
+      const late = Promise.reject(Error('Decks is closing.'))
+      // Whoever doesn't listen to it has done nothing wrong.
+      late.catch(() => {})
+      return late
+    }
     const done = work.then(async () => {
       const wanted = typeof args === 'function' ? args() : args
       if (!wanted) return null
@@ -148,7 +176,11 @@ const app = (() => {
       forget(key)
       kept.set(key, found)
       bytes += found.data?.length || 0
-      while (kept.size > most || (bytes > capacity && kept.size > 1)) forget(kept.keys().next().value)
+      for (const old of [...kept.keys()]) {
+        if (kept.size <= most && bytes <= capacity) break
+        // What somebody shows stays. It would be asked again at once, and push out the next one, without an end.
+        if (![...wants.values()].some(set => set.has(old))) forget(old)
+      }
       app.tell(what, key)
       pump()
     }
@@ -198,7 +230,7 @@ const app = (() => {
   /* ---------- the decks ---------- */
 
   const motion = [0, 1].map(() => ({ at: 0, place: 0, speed: 0 }))
-  let asking = null, timer = 0, noteSeen = null, answered = 0
+  let asking = null, following = null, timer = 0, noteSeen = null, answered = 0, trouble = ''
 
   // Where a deck is heard at this moment. The program's place belongs to a moment that has passed, so go on from there
   // with its speed.
@@ -240,22 +272,42 @@ const app = (() => {
     app.tell('state', asked)
   }
 
-  // One question at a time, 30 in a second.
-  app.ask = () => asking ??= (async () => {
+  async function look() {
     clearTimeout(timer)
     const asked = now()
     let rest = 0
-    try { takeState(await app.call('mixState'), asked) } catch { rest = 1000 }
+    try {
+      const state = await app.call('mixState')
+      trouble = ''
+      takeState(state, asked)
+    } catch (error) {
+      trouble = error.message
+      rest = 1000
+    }
     asking = null
     if (!app.closing) timer = setTimeout(app.ask, Math.max(0, rest || (document.hidden ? 500 : 33) - (now() - asked)))
-  })()
+  }
+
+  // One question at a time, 30 in a second. The answer to one that has left already can be older than the hand. So who
+  // asks meanwhile gets the next one.
+  app.ask = () => {
+    if (!asking) return asking = look()
+    return following ??= asking.then(() => {
+      following = null
+      return app.ask()
+    })
+  }
 
   app.press = (deck, press, value, event) => {
     app.active = deck
-    // The list and the decks never sound together.
-    if (press === 'play' || press === 'cueDown') app.hush()
+    // The list and the decks never sound together in the room. In the headphones they do.
+    if (press === 'play' || press === 'cueDown') decks.player.stop()
+    // What the hand turned before comes first.
+    app.flush()
     const age = event ? clamp(now() - event.timeStamp, 0, 100) : 0
-    return app.call('mixPress', { deck, press, value, age }).then(app.ask, error => app.say(error.message))
+    // A tempo slider presses often, and its control knows where the hand is.
+    return app.call('mixPress', { deck, press, value, age })
+      .then(() => press === 'tempo' ? undefined : app.ask(), error => app.say(error.message))
   }
 
   // Only the newest place of a control counts, so at most one message leaves for each frame.
@@ -266,27 +318,89 @@ const app = (() => {
     turns.clear()
   }
 
+  const wishes = [0, 0]
   app.load = async (deck, id) => {
+    const wish = ++wishes[deck], newest = () => wish === wishes[deck]
     app.active = deck
+    app.loading[deck] = id
+    app.tell('loading', deck)
     try {
       if (!app.state?.open) await app.call('mixOpen')
-      await app.call('mixLoad', { deck, id })
+      if (newest()) await app.call('mixLoad', { deck, id })
     } catch (error) {
-      app.say((app.songs.get(id)?.title ?? 'This song') + ': ' + error.message)
+      // The hand has chosen another song meanwhile. A deck that plays says so by itself, about any song.
+      const title = app.songs.get(id)?.title ?? 'This song'
+      if (newest()) app.say(app.decks[deck]?.busy ? error.message : title + ': ' + error.message)
     }
-    return app.ask()
+    await app.ask()
+    if (!newest()) return
+    app.loading[deck] = null
+    app.tell('loading', deck)
   }
 
   // A short listen to a song of the list, from `start` or from its first beat. `app.hearing` is {id, time} meanwhile.
+  // While a deck plays, the song is in the headphones and never in the room: the program refuses when they have no way of
+  // their own. `beside` is that listen, and `since` is when the program began with it.
   app.hearing = null
+  let beside = null, hears = 0
+
   app.hear = async (id, start) => {
     const song = app.songs.get(id)
     if (!song) return
-    if (app.decks.some(on => on?.busy)) return app.say('A deck is playing. Pause it to listen to a song of the list.')
-    try { await decks.player.play(id, start ?? song.grid?.first ?? 0, song.seconds, false) }
-    catch (error) { app.say(error.message) }
+    const wish = ++hears, from = start ?? song.grid?.first ?? 0
+    try {
+      if (!app.decks.some(on => on?.busy)) {
+        // The program lets nobody else play until this one has ended.
+        if (beside) await leave()
+        if (wish === hears) await decks.player.play(id, from, song.seconds, false)
+        return
+      }
+      decks.player.stop()
+      beside = { id, since: Infinity }
+      const began = await app.call('mixHear', { id, start: from })
+      if (wish !== hears) return
+      if (began) beside.since = now()
+      else ended()
+    } catch (error) {
+      if (wish !== hears) return
+      ended()
+      app.say(error.message)
+    }
   }
-  app.hush = () => decks.player.stop()
+
+  app.hush = () => {
+    hears++
+    decks.player.stop()
+    if (beside) leave()
+  }
+
+  function leave() {
+    ended()
+    return app.call('mixHush').catch(() => {})
+  }
+
+  function ended() {
+    beside = null
+    if (!app.hearing) return
+    app.hearing = null
+    app.tell('hearing')
+  }
+
+  // Only an answer to a question that is newer than the listen knows it.
+  app.on('state', asked => {
+    if (!beside || asked < beside.since) return
+    const { hear } = app.state
+    if (hear?.id !== beside.id) return ended()
+    beside.at = now()
+    beside.place = hear.position + hear.speed * (beside.at - asked) / 2000
+    beside.speed = hear.speed
+  })
+  app.on('frame', at => {
+    if (!beside?.at) return
+    app.hearing = { id: beside.id, time: beside.place + beside.speed * Math.min(at - beside.at, SILENT) / 1000 }
+    app.tell('hearing')
+  })
+  addEventListener('decks-audio-error', event => app.say(event.detail))
 
   // A control shows the hand at once. The answers count again when they are newer than the hand.
   app.control = (show, send) => {
@@ -300,10 +414,22 @@ const app = (() => {
 
   function frame() {
     app.flush()
-    app.stale = !!app.state && now() - answered > 2 * SILENT
+    const stale = !!app.state && !app.closing && now() - answered > 2 * SILENT
+    if (stale !== app.stale) {
+      app.stale = stale
+      app.say(stale ? trouble || 'The decks don’t answer. What you see of them may be old. If it stays like this, quit Decks and open it again.' : '')
+      app.tell('stale')
+    }
     app.tell('frame', now())
     requestAnimationFrame(frame)
   }
+
+  // Nothing is drawn while nobody looks, and the clocks of the page go slowly.
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) return app.flush()
+    answered = now()
+    app.ask()
+  })
 
   /* ---------- begin and end ---------- */
 
@@ -325,14 +451,14 @@ const app = (() => {
       app.tell('hearing')
     })
     requestAnimationFrame(frame)
-    try { await app.refresh() } catch (error) { app.say(error.message) }
-    app.ready = true
-    app.tell('ready')
-    try { await app.call('mixOpen') } catch (error) { app.say(error.message) }
-    app.ask()
+    // WebKit can start this page again while the decks play on. So they come first, and a long list can't hold them up.
+    // The first look also comes before the output opens, which can have something to say.
+    app.ask().then(() => app.call('mixOpen')).then(app.ask, error => app.say(error.message))
+    await app.refresh().catch(error => app.say(error.message))
   }
 
-  // The window waits for this before it closes. A part that still has something to save listens to 'closing'.
+  // The window waits for this before it closes. A part that still has something to save, such as a name that is being
+  // typed, listens to 'closing' and calls `app.change` at once.
   let leaving = null
   window.decksBeforeQuit = () => leaving ??= (async () => {
     app.tell('closing')

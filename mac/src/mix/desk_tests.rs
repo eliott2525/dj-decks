@@ -5,7 +5,7 @@ use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
 use std::fs;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU32, AtomicU64};
+use std::sync::atomic::AtomicU32;
 
 const RATE: usize = 44_100;
 const BLOCK: usize = 256;
@@ -1013,6 +1013,15 @@ mod attack;
 
 #[path = "pull_the_cable.rs"]
 mod pull_the_cable;
+
+#[path = "waits_tests.rs"]
+mod waits;
+
+#[path = "effects_tests.rs"]
+mod effects;
+
+#[path = "list_tests.rs"]
+mod list;
 
 /// The outputs of the Mac, with a pretend CoreAudio below them.
 #[cfg(target_os = "linux")]
