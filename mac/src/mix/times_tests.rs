@@ -133,6 +133,24 @@ fn i1_each_late_block_counts_once_and_says_why() {
     let state = t.desk.state();
     near(&state["slowest"], 6.3 / 5.333_333);
     near(&state["recent"], 0.4 / 5.333_333);
+
+    // All of these came while the deck played. One in silence is late, and no gap in the music. That is so as well when
+    // nobody looked before the next Play.
+    assert_eq!((&state["late"], &state["times"]["whilePlaying"]), (&json!(5), &json!(5)));
+    t.press(0, "play", Value::Null);
+    for _ in 0..50 {
+        clock.block(&mut t, 0, usual);
+    }
+    clock.block(&mut t, 0, [6 * MS, 0, 0, 0]);
+    let state = t.desk.state();
+    assert_eq!((&state["late"], &state["times"]["whilePlaying"]), (&json!(6), &json!(5)));
+    let (_, stage) = t.bench.runs.lock().unwrap().clone().unwrap();
+    let (looks, now) = (Cell::new(0), t.bench.now());
+    let slow = || now + 7 * MS * u64::from(looks.replace(looks.get() + 1) > 0);
+    stage.fill(&mut [0.0; 1024], 4, false, None, slow);
+    t.press(0, "play", Value::Null);
+    let state = t.desk.state();
+    assert_eq!((&state["late"], &state["times"]["whilePlaying"]), (&json!(7), &json!(5)));
 }
 
 /// Any block, any rate, and faults at any time. The truth is known, because the test makes them.
