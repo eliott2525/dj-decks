@@ -39,13 +39,36 @@ jobs:
     runs-on: ubuntu-24.04
     # It has both browsers.
     container: mcr.microsoft.com/playwright/python:v1.56.0-noble
-    timeout-minutes: 8
+    timeout-minutes: ${{ startsWith(github.ref, 'refs/heads/export-check/page/break-hands') && 20 || 8 }}
     steps:
       - uses: actions/checkout@v5
       - run: pip install --quiet --break-system-packages playwright==1.56.0 && mkdir -p shots
-      - run: tests/page/beside.sh ${{ matrix.third }}/3
+      - if: ${{ !startsWith(github.ref, 'refs/heads/export-check/page/break-hands') }}
+        run: tests/page/beside.sh ${{ matrix.third }}/3
         env:
           DECKS_PICTURES: shots
+      - name: Fast hands, slow answers, awkward songs, and quitting
+        if: ${{ !cancelled() }}
+        # It says what is broken in every part. Only its own branch fails for it, and it never uses up the time of the others.
+        continue-on-error: ${{ !startsWith(github.ref, 'refs/heads/export-check/page/break-hands') }}
+        timeout-minutes: ${{ startsWith(github.ref, 'refs/heads/export-check/page/break-hands') && 14 || 2 }}
+        env:
+          SEEDS: ${{ startsWith(github.ref, 'refs/heads/export-check/page/break-hands') && '1-24' || '1-3' }}
+          THIRD: ${{ matrix.third }}/3
+        shell: bash
+        run: |
+          failed=0
+          # The branch export-check/page/break-hands-all looks at every pushed part instead of this commit.
+          if [[ $GITHUB_REF_NAME == */break-hands-all ]]; then
+            git config --global --add safe.directory "$GITHUB_WORKSPACE"
+            # With their history, because the last look is at all parts merged in one window.
+            git fetch -q --unshallow origin '+refs/heads/t3/mac-*:refs/remotes/origin/t3/mac-*'
+            python3 -B -u tests/break_hands.py --ref all --part $THIRD --seeds 1-3 || failed=1
+          else
+            python3 -B -u tests/break_hands.py --part $THIRD --seeds $SEEDS --shots shots || failed=1
+            [[ $GITHUB_REF_NAME != */page/break-hands ]] || python3 -B -u tests/break_hands.py --only self --part $THIRD || failed=1
+          fi
+          exit $failed
       - uses: actions/upload-artifact@v4
         if: ${{ !cancelled() }}
         with:
@@ -135,6 +158,19 @@ jobs:
           echo "DECK_PLAY=$(realpath ../engine/target/debug/deck-play)" >> "$GITHUB_ENV"
           echo "DECK_SCREEN=$(realpath ../screen/target/debug/deck-screen)" >> "$GITHUB_ENV"
       # Each one also runs when another one failed, so that one run says everything.
+      - name: Fast hands on the new window with the real program, which is killed and quits at bad moments
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        timeout-minutes: 8
+        # It says what is broken in the window. Only its own branch fails for it.
+        continue-on-error: ${{ !startsWith(github.ref, 'refs/heads/export-check/window/break-hands') }}
+        run: |
+          for browser in chromium webkit; do
+            python -u tests/break_hands.py --only real --browser $browser --seeds 1-4 --pages 2 > "$RUNNER_TEMP/$browser.txt" 2>&1 &
+          done
+          failed=0
+          for job in $(jobs -p); do wait $job || failed=1; done
+          cat "$RUNNER_TEMP/chromium.txt" "$RUNNER_TEMP/webkit.txt"
+          exit $failed
       - name: The page with a pretend library
         run: python -u tests/list.py
       - name: Look, listen and correct in the moving waveform
