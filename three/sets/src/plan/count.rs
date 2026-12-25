@@ -137,6 +137,13 @@ fn moments(
         let ends = plan.failures.iter().filter(|f| f.what == what && *f != failure).map(|f| f.at + f.lasts);
         ends.into_iter().any(|end| end - before <= at && at <= end + after)
     };
+    // The hand lets go when its player fails, at the very same moment.
+    let scratches = |on: Channel| {
+        let steps = plan.lives[place(on)].iter().flat_map(|life| &life.steps);
+        steps.into_iter().any(
+            |step| matches!(step.what, super::Do::Scratch(lasts, ..) if step.at <= at && at <= step.at + lasts + 1e-5),
+        )
+    };
     let mixer = What::Crash(Who::Mixer);
     let rings = |control, value| matches!(control, Control::Echo(_) | Control::Reverb(_)) && value == 0.0;
     let echo_on = |on| world.knob(Control::Echo(on)) + world.knob(Control::Reverb(on)) > 0.0;
@@ -156,7 +163,7 @@ fn moments(
         any(&|on| {
             deck(on).is_some_and(|deck| deck.sounds() && deck.looping.is_some_and(|l| l.long < deck.gap() * 0.124))
         }),
-        any(&|on| deck(on).is_some_and(|deck| deck.scratched())),
+        any(&scratches),
         any(&|on| !room(on) && world.knob(Control::Cue(on)) > 0.0 && deck(on).is_some_and(|deck| deck.sounds())),
         turned(-1.5, 0.0, &rings)
             || turned(

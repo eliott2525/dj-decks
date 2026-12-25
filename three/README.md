@@ -100,6 +100,7 @@ On GitHub's shared computers, on Linux and on Linux ARM, three times each. All 3
 | How soon is everything there again after a repair? | After 0.10 s at most |
 | How much of a processor do they need? | A player 1.2 to 2.5%, the mixer 5 to 8% |
 | How much memory does the mixer need? | 4.7 MB, from the first minute to the last |
+| How often did the shared computer cost the card a block? | 27 times in another hour of the same six sets. Each time a thread of the mixer had waited at least 2.5 ms for a processor, or one of our small processes 2.9 ms. A block lasts 2.7 ms |
 | What if the disk is full? | The mixer plays on. An older version ended at its next line. A player plays to its end and then says that its report is lost. Only one that is started when there is no room for a new file refuses to start |
 
 Six faults were planted to see whether the demonstration finds them, and it found all of them: a player that waits for the mixer, a player that loses one block in 1,000, a mixer that doesn't ask for its controls, a cable of A that takes B along, a closed slider that is a little open, and one changed bit. At first it missed the third one. That is why the mixer now also freezes for only 0.15 s.

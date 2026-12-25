@@ -532,11 +532,12 @@ impl Dj {
         let deck = self.deck(on);
         let real = 60.0 / deck.heard_bpm();
         let many = if deck.left() > 24.0 * real { 16.0 } else { 4.0 };
-        let end = deck.next(many, now + 1.5);
+        // At the end of a phrase, or when the song itself is over.
+        let end = deck.next(many, now + 1.5).min(now + (deck.left() - 0.2).max(0.8));
         c.turn(now + 0.2, Control::EchoBeats, 0.5);
         c.turn(now + 0.3, Control::Tempo, deck.heard_bpm() as f32);
         self.knob(&mut c, now + 0.4, (0.2, 0.5), Control::EchoAmount, 0.5);
-        c.turn(end - 1.5 * real, Control::Echo(on), 1.0);
+        c.turn((end - 1.5 * real).max(now + 0.4), Control::Echo(on), 1.0);
         let down = end - self.dice.between(0.05, 0.2);
         c.hand(&mut self.dice, down, end - down, Control::Slider(on), 0.0);
         c.moment(end + self.dice.between(0.0, 0.3), Moment::EchoTail, on);

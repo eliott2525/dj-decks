@@ -3,7 +3,7 @@
 use deck_sets::plan::count::{KINDS, MOMENTS, count};
 use deck_sets::plan::follow::Event;
 use deck_sets::plan::world::{World, apart, silences};
-use deck_sets::plan::{Do, Failure, Plan, Trouble, What, Who};
+use deck_sets::plan::{Do, Failure, Plan, Step, Trouble, What, Who};
 use mixer_core::{Channel, Control};
 use std::collections::{BTreeMap, HashSet};
 use std::sync::Mutex;
@@ -214,7 +214,14 @@ fn room(plan: &Plan, found: &mut Vec<String>) {
             // A deck that stood still is late, until the DJ has heard it and put it right. A player that crashed can be
             // back before anybody has seen it: then it gets a press or two that were meant for the song before.
             let reason = plan.failures.iter().filter(|f| f.at <= since + 0.05).any(|f| match f.what {
-                What::Freeze(Who::Player(_)) => now < end(f) + 25.0,
+                What::Freeze(Who::Player(_)) => {
+                    // While the mixer is silent too, nobody can hear it.
+                    let silent = plan
+                        .failures
+                        .iter()
+                        .filter(|m| m.at >= f.at && silences(m.what, Channel::A) && silences(m.what, Channel::B));
+                    now < silent.fold(end(f) + 25.0, |until, m| if m.at < until { until + m.lasts } else { until })
+                }
                 What::Crash(Who::Player(_)) => now < f.at + 5.0,
                 _ => false,
             });
@@ -413,5 +420,27 @@ fn planted_mistakes_are_found() {
         late.for_each(|t| t.value = 0.0);
     };
     says(&closed, "for no reason");
+    // The deck of the first song is A or B, and it plays 30 s later.
+    let load = |p: &mut Plan| {
+        for (n, on) in Channel::ALL.into_iter().enumerate() {
+            let song = p.songs.iter().position(|song| song.on == on).unwrap();
+            let life = &mut p.lives[n][0];
+            let next = life.steps.partition_point(|step| step.at < 30.0);
+            life.steps.insert(next, Step { at: 30.0, what: Do::Load(song) });
+        }
+    };
+    says(&load, "while the room hears");
+    let strange =
+        |p: &mut Plan| p.lives[0][0].steps[0].what = Do::Load(p.songs.iter().position(|s| s.on == Channel::B).unwrap());
+    says(&strange, "from the stick of the other one");
+    says(&|p| p.lives[1][0].until += 1.0, "for no reason");
+    let at = plan.turns[300].at;
+    says(&|p| p.turns[300..600].iter_mut().for_each(|t| t.at = at), "more than 256 turns");
+    // Whatever is pressed then, the player stands still, or its stick is gone.
+    let fails = |what: What| {
+        move |p: &mut Plan| p.failures.insert(0, Failure { at: 0.0, lasts: 900.0, what, moment: String::new() })
+    };
+    says(&fails(What::Freeze(Who::Player(Channel::A))), "stands still and gets");
+    says(&fails(What::Stick(Channel::B)), "without its stick");
     says(&|p| p.songs[3].bpm *= 1.0002, "ms apart");
 }

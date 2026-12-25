@@ -40,14 +40,13 @@ fn way(plan: &Plan, on: Channel, life: &Life) -> Way {
 /// A press counts so much later than it is pressed, on both decks (rule 2 of `engine/SPEC.md`).
 const LATER: f64 = 0.0064;
 
-/// Where the real decks are not where the plan says, some moments after each press.
-fn wrong(seed: u64, minutes: f64, trouble: Trouble) -> Vec<String> {
-    let plan = Plan::make(seed, minutes, trouble);
+/// Where the decks that get the buttons of `real` are not where `plan` says, some moments after each press.
+fn wrong(plan: &Plan, real: &Plan) -> Vec<String> {
+    let seed = plan.seed;
     let ways: Vec<Vec<Way>> = std::thread::scope(|scope| {
         let threads = Channel::ALL.map(|on| {
-            let plan = &plan;
             scope.spawn(move || {
-                plan.lives[usize::from(on == Channel::B)].iter().map(|life| way(plan, on, life)).collect()
+                real.lives[usize::from(on == Channel::B)].iter().map(|life| way(real, on, life)).collect()
             })
         });
         threads.into_iter().map(|thread| thread.join().unwrap()).collect()
@@ -109,10 +108,25 @@ fn the_real_decks_are_where_the_plan_says() {
     ];
     let more: u64 = std::env::var("PLAN_SEEDS").ok().and_then(|n| n.parse().ok()).unwrap_or(0);
     let wrong: Vec<String> = std::thread::scope(|scope| {
-        let sets =
-            sets.into_iter().zip(1..).map(|(trouble, seed)| scope.spawn(move || wrong(seed + more, 10.0, trouble)));
+        let sets = sets.into_iter().zip(1..).map(|(trouble, seed)| {
+            scope.spawn(move || {
+                let plan = Plan::make(seed + more, 10.0, trouble);
+                wrong(&plan, &plan)
+            })
+        });
         let sets: Vec<_> = sets.collect();
         sets.into_iter().flat_map(|set| set.join().unwrap()).collect()
     });
     assert!(wrong.is_empty(), "{} times\n{}", wrong.len(), wrong[..wrong.len().min(20)].join("\n"));
+}
+
+/// A single press that comes 5 ms late is seen.
+#[test]
+fn a_late_press_is_seen() {
+    let plan = Plan::make(1, 4.0, Trouble::None);
+    let mut real = plan.clone();
+    let play = real.lives.iter_mut().flat_map(|lives| &mut lives[0].steps).find(|step| step.what == Do::Play);
+    play.unwrap().at += 0.005;
+    let wrong = wrong(&plan, &real);
+    assert!(wrong.first().is_some_and(|w| w.contains("A is -4.98 ms off")), "{wrong:?}");
 }
