@@ -133,14 +133,15 @@ def test_what_is_shown_is_asked_once(page):
     page.evaluate("""() => {
         // Each one is so large that only a few fit.
         pretend.answers.wave = () => ({ rate: 150, data: btoa('x'.repeat(6e6)) })
-        app.waves.want('list', Array.from({ length: 12 }, (_, n) => String(100 + n)))
+        app.waves.want('test', Array.from({ length: 12 }, (_, n) => String(100 + n)))
     }""")
     until(page, 'app.waves.get("111")?.data')
     page.wait_for_timeout(500)
-    songs = [one['id'] for one in asked(page, 'wave')]
+    # The list asks for its own rows too.
+    songs = [one['id'] for one in asked(page, 'wave') if int(one['id']) >= 100]
     assert sorted(songs) == [str(100 + n) for n in range(12)], songs
     # The next ones push out what nobody shows any more.
-    page.evaluate('app.waves.want("list", ["200"])')
+    page.evaluate('app.waves.want("test", ["200"])')
     until(page, 'app.waves.get("200")?.data')
     assert page.evaluate('Array.from({ length: 12 }, (_, n) => app.waves.get(String(100 + n))).filter(Boolean).length') < 6
 
