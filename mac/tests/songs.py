@@ -123,13 +123,13 @@ async def run(browser):
         await loc('#listMenu').get_by_text('New playlist').click()
         await keys.type('Warm-up')
         await keys.press('Enter')
-        warm = loc('#lists button', has_text='Warm-up')
+        warm = loc('#lists').get_by_text('Warm-up', exact=True)
         await expect(warm).to_be_visible()
         await row('Cœur').locator('b').click()
         await row('Kilo').locator('b').click(modifiers=['Meta'])
         await row('Lima').locator('b').click(modifiers=['Meta'])
         await w.carry(row('Kilo'), warm, .5)
-        await expect(warm).to_contain_text('4')
+        await w.until('() => app.playlists.find(one => one.name === "Warm-up").ids.length === 4')
         await warm.click()
         await w.shows('Fjord', 'Cœur', 'Kilo', 'Lima')
         # The order by hand: with the mouse, and with keys that are faster than the program.
@@ -149,11 +149,12 @@ async def run(browser):
         await w.shows('Kilo', 'Cœur', 'Lima')
 
         # The search inside a playlist, and in all music.
+        await keys.press('Meta+f')
         await keys.type('coe')
         await w.shows('Cœur')
         await keys.press('Escape')
         await w.shows('Kilo', 'Cœur', 'Lima')
-        await loc('#lists button', has_text='All music').click()
+        await loc('#lists').get_by_text('All music', exact=True).click()
         await keys.press('Meta+f')
         await keys.type('strasse')
         await w.shows('Straße')
@@ -197,7 +198,7 @@ async def run(browser):
             context.drawImage(image, 0, 0, 1, 1)
             return [...context.getImageData(0, 0, 1, 1).data.slice(0, 3)].join() === '%s' }''' % ','.join(map(str, new)))
         shown = time.monotonic() - begun
-        await w.loc('#lists button', has_text='Warm-up').click()
+        await w.loc('#lists').get_by_text('Warm-up', exact=True).click()
         await w.shows('Kilo', 'Cœur', 'Lima')
         await w.quit()
         print(f'{browser.browser_type.name}: the list, the wall, five orders, a playlist by hand, the search, a listen, a kill, '

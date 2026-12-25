@@ -23,8 +23,12 @@ def chosen(page):
         .map(one => one.getAttribute('aria-posinset') - 1).sort((a, b) => a - b)''')
 
 
+def in_sidebar(page, name):
+    return page.locator('#lists').get_by_text(name, exact=True)
+
+
 def open_list(page, name, count):
-    page.locator('#lists button', has_text=name).click()
+    in_sidebar(page, name).click()
     expect(page.locator('#bar h1')).to_have_text(name)
     expect(page.locator('#count')).to_contain_text(f'{count} song')
 
@@ -155,12 +159,13 @@ def test_the_songs_to_check(page):
 
 def test_each_row_has_the_bars_of_its_own_song(page):
     page.locator('#screens button', has_text='Library').click()
-    drawn = '''() => { for (const cell of document.querySelectorAll('.row:not([hidden])')) {
+    drawn = '''async () => { for (const cell of document.querySelectorAll('.row:not([hidden])')) {
           const song = app.songs.get(cell.cell.id), wave = app.waves.get(cell.cell.id)
           if (song.waiting === 'analysis') continue
           if (!wave?.data || cell.cell.canvas.style.visibility) return false
           const own = document.createElement('canvas'); own.style.cssText = `width:${cell.cell.canvas.clientWidth}px;height:28px;position:fixed;--bar:#bcbcc2`
           document.body.append(own); waves.bars(own, wave)
+          await new Promise(done => setTimeout(done))
           const same = own.toDataURL() === cell.cell.canvas.toDataURL(); own.remove()
           if (!same) return false
         } return true }'''
@@ -184,7 +189,7 @@ def test_several_songs_are_chosen_and_go_into_a_playlist_together(page):
     expect(page.locator('#count')).to_have_text('4 of 5,000 chosen')
     before = playlist(page, 'Closing')
     box = row(page, 4).bounding_box()
-    target = page.locator('#lists button', has_text='Closing').bounding_box()
+    target = in_sidebar(page, 'Closing').bounding_box()
     page.mouse.move(box['x'] + 200, box['y'] + 20)
     page.mouse.down()
     page.mouse.move(box['x'] + 150, box['y'] + 40, steps=4)
@@ -259,10 +264,10 @@ def test_the_search_finds_and_forgets(page):
 
 def test_typing_goes_into_the_search_and_return_takes_the_song(page):
     row(page, 3).click(position={'x': 200, 'y': 20})
-    page.keyboard.type('granite')
-    expect(page.locator('#search')).to_have_value('granite')
+    page.keyboard.type('paper')
+    expect(page.locator('#search')).to_have_value('paper')
     # The answer to the first letter has other songs too.
-    until(page, "[...document.querySelectorAll('.row:not([hidden])')].every(one => one.textContent.includes('Granite'))")
+    until(page, "[...document.querySelectorAll('.row:not([hidden])')].every(one => one.textContent.includes('Paper'))")
     first = page.evaluate('document.querySelector("#song-0").cell.id')
     page.keyboard.press('Enter')
     assert page.evaluate('document.activeElement.id') == 'list'
@@ -275,7 +280,7 @@ def test_typing_goes_into_the_search_and_return_takes_the_song(page):
     page.keyboard.type('v')
     expect(page.locator('#search')).to_have_value('v')
     page.keyboard.press('Meta+f')
-    page.keyboard.type('granite')
+    page.keyboard.type('paper')
     until(page, f"document.querySelector('#song-1')?.cell.id === '{second}'")
     row(page, 1).click(position={'x': 200, 'y': 20})
     page.keyboard.press('Meta+f')
@@ -298,16 +303,16 @@ def test_nothing_is_said_before_the_first_answer(page):
 
 @opens(before=SLOW)
 def test_a_chosen_song_stays_when_more_letters_come(page):
-    page.keyboard.type('g')
+    page.keyboard.type('p')
     until(page, "document.querySelector('#count').textContent !== '5,000 songs'")
     page.keyboard.press('Enter')
     rows = "[...document.querySelectorAll('.row:not([hidden])')].sort((a, b) => a.cell.n - b.cell.n)"
-    n = page.evaluate(f"{rows}.findIndex((one, n) => n && one.querySelector('b').textContent.startsWith('Granite'))")
+    n = page.evaluate(f"{rows}.findIndex((one, n) => n && one.querySelector('b').textContent.startsWith('Paper'))")
     for _ in range(n):
         page.keyboard.press('ArrowDown')
     id = page.evaluate('n => document.querySelector(`#song-${n}`).cell.id', n)
     page.locator('#search').press('End')
-    page.keyboard.type('ranite')
+    page.keyboard.type('aper')
     page.keyboard.press('Enter')
     page.keyboard.press('Enter')
     until(page, f'app.decks[0]?.id === "{id}"')
@@ -332,7 +337,7 @@ def test_a_hand_that_is_faster_than_the_search(page):
     assert words[-1] == 'velvet' and len(words) <= 3, words
     # An old answer never replaces the playlist that was opened meanwhile.
     page.keyboard.type('paper', delay=8)
-    page.locator('#lists button', has_text='Closing').click()
+    in_sidebar(page, 'Closing').click()
     page.wait_for_timeout(500)
     expect(page.locator('#bar h1')).to_have_text('Closing')
     expect(page.locator('#count')).to_contain_text('12 songs')
@@ -435,7 +440,7 @@ def test_each_song_of_a_playlist_shows_its_place(page):
     shown = page.evaluate("() => [...document.querySelectorAll('.row:not([hidden])')].sort((a, b) => a.cell.n - b.cell.n).slice(0, 4).map(one => one.cell.id)")
     assert page.evaluate(places) == [str(ids.index(one) + 1) for one in shown]
     # A folder and All music have no places.
-    page.locator('#lists button', has_text='Records').click()
+    in_sidebar(page, 'Records').click()
     expect(row(page, 0).locator('.place')).to_be_hidden()
 
 
@@ -534,7 +539,7 @@ def test_the_plus_shows_where_a_song_already_is(page):
     assert '12' in playlist(page, 'Closing') and menu.is_hidden()
     # The tick goes away with a click.
     before = playlist(page, 'Warm-up')
-    page.keyboard.press('+')
+    page.keyboard.press('Shift+Enter')
     expect(menu).to_be_visible()
     menu.get_by_text('Warm-up').click()
     quiet(page)
@@ -546,7 +551,7 @@ def test_the_plus_shows_where_a_song_already_is(page):
     plus.click()
     expect(menu).to_be_hidden()
     # The arrows go round, and a letter goes to the next line that begins with it.
-    page.keyboard.press('+')
+    page.keyboard.press('Shift+Enter')
     line = lambda: page.evaluate('document.activeElement.textContent')
     page.keyboard.press('Home')
     page.keyboard.press('ArrowUp')
@@ -567,7 +572,7 @@ def test_the_plus_shows_where_a_song_already_is(page):
     assert page.evaluate('document.activeElement.id') == 'list'
     # Escape and a click beside it change nothing.
     sent = len(asked(page))
-    page.keyboard.press('+')
+    page.keyboard.press('Shift+Enter')
     page.keyboard.press('Escape')
     expect(menu).to_be_hidden()
     assert [op for op, _ in asked(page)[sent:] if op.startswith('playlist')] == []
@@ -654,7 +659,7 @@ def test_listening_from_the_cover_and_from_a_place_in_the_song(page):
     # When its row is gone, there is still a way to stop it.
     stop = page.locator('#listStop')
     expect(stop).to_be_hidden()
-    page.locator('#lists button', has_text='Records').click()
+    in_sidebar(page, 'Records').click()
     expect(stop).to_be_visible()
     stop.click()
     until(page, '!app.hearing')
@@ -704,7 +709,7 @@ def test_the_list_stays_under_the_hand_when_songs_arrive(page):
 def test_a_library_without_songs(page):
     assert page.locator('.row').count() == 0
     expect(page.locator('#listNone')).to_contain_text('No songs yet')
-    for key in ('ArrowDown', 'End', 'Enter', 'Shift+Space', '+', 'Backspace', 'Meta+a'):
+    for key in ('ArrowDown', 'End', 'Enter', 'Shift+Space', 'Shift+Enter', 'Backspace', 'Meta+a'):
         page.keyboard.press(key)
     page.get_by_role('button', name='Covers', exact=True).click()
     page.keyboard.press('PageDown')
