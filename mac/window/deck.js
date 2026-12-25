@@ -513,7 +513,8 @@ app.part('deck', () => {
       if (app.stale) return 'The decks don’t answer. This may be old. If it stays, quit Decks and open it again.'
       if (!on) return ''
       if (fixing) return advice()
-      if (!on.grid) return song?.waiting ? 'Its beats are on the way. You can play it already.' : 'No beats, so no jump, loop or match. Set them with Grid.'
+      // The Library has none of these buttons.
+      if (!on.grid && app.view !== 'music') return song?.waiting ? 'Its beats are on the way. You can play it already.' : 'No beats, so no jump, loop or match. Set them with Grid.'
       if (on.damaged) return 'Damaged parts of this file are silent.'
       if (!on.busy && on.position > on.seconds - .05) return 'The end of the song. Cue goes back.'
       return ''

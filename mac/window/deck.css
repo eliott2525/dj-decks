@@ -37,7 +37,7 @@
 .repair .set em { font-style: normal; background: var(--up); color: var(--faint); line-height: 27px }
 .repair input { width: 56px; border-radius: 0; padding: 0 2px; text-align: center; background: #fff; box-shadow: inset 0 0 0 1px var(--edge) }
 
-.facts { display: flex; gap: 16px; align-items: center }
+.facts { display: flex; gap: 16px; align-items: center; justify-content: flex-end }
 .facts > * { text-align: right; min-width: 54px } .facts > .key { min-width: 38px } .facts > .time { min-width: 62px }
 .facts > button { height: auto; padding: 4px 6px; margin: 0 -6px; min-width: 66px; background: none; border-radius: 9px } .facts > .key { min-width: 50px }
 .facts > button:hover, .facts > button[aria-expanded=true] { background: var(--up) }
@@ -61,5 +61,9 @@
   :is(.one, .two) .facts.repairing { display: none } :is(.one, .two) .tools.repairing { grid-column: 4 / 6 }
 }
 @container (max-width: 960px) { .art.repairing { display: none } :is(.one, .two) .name.repairing { grid-column: 2 / 4 } }
-@container (max-width: 900px) { .facts .key { display: none } }
+@container (max-width: 900px) {
+  .facts .key { display: none }
+  /* The repair is wider than what it replaces. It takes that from the title, so the buttons of the other deck stay in place. */
+  :is(.one, .two) .tools.repairing { margin-left: -40px } :is(.one, .two) .name.repairing { margin-right: 40px }
+}
 @container (max-width: 860px) { .art { display: none } :is(.one, .two) .name, .music .name.a { grid-column: 2 / 4 } .music .name.b { grid-column: 6 / 8 } }

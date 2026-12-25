@@ -662,6 +662,17 @@ def test_a_button_with_the_focus_takes_the_space_bar_itself(page):
 @hands
 def test_grid_in_a_narrow_window_and_in_the_library(page):
     put(page, 0, 20)
+    put(page, 1, 21)
+    # The buttons of the other deck stay under the hand.
+    for width in [960, 1050, 1080, 1100, 1180, 1440]:
+        page.set_viewport_size({'width': width, 'height': 700})
+        places = []
+        for n in [0, 1]:
+            rest(page, 80)
+            places.append(on(page, 1, 'loop').bounding_box()['x'])
+            on(page, 0, 'done' if n else 'grid').click()
+        assert abs(places[0] - places[1]) < 1, (width, places)
+    page.evaluate('() => { app.active = 0 }')
     page.set_viewport_size({'width': 1100, 'height': 700})
     page.keyboard.press('g')
     expect(on(page, 0, 'here')).to_be_visible()
