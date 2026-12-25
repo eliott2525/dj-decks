@@ -94,7 +94,7 @@ app.part('export', () => {
       if (!sheet.said(`You can pull ${name} out now`)) app.say(said)
       return
     }
-    end({ title: `${name} is still in`, small: 'It is in use', do: 'Show', draw: () => sheet.end(`${name} is still in`, '', [alarm(sentence(trouble))],
+    end({ title: `${name} is still in`, side: 'Still in', small: 'It is in use', do: 'Show', draw: () => sheet.end(`${name} is still in`, '', [alarm(sentence(trouble))],
       ['Close', sheet.close], ['Try again', () => stick(id) ? takeOff(id) : sheet.close()]) }, true)
   }
 
@@ -226,7 +226,7 @@ app.part('export', () => {
     const out = id && why.includes('was pulled out')
     const [title, rest] = sentence(why)
     const copied = stage === 'Copying' && total ? `${count(done)} of ${songs(total)} ${of(total, 'was', 'were')} copied. ` : ''
-    end({ title: 'The copy isn’t finished', side: 'Copy not finished', small: out ? 'Pulled out' : 'Something is wrong', said: title, do: 'Show', draw() {
+    end({ title: 'The copy isn’t finished', side: 'Not finished', small: out ? 'Stick pulled out' : 'Something is wrong', said: title, do: 'Show', draw() {
       const back = id ? again(name, id) : null
       const next = [out ? 'Go on' : 'Look again', () => sheet.choose(back?.id, wish, out), id && !back && `Put ${name} in first`]
       sheet.end('The copy isn’t finished', '', [alarm([title, copied + rest])], ['Close', sheet.close], next)
@@ -247,7 +247,7 @@ app.part('export', () => {
     }
     const failed = done.failed ?? []
     const title = `${name} is ready` + (failed.length ? `, without ${songs(failed.length)}` : done.missing ? ', without a part of it' : '')
-    end({ title: `${name} is ready`, small: failed.length ? `Without ${songs(failed.length)}` : songs(done.tracks), do: id && !failed.length ? 'Eject' : 'Show', id, draw() {
+    end({ title: `${name} is ready`, side: id ? 'Stick is ready' : 'Copy is ready', small: failed.length ? `Without ${songs(failed.length)}` : songs(done.tracks), do: id && !failed.length ? 'Eject' : 'Show', id, draw() {
       const where = id ? 'Eject it before you pull it out.' : `It is in ${update ? folder : done.folder.slice(0, done.folder.lastIndexOf('/'))}.`
       const sums = [[done.tracks, of(done.tracks, 'song') + (done.playlists ? ` in ${count(done.playlists)} ${of(done.playlists, 'playlist')}` : '')],
         [done.new, 'of them ' + of(done.new, 'is new', 'are new')], [done.went, 'went away'],

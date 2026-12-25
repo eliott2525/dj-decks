@@ -208,7 +208,7 @@ class Decks(Window):
         for name in names:
             await boxes.get_by_role('checkbox', name=name).check()
         for label in await boxes.locator('label').all():
-            if await label.locator('span').inner_text() not in names:
+            if await label.locator('span').text_content() not in names:
                 await label.locator('input').uncheck()
 
     async def looked(self):
@@ -232,8 +232,8 @@ class Decks(Window):
         os.kill(self.child.pid, signal.SIGCONT)
 
     async def ready(self):
-        await expect(self.side).to_contain_text('MY STICK is ready', timeout=120000)
-        await self.side.get_by_role('button', name='MY STICK is ready').click()
+        await expect(self.side).to_contain_text('Stick is ready', timeout=120000, use_inner_text=True)
+        await self.side.get_by_role('button', name='Stick is ready').click()
         await expect(self.page.get_by_role('dialog', name='MY STICK is ready')).to_contain_text('Eject it before you pull it out.')
 
 
@@ -253,9 +253,9 @@ async def journey(browser, root, stick, kind):
         ids = await prepare(w)
 
         # 1. In, and by itself.
-        await expect(w.side).not_to_contain_text('MY STICK')
+        await expect(w.side).not_to_contain_text('MY STICK', use_inner_text=True)
         stick.plug()
-        await expect(w.side).to_contain_text('MY STICK ·', timeout=5000)
+        await expect(w.side).to_contain_text('MY STICK ·', timeout=5000, use_inner_text=True)
         order = await w.look('Warm-up', 'Peak')
         await expect(w.panel).to_contain_text(re.compile(r'5\s*songs are new'))
         await expect(w.panel).to_contain_text('FAT32, files up to 4 GB' if kind == 'FAT32' else 'exFAT, holds large files')
@@ -276,11 +276,11 @@ async def journey(browser, root, stick, kind):
         # 2. Out, and to the player.
         await w.press('Eject')
         await expect(w.sheet).to_contain_text('You can pull MY STICK out now', timeout=30000)
-        await expect(w.side).not_to_contain_text('MY STICK')
+        await expect(w.side).not_to_contain_text('MY STICK', use_inner_text=True)
         stick.ejected()
         await w.press('Done')
         stick.plug()
-        await expect(w.side).to_contain_text('MY STICK ·', timeout=5000)
+        await expect(w.side).to_contain_text('MY STICK ·', timeout=5000, use_inner_text=True)
         play(stick.top, root)
         check(root, stick.top, order, to_player.FIRST, ['Echo', 'Hotel'])
         before = everything(stick.top)
@@ -296,7 +296,7 @@ async def journey(browser, root, stick, kind):
         async with w.in_the_middle():
             await w.side.get_by_role('button', name='Stop').click()
         await expect(w.said).to_contain_text('Stopped. MY STICK is as it was before.', timeout=60000)
-        await expect(w.side).to_contain_text('MY STICK ·')
+        await expect(w.side).to_contain_text('MY STICK ·', use_inner_text=True)
         assert everything(stick.top) == before, 'the cancel left something'
         print(f'3. {kind}: after a cancel in the middle, each file is as it was before')
 
@@ -304,7 +304,7 @@ async def journey(browser, root, stick, kind):
         await again()
         async with w.in_the_middle():
             stick.pull()
-        await expect(w.side).to_contain_text('Copy not finished', timeout=60000)
+        await expect(w.side).to_contain_text('Not finished', timeout=60000, use_inner_text=True)
         await w.side.get_by_role('button', name='Show').click()
         await expect(w.sheet).to_contain_text(re.compile(r'was pulled out\s*\d+ of \d+ songs? (was|were) copied\. A player still finds on it what was there before\.'))
         go = w.sheet.get_by_role('button', name='Go on')
@@ -332,7 +332,7 @@ async def journey(browser, root, stick, kind):
         # 6. Too full. The three songs of `Big` take 200 MB, and so do those of `Later` that go.
         stick.leave_free(100_000_000)
         if kind == 'folder':
-            await expect(w.side).to_contain_text('100 MB free')
+            await expect(w.side).to_contain_text('100 MB free', use_inner_text=True)
         await w.look('Big')
         await expect(w.panel).to_contain_text('The old and the new songs don’t fit at once', timeout=20000)
         await w.shot(f'stick-{kind}-5-in-parts')
@@ -348,9 +348,9 @@ async def journey(browser, root, stick, kind):
             check_big(root, stick.top)
         before = everything(stick.top)
         stick.pull()
-        await expect(w.side).not_to_contain_text('MY STICK')
+        await expect(w.side).not_to_contain_text('MY STICK', use_inner_text=True)
         stick.plug(read_only=True)
-        await expect(w.side).to_contain_text('MY STICK can’t be used', timeout=5000)
+        await expect(w.side).to_contain_text('MY STICK can’t be used', timeout=5000, use_inner_text=True)
         await w.at('#copy').click()
         await expect(w.panel).to_contain_text('It can only be read now', timeout=5000)
         await expect(w.panel.get_by_role('radio', name='MY STICK')).to_be_disabled()
