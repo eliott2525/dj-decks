@@ -1,6 +1,6 @@
 /* The hands, the cover, the name, the tools and the facts of each deck. Where they stand is in window.css, and the pieces
    that all parts share are in base.css. */
-.back { pointer-events: none; border-radius: 14px } .back.over { box-shadow: inset 0 0 0 2px var(--head); z-index: 3 }
+.landing { pointer-events: none; border-radius: 14px } .landing.over { box-shadow: inset 0 0 0 2px var(--head); z-index: 3 }
 :is(.tools, .facts) [aria-disabled=true] { opacity: .45; cursor: default }
 :is(.hands, .usual, .facts).waits { opacity: .5; transition: opacity .15s .15s }
 :is(.tools, .facts).away { visibility: hidden }
@@ -39,7 +39,7 @@
 .facts b { display: block; font-size: 18px; font-weight: 600; letter-spacing: -.02em; line-height: 1.15; min-height: 21px } .facts small { color: var(--faint); font-size: 11.5px; line-height: 15px }
 
 /* The tempo. It lies in the page itself, because the decks would cut it off. */
-.pop.pace { position: fixed; z-index: 8; right: auto }
+.pace.pop { position: fixed; z-index: 8; right: auto }
 .pace > .entry:first-child b { min-width: 62px; text-align: right; font-weight: 600 } .pace > .entry:first-child span { color: var(--soft) }
 .pace .slide { flex: 1; width: auto } .pace :is([data-do=less], [data-do=more]) { width: 32px; padding: 0 } .pace .ends { margin: -8px 40px 0 }
 .pace .grow p { font-weight: 400 }

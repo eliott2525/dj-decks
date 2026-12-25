@@ -117,6 +117,7 @@ app.part('deck', () => {
       `<button data-do="${what}" ${more} aria-label="${label}, deck ${name}" title="${title}">${words}</button>`
 
     const back = app.piece('back', deck)
+    back.classList.add('landing')
     const hands = piece('hands', `
       ${button('cue', 'Cue', 'Hold: plays from the cue point. On a paused deck that stands elsewhere, the cue point comes here. (C)', 'CUE', 'class="round cue"')}
       ${button('play', 'Play', 'Play and pause (Space)', '<svg class="go" viewBox="0 0 22 22" aria-hidden="true"><path d="M6 4l13 7-13 7z"/></svg><svg class="rest" viewBox="0 0 22 22" aria-hidden="true"><path d="M5 4h4v14H5zM13 4h4v14h-4z"/></svg>', 'class="round play"')}`)
