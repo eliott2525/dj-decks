@@ -11,13 +11,12 @@ publish.workspace = true
 deck-catalogue.workspace = true
 deck-core.workspace = true
 deck-decode.workspace = true
+deck-load.workspace = true
 beat-finder.workspace = true
 decks-types.workspace = true
 decks-store.workspace = true
 decks-wave.workspace = true
 decks-cover.workspace = true
-# Compares a music file with the one that the Mac wrote.
-blake3 = "1.8.9"
 # Reads the tags of files that nobody prepared. The same version and features as in the engine's decoder.
 symphonia = { version = "0.6.1", default-features = false, features = [
     "mp3",
@@ -32,6 +31,10 @@ symphonia = { version = "0.6.1", default-features = false, features = [
     "id3v2",
     "ape",
 ] }
+
+[dev-dependencies]
+# Names the songs of a made-up stick.
+blake3 = "1.8.9"
 
 [lints]
 workspace = true

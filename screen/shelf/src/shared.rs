@@ -6,7 +6,7 @@ use deck_catalogue::News;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
-/// Other reading waits this long at most for a track that is being opened.
+/// Other reading waits this long at most for the track that was chosen last.
 const FIRST: Duration = Duration::from_secs(2);
 
 #[derive(Default)]
@@ -16,8 +16,8 @@ struct State {
     /// The song that was chosen last, and the last one that could be opened.
     newest: Ticket,
     opened: Ticket,
-    /// Since when the newest one is being opened.
-    opening: Option<Instant>,
+    /// Since when the newest one is being read.
+    reading: Option<Instant>,
 }
 
 pub struct Shared {
@@ -67,7 +67,7 @@ impl Shared {
     pub fn want(&self, ticket: Ticket) {
         let mut state = self.state();
         state.newest = ticket;
-        state.opening = Some(Instant::now());
+        state.reading = Some(Instant::now());
     }
 
     /// The newest choice counts. The track before it goes on until the newest one can be on the deck, because it is
@@ -77,6 +77,11 @@ impl Shared {
         state.opened == ticket || state.newest == ticket
     }
 
+    /// Another one was chosen after this one.
+    pub fn is_followed(&self, ticket: Ticket) -> bool {
+        self.state().newest != ticket
+    }
+
     /// `false` when this track isn't wanted any more.
     pub fn step(&self, ticket: Ticket, step: Step) -> bool {
         let mut state = self.state();
@@ -84,8 +89,8 @@ impl Shared {
         if state.newest != ticket && (begins || state.opened != ticket) {
             return false;
         }
-        if begins {
-            state.opening = None;
+        if matches!(step, Step::Refused { .. }) {
+            state.reading = None;
         }
         if matches!(step, Step::Open(_)) {
             state.opened = ticket;
@@ -100,9 +105,18 @@ impl Shared {
         self.step(ticket, Step::Refused { why });
     }
 
-    /// A stick reads one thing after the other. So covers, small waveforms and tags wait while a track is being opened.
+    /// Nothing more of this track's file is read.
+    pub fn was_read(&self, ticket: Ticket) {
+        let mut state = self.state();
+        if state.newest == ticket {
+            state.reading = None;
+        }
+    }
+
+    /// A stick reads one thing after the other. So the covers and small waveforms of the lists, and the tags of a folder,
+    /// wait while a track is being read.
     pub fn track_first(&self) {
-        while self.state().opening.is_some_and(|since| since.elapsed() < FIRST) {
+        while self.state().reading.is_some_and(|since| since.elapsed() < FIRST) {
             std::thread::sleep(Duration::from_millis(3));
         }
     }

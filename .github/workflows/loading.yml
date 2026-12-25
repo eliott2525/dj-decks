@@ -21,7 +21,7 @@ jobs:
           - { name: Linux, on: ubuntu-24.04 }
           - { name: Linux ARM, on: ubuntu-24.04-arm }
     runs-on: ${{ matrix.on }}
-    timeout-minutes: 40
+    timeout-minutes: 70
     steps:
       - uses: actions/checkout@v5
         with:
@@ -30,7 +30,9 @@ jobs:
       - run: rustup toolchain install 1.100.1 --profile minimal && rustup default 1.100.1
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          workspaces: engine
+          workspaces: |
+            engine
+            screen
           key: ${{ runner.arch }}
       - name: Install the tools
         run: sudo apt-get update -q && sudo apt-get install -qy exfatprogs dosfstools dmsetup ffmpeg
@@ -42,5 +44,13 @@ jobs:
           # The last one that waited for the whole file.
           git worktree add --detach "$RUNNER_TEMP/old" 1ce94a590fb79aac34f16c19c966bf8e781af537
           (cd "$RUNNER_TEMP/old/engine" && cargo build --locked --release -p deck-play)
+      - name: Build the shelf of the program with the screen, and the one before
+        run: |
+          (cd screen && cargo build --locked --release -p deck-shelf --example shelf_times)
+          cp screen/target/release/examples/shelf_times "$RUNNER_TEMP/new"
+          # The last one with a loader of its own, which read each song twice.
+          git worktree add --detach "$RUNNER_TEMP/old-shelf" 9c0711171f8a84d870a5e11eb66fa55b7f27e39f
+          cp screen/shelf/examples/shelf_times.rs "$RUNNER_TEMP/old-shelf/screen/shelf/examples/"
+          (cd "$RUNNER_TEMP/old-shelf/screen" && cargo build --locked --release -p deck-shelf --example shelf_times)
       - name: Measure
-        run: engine/play/loading-on-images.sh "$RUNNER_TEMP/new/deck-play" "$RUNNER_TEMP/old/engine/target/release/deck-play" "$RUNNER_TEMP/new/write_stick"
+        run: engine/play/loading-on-images.sh "$RUNNER_TEMP/new/deck-play" "$RUNNER_TEMP/old/engine/target/release/deck-play" "$RUNNER_TEMP/new/write_stick" "$RUNNER_TEMP/new/shelf_times" "$RUNNER_TEMP/old-shelf/screen/target/release/examples/shelf_times"

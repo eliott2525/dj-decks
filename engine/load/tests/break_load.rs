@@ -297,3 +297,33 @@ fn dropping_a_load_never_waits_for_the_memory_of_the_file() {
     took.sort();
     assert!(took[2] < Duration::from_millis(2), "it took {took:?}");
 }
+
+/// A mistake in the code that reads must not leave anybody waiting.
+#[test]
+fn a_thread_that_stops_with_an_error_still_ends_the_song() {
+    struct Panics(Pretend, u64);
+    impl Bytes for Panics {
+        fn length(&mut self) -> io::Result<u64> {
+            assert!(self.1 > 0, "on purpose");
+            self.0.length()
+        }
+        fn read_at(&mut self, place: u64, to: &mut [u8]) -> io::Result<usize> {
+            assert!(self.0.given < self.1, "on purpose");
+            self.0.read_at(place, to)
+        }
+    }
+    let _alone = alone();
+    let file = wav(20 * RATE);
+    for (from, opens) in [(0, false), (100_000, false), (3_000_000, true)] {
+        let mut pretend = Pretend::new(file.clone());
+        // The decoder needs a moment to ask for the end of the file.
+        pretend.wait = Duration::from_millis(5);
+        let panics = Panics(pretend, from);
+        let told = all(&mut Load::from(move || Ok(panics), known(&file)));
+        assert_eq!(matches!(told[0].step, Step::Open(_)), opens, "after {from} bytes: {told:?}");
+        assert_eq!(identity(&told), Identity::Unknown);
+        if opens {
+            assert!(told.iter().any(|told| matches!(&told.step, Step::End(outcome) if outcome.cut)), "{told:?}");
+        }
+    }
+}
