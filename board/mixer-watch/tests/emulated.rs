@@ -27,10 +27,13 @@ fn the_display_shows_what_it_must() {
         screen.picture()
     });
     pictures.iter().for_each(|picture| println!("{picture}\n"));
-    let [first, quiet, after_the_hang, after_the_power] = pictures[..] else { panic!("{} pictures", pictures.len()) };
+    let [first, quiet, after_a_start, after_the_power, after_the_hang] = pictures[..] else {
+        panic!("{} pictures", pictures.len())
+    };
     assert_eq!(first, said.trim_end());
     assert_eq!(quiet, silent.trim_end());
-    assert!(after_the_hang == silent.trim_end(), "half a byte was on its way when the program hung");
+    assert_eq!(after_a_start, silent.trim_end());
+    assert!(after_the_hang == said.trim_end(), "half a byte was on its way when the main loop hung");
     // One bit too many came with strip 3, so it may be wrong until the next second. The strips behind it are right.
     let wrong: Vec<usize> = after_the_power
         .lines()
@@ -55,7 +58,10 @@ fn the_real_program_says_what_it_must() {
         .collect();
     let mut boots: Vec<u16> = messages.iter().map(|(_, m)| m.boot).collect();
     boots.dedup();
-    assert!(boots.len() == 2 && boots[0] != boots[1], "each start has its own number: {boots:?}");
+    assert!(
+        boots.len() == 3 && boots[0] != boots[1] && boots[1] != boots[2],
+        "each start has its own number: {boots:?}"
+    );
     // Each message has the next number. Only the pretended mixer that hears nothing from 560 to 640 ms misses some.
     let mut missed = 0;
     for two in messages.windows(2) {
@@ -70,7 +76,7 @@ fn the_real_program_says_what_it_must() {
     let calm: Vec<u64> = messages.iter().map(|(at, _)| *at).filter(|at| (1_000_000..1_190_000).contains(at)).collect();
     assert!(calm.len() >= 18 && calm.windows(2).all(|two| (9_000..=11_000).contains(&(two[1] - two[0]))), "{calm:?}");
     // A request comes back in the next message.
-    for (request, ms) in [(1, 180), (2, 191), (3, 780)] {
+    for (request, ms) in [(1, 180), (2, 191), (3, 780), (4, 2_100), (5, 2_300)] {
         let back = messages.iter().find(|(_, m)| m.reply == request).unwrap().0;
         assert!((ms * 1_000..ms * 1_000 + 3_000).contains(&back), "request {request} came back at {back}");
     }
@@ -173,6 +179,7 @@ fn the_real_program_says_what_it_must() {
         ),
         (_, Down { key: CueA, at: m }),
         (_, Up { key: CueA, at: n, why: Why::Finger }),
+        ref last @ ..,
     ] = back[from..]
     else {
         panic!("{rest:#?}")
@@ -184,4 +191,9 @@ fn the_real_program_says_what_it_must() {
     assert_eq!(places[usize::from(Knob::SliderA.number())], 0, "it knows at once where everything stands");
     made(m, 1_300);
     made(n, 1_400);
+    // Then the main loop hangs at 2,105 ms, while the looks go on.
+    let gone = |(at, n): &(u64, News)| matches!(n, Gone(_)) && (2_140_000..2_190_000).contains(at);
+    let back =
+        |(_, n): &(u64, News)| matches!(n, Here { again: true, waiting: 0, flags, .. } if flags.has(Flags::HUNG));
+    assert!(last.iter().any(gone) && last.iter().any(back), "{last:#?}");
 }

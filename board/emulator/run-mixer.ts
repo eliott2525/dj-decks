@@ -14,14 +14,15 @@ const { ConsoleLogger, LogLevel } = from('utils/logging.js')
 const usbWords = from('usb/setup.js')
 
 const MS = 1_000_000 // The emulator counts nanoseconds.
-const END = 2_100
+const END = 2_400
 // As in `mixer-watch/src/pins.rs`.
 const CUE_A = 2, CUE_B = 3, EFFECT = 4, TAP = 5, SHORTER = 6, LONGER = 7, TIME_A = 14, TIME_B = 15
 const LIGHTS_CLOCK = 10, LIGHTS_DATA = 11, LIGHTS_LATCH = 12, LIGHTS_OFF = 13
 const ANSWER = 16, SELECT = 19, CLOCK = 20, QUESTION = 21, BUSY = 26
 const SCREEN_DATA = 0, SCREEN_CLOCK = 1, SCREEN_SELECT = 8, SCREEN_DOTS = 9, SCREEN_RESET = 27
 
-const chip = new RP2350({ coreArch: 'arm' })
+// With the time that the flash takes. Without it, every look seems shorter than it is.
+const chip = new RP2350({ coreArch: 'arm', xipTiming: true })
 chip.logger = new ConsoleLogger(LogLevel.Error)
 chip.loadFirmware(program, { initChip: false })
 
@@ -36,11 +37,18 @@ let plugged = true
 let stuck = false
 const ring = chip.timer0.fireAlarm.bind(chip.timer0)
 chip.timer0.fireAlarm = (alarm: number) => { if (!stuck) ring(alarm) }
-// Worse: the whole program stands still, in the middle of a byte for the display. Everything around it goes on.
-let hangs: 'no' | 'soon' | 'yes' = 'no'
+// The main loop runs in a circle for ever, in the middle of a byte for the display. The looks go on. For that, the step that
+// comes next in the memory becomes a jump to itself. The new start brings the right one back.
+let hang: 'no' | 'soon' | 'now' | 'yes' = 'no'
+let hangs = 0 // How many looks there were before it.
+let restarts = 0
 const restart = chip.reset.bind(chip)
 chip.reset = () => {
-  hangs = 'no'
+  if (hang === 'yes' && looks.length - hangs < 400) wrong(`only ${looks.length - hangs} looks while the main loop hung`)
+  hang = 'no'
+  // From here to the first look is no gap between two looks.
+  began = 0
+  restarts++
   restart()
 }
 
@@ -175,7 +183,7 @@ wire(SCREEN_CLOCK, (is) => {
     screen.spark = false
     bit()
   }
-  if (hangs === 'soon' && screen.bits % 8 === 3) hangs = 'yes'
+  if (hang === 'soon' && screen.bits % 8 === 3) hang = 'now'
 })
 wire(SCREEN_SELECT, (is) => {
   if (!is) return
@@ -203,7 +211,7 @@ const look = (what: string, since: number) => () => {
 // How long each look takes, and how far apart two of them begin.
 let began = 0
 const looks: number[] = []
-let gaps = { least: Infinity, most: 0 }
+let gaps = { least: Infinity, most: 0, at: 0 }
 // The pin also falls when the chip starts again, and that ends no look.
 let busy = false
 chip.gpio[BUSY].addListener((now: number) => {
@@ -211,7 +219,7 @@ chip.gpio[BUSY].addListener((now: number) => {
     busy = true
     if (start && began && nanos() - began < MS) {
       gaps.least = Math.min(gaps.least, nanos() - began)
-      gaps.most = Math.max(gaps.most, nanos() - began)
+      if (nanos() - began > gaps.most) gaps = { ...gaps, most: nanos() - began, at: (nanos() - start) / MS }
     }
     began = nanos()
   } else {
@@ -220,6 +228,7 @@ chip.gpio[BUSY].addListener((now: number) => {
   }
 })
 chip.reset()
+restarts = 0
 
 const lines: string[] = []
 const later: { at: number; what: () => void }[] = []
@@ -340,11 +349,7 @@ const script: [number, () => void][] = [
   [780, orders(3, 0b001, [120, 120, 120, 120])],
   [800, press(CUE_A, true)],
   [850, () => { stuck = true }], [851, () => { stuck = false }],
-  // Shortly before that a new picture is on its way, and stops after three bits of a byte. The display has got them.
-  [885, orders(4, 0b001, [120, 120, 120, 120], 0, [0x21, 5, 0, 1280 & 255, 1280 >> 8, 351 & 255, 351 >> 8])],
-  [888, () => { hangs = 'soon' }],
-  [895, () => { if (hangs !== 'yes') wrong('no byte was on its way to the display, so the hang tested nothing') }],
-  [910, () => { if (hangs !== 'no') wrong('the looks had stopped, and the chip did not start again') }],
+  [910, () => { if (restarts !== 1) wrong('the looks had stopped, and the chip did not start again') }],
   [1_200, press(CUE_A, false)],
   ...tap(CUE_A, 1_300, 100),
   // Half a second after the new start it knows that the mixer is silent. The words and the pictures since then are right.
@@ -357,12 +362,24 @@ const script: [number, () => void][] = [
   // When it gets everything again, a spark on the clock makes one bit too many in strip 3. Only that strip may suffer.
   [1_501, () => { screen.spark = true }],
   [2_090, look('all of it again, after its power was gone,', 1_500)],
+  // A new picture is on its way, and the main loop hangs after three bits of a byte. The display has got them.
+  [2_100, orders(4, 0b001, [120, 120, 120, 120], 0, [0x22, 5, 0, 1280 & 255, 1280 >> 8, 351 & 255, 351 >> 8])],
+  [2_105, () => { hang = 'soon' }],
+  [2_110, () => { if (hang !== 'yes') wrong('no byte was on its way to the display, so the hang tested nothing') }],
+  [2_170, () => { if (restarts !== 2) wrong('the main loop hung, and the chip did not start again') }],
+  // The words and the picture after that are right.
+  [2_300, orders(5, 0b001, [120, 120, 120, 120], 0, [0x21, 4, 0, 1280 & 255, 1280 >> 8, 234, 0])],
+  [2_380, look('what the mixer said, after the main loop hung,', 2_300)],
 ]
 
 const begun = Date.now()
 for (let steps = 1, planned = false; !start || micros() < END * 1000; steps++) {
-  if (hangs === 'yes') chip.stepThings(16)
-  else chip.step()
+  chip.step()
+  if (hang === 'now' && chip.core[0].regs.ipsr === 0) {
+    chip.writeUint16(chip.core[0].PC, 0xe7fe)
+    hang = 'yes'
+    hangs = looks.length
+  }
   if (steps % 16) continue
   if (start && !planned) {
     planned = true
@@ -398,7 +415,7 @@ if (Math.max(...ways) - Math.min(...ways) > 4) throw new Error(`not all ways are
 looks.sort((a, b) => a - b)
 const part = (p: number) => (looks[Math.floor(p * (looks.length - 1))]! / 1000).toFixed(1)
 if (looks.at(-1)! > 90_000) throw new Error(`a look takes ${part(1)} of its 100 µs`)
-console.log(`${looks.length} looks: half of them take less than ${part(0.5)} µs, 99% less than ${part(0.99)}, the longest ${part(1)}. They begin ${gaps.least / 1000} to ${gaps.most / 1000} µs apart.`)
+console.log(`${looks.length} looks: half of them take less than ${part(0.5)} µs, 99% less than ${part(0.99)}, the longest ${part(1)}. They begin ${gaps.least / 1000} to ${gaps.most / 1000} µs apart, the most at ${gaps.at.toFixed(1)} ms.`)
 console.log(`The converters: shortest clock ${shortest.clock} ns, high ${shortest.high}, low ${shortest.low}, pause ${shortest.pause}. The lights changed ${latched} times.`)
 console.log(`The display got ${screen.bytes} bytes. In ns: ${JSON.stringify(fastest)}`)
 console.log(`${out}: ${lines.length} lines in ${(Date.now() - begun) / 1000} s`)
