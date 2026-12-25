@@ -35,12 +35,19 @@ use symphonia::core::units::TimeBase;
 /// What [`open_from`] reads: bytes that can be read from any place. A `File` is one.
 pub use symphonia::core::io::MediaSource;
 
+/// The endings of the files that [`open`] can read, in small letters. It never looks at them itself: they are for whoever
+/// makes a list of the music in a folder. `.fla` is a FLAC, as on page 13 of the manual of the CDJ-3000.
+pub const MUSIC: [&str; 10] = ["mp3", "m4a", "mp4", "aac", "flac", "fla", "wav", "wave", "aif", "aiff"];
+
 /// Maximum frames filled for one damaged packet when its duration is missing or wild.
 const MAX_DAMAGED_PACKET_FRAMES: u64 = 65_536;
 /// Maximum timestamp gap we trust as damaged frames between two packets (~10 seconds at 96 kHz).
 const MAX_TRUSTED_GAP_FRAMES: u64 = 960_000;
 /// Default silence length if a damaged packet has no duration and no previous packet decoded.
 const FALLBACK_PACKET_FRAMES: u64 = 1152;
+/// More channels than any music has. Symphonia 0.6.1 calculates the length of a frame in 16 bits, so with more than 16,383
+/// it reads the sound with a wrong one. It also reserves memory for each channel: 300 MB with 65,535.
+const MOST_CHANNELS: usize = 255;
 /// Fixed-size block of silence used when pushing damaged frames to [`TrackWriter`].
 const SILENCE_BLOCK: [Frame; 1024] = [SILENCE; 1024];
 
@@ -185,15 +192,16 @@ fn find_edges(path: &Path) -> Result<Edges, Problem> {
 /// The part of a file that [`open`] looks at for sound, ready for Symphonia: without the tags after it, and with a
 /// length when a recorder that crashed left none in a WAV.
 pub fn source(file: File) -> std::io::Result<Box<dyn MediaSource>> {
-    sound_of(file)
+    Ok(sound_of(file)?.0)
 }
 
-fn sound_of(mut file: impl MediaSource + 'static) -> std::io::Result<Box<dyn MediaSource>> {
+/// `true` when the file is known to end before its sound does.
+fn sound_of(mut file: impl MediaSource + 'static) -> std::io::Result<(Box<dyn MediaSource>, bool)> {
     let end = tags::sound_end(&mut file)?;
     if file.byte_len().is_some_and(|length| end < length) {
-        return Ok(Box::new(tags::Until::new(file, end)));
+        return Ok((Box::new(tags::Until::new(file, end)), false));
     }
-    Ok(wave::PatchedWav::wrap_if_zero_sized(file))
+    Ok(wave::Patched::wrap(file))
 }
 
 impl Decoding {
@@ -262,8 +270,8 @@ fn decode_file(
     let mp4_edits = mp4::sniff_mp4_edits(&mut file);
     let cut_mp4 = head.get(4..8) == Some(b"ftyp") && mp4_edits.is_none();
 
-    let source = match sound_of(file) {
-        Ok(source) => source,
+    let (source, ends_early) = match sound_of(file) {
+        Ok(found) => found,
         Err(err) => {
             send_err(ready_tx, Problem::Unreadable(err.to_string()));
             return;
@@ -533,6 +541,8 @@ fn decode_file(
             }
         }
 
+        outcome.cut |= ends_early && state.writer.is_some();
+
         // Check if a file with an exact declared frame count stopped early.
         if state.has_exact_end
             && !outcome.cut
@@ -796,6 +806,12 @@ fn select_audio_track(format: &dyn FormatReader) -> Result<SelectedTrack, Proble
 
         if aac::is_he_aac(params) {
             first_problem.get_or_insert_with(|| Problem::Unknown(Some("HE-AAC".into())));
+            continue;
+        }
+
+        let channels = params.channels.as_ref().map_or(0, |channels| channels.count());
+        if channels > MOST_CHANNELS {
+            first_problem.get_or_insert_with(|| Problem::Unknown(Some(format!("sound with {channels} channels"))));
             continue;
         }
 

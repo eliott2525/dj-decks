@@ -25,13 +25,29 @@ fn outcome(robot: &mut Robot) -> (Seen, bool) {
     panic!("it loads for ever\n{}", robot.story());
 }
 
+/// The same sound as in the WAV files, as an AIFF that says it has so many sides.
+fn aiff(sides: u16, seconds: f64) -> Vec<u8> {
+    let mut data = kicks(44_100, seconds);
+    data.as_chunks_mut::<2>().0.iter_mut().for_each(|sample| sample.reverse());
+    let mut file = b"FORM".to_vec();
+    file.extend((data.len() as u32 + 46).to_be_bytes());
+    file.extend(b"AIFFCOMM\0\0\0\x12");
+    file.extend(sides.to_be_bytes());
+    file.extend((data.len() as u32 / 2 / u32::from(sides)).to_be_bytes());
+    // 16 bits, and 44,100 in the 80 bits that an AIFF has for it.
+    file.extend(b"\0\x10\x40\x0e\xac\x44\0\0\0\0\0\0SSND");
+    file.extend((data.len() as u32 + 8).to_be_bytes());
+    file.extend([0; 8]);
+    [file, data].concat()
+}
+
 fn sparse(path: &Path, head: &[u8], length: u64) {
     let mut file = fs::File::create(path).expect("a file");
     file.write_all(head).expect("its head");
     file.set_len(head.len() as u64 + length).expect("its length");
 }
 
-/// D3, D9, P5: 25 files that lie. Each is refused or plays, the screen always says which, and the music goes on.
+/// D3, D9, P5: files that lie. Each is refused or plays, the screen always says which, and the music goes on.
 #[test]
 fn files_that_lie() {
     let dir = folder("lies");
@@ -60,6 +76,9 @@ fn files_that_lie() {
         ("rate without end.wav", with(24, &u32::MAX.to_le_bytes())),
         ("no sides.wav", with(22, &[0, 0])),
         ("many sides.wav", with(22, &[255, 255])),
+        ("many sides.aif", aiff(65_535, 5.0)),
+        ("one side.aif", aiff(1, 5.0)),
+        ("cut in the middle.aif", aiff(1, 5.0)[..220_000].to_vec()),
         ("no bits.wav", with(34, &[0, 0])),
         ("thirteen bits.wav", with(34, &[13, 0])),
         ("another format.wav", with(20, &[0x55, 0])),
@@ -104,23 +123,42 @@ fn files_that_lie() {
     }
     eprintln!("{}", told.join("\n"));
     let refused = |name: &str| told.iter().any(|line| line.starts_with(name) && line.ends_with("refused"));
+    let many = told.iter().filter(|line| *line == "many sides: refused").count();
+    assert_eq!(many, 2, "no music has 65,535 sides: {told:#?}");
     for name in ["nothing", "one byte", "words", "zeros", "only a head", "no rate", "no sides", "only flac"] {
         assert!(refused(name), "{name} is no music: {told:#?}");
+    }
+    for name in ["says more", "says much more", "says nothing", "one side", "cut in the middle"] {
+        assert!(!refused(name), "there is sound in {name}: {told:#?}");
     }
 }
 
 /// D9, D12: a head that promises 13 hours before 5 seconds of sound. The file is small, so there is room for it. A program
-/// that records a stream writes such heads.
+/// that records a stream writes such heads, and the size of the whole file is 33 bytes then.
 #[test]
-#[ignore = "shows a fault: the head is believed and not the size of the file, so a short song is refused for its length"]
 fn a_head_that_says_far_too_much() {
     let dir = folder("too_much");
-    put(&dir, "song.wav", &[head(44_100, u32::MAX - 1), kicks(44_100, 5.0)].concat());
+    let sound = kicks(44_100, 5.0);
+    put(&dir, "a.wav", &[head(44_100, u32::MAX - 1), sound.clone()].concat());
+    put(&dir, "b.wav", &[head(44_100, u32::MAX - 100), sound].concat());
     let mut robot = Robot::start(&["--folder", &text(&dir)]);
     robot.wait(300);
-    robot.lists();
-    let (seen, landed) = outcome(&mut robot);
-    assert!(landed, "{:?}", seen.texts());
+    for n in 0..2 {
+        robot.lists();
+        robot.all(&["turn -5", &format!("turn {n}"), "wait 50"]);
+        let (seen, landed) = outcome(&mut robot);
+        assert!(landed, "{:?}", seen.texts());
+        for _ in 0..200 {
+            if robot.deck().number("/deck/read") >= 5.0 {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            robot.wait(20);
+        }
+        // The screen still shows the length that the head says, as for each file that is cut (D9).
+        let deck = robot.deck();
+        assert!((deck.number("/deck/read") - 5.0).abs() < 0.001, "{}", deck.at("/deck"));
+    }
 }
 
 /// F2, N9, N10: names that Linux allows and nobody expects.

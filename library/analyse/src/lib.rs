@@ -20,7 +20,7 @@ use std::sync::atomic::AtomicBool;
 pub const DECODER: u32 = 1;
 
 /// The endings of the files that the decoder can read, in small letters.
-pub const MUSIC: [&str; 9] = ["mp3", "m4a", "mp4", "aac", "flac", "wav", "wave", "aif", "aiff"];
+pub use deck_decode::MUSIC;
 
 /// What one analysis can find out.
 #[derive(Debug, Clone, PartialEq)]

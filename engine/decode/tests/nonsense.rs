@@ -1,0 +1,184 @@
+//! Heads with numbers that make no sense: too many channels, lengths that no file has, and any byte that is another one.
+//! A file like that is refused, or plays what is in it. It never stops the program, hangs, or fills the memory.
+use deck_core::{Frame, SILENCE, Track};
+use deck_decode::{Outcome, Problem, open_from};
+use std::io::Cursor;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::mpsc;
+use std::time::Duration;
+
+const MP3: &[u8] = include_bytes!("made/clicks.mp3");
+const AAC: &[u8] = include_bytes!("made/clicks.aac");
+const M4A: &[u8] = include_bytes!("made/clicks.m4a");
+const ALAC: &[u8] = include_bytes!("made/lossless.m4a");
+const FLAC: &[u8] = include_bytes!("made/clicks.flac");
+const AIFF: &[u8] = include_bytes!("files/aiff_s16.aiff");
+const WAV: &[u8] = include_bytes!("files/wav_s16.wav");
+
+fn read(bytes: Vec<u8>) -> Result<(Arc<Track>, Outcome), Problem> {
+    let (send, receive) = mpsc::channel();
+    std::thread::spawn(move || send.send(open_from(Cursor::new(bytes)).map(|job| job.wait())));
+    receive.recv_timeout(Duration::from_secs(30)).expect("it stopped, or it goes on for ever")
+}
+
+fn wav(channels: u16, bits: u16, float: bool, promised: u32, data: &[u8]) -> Vec<u8> {
+    let mut file = b"RIFF".to_vec();
+    file.extend(promised.saturating_add(36).to_le_bytes());
+    file.extend(b"WAVEfmt \x10\0\0\0");
+    file.extend([if float { 3 } else { 1 }, channels].iter().flat_map(|n| n.to_le_bytes()));
+    file.extend([44_100_u32, 176_400].iter().flat_map(|n| n.to_le_bytes()));
+    file.extend([4, bits].iter().flat_map(|n| n.to_le_bytes()));
+    file.extend(b"data");
+    file.extend(promised.to_le_bytes());
+    file.extend(data);
+    file
+}
+
+fn aiff(channels: u16, bits: u16, promised: u32, data: &[u8]) -> Vec<u8> {
+    let mut file = b"FORM".to_vec();
+    file.extend((promised.saturating_add(46)).to_be_bytes());
+    file.extend(b"AIFFCOMM\0\0\0\x12");
+    file.extend(channels.to_be_bytes());
+    file.extend([0, 0, 0x10, 0]);
+    file.extend(bits.to_be_bytes());
+    file.extend(b"\x40\x0e\xac\x44\0\0\0\0\0\0SSND");
+    file.extend(promised.saturating_add(8).to_be_bytes());
+    file.extend([0; 8]);
+    file.extend(data);
+    file
+}
+
+/// Symphonia calculates the bytes of a frame in 16 bits: 65,535 channels of 16 bits have 65,534 then, and 32,769 have 2.
+/// A build for tests stops at that. A release build refuses the WAV for another reason, and played a wrong piece of the AIFF.
+#[test]
+fn more_channels_than_any_music_has_are_refused() {
+    let data = vec![1; 400_000];
+    let all = data.len() as u32;
+    for channels in [256, 1000, 16_384, 16_385, 21_846, 32_767, 32_768, 32_769, 65_535] {
+        for bits in [8, 16, 24, 32] {
+            let told = [wav(channels, bits, false, all, &data), aiff(channels, bits, all, &data)].map(read);
+            for (told, kind) in told.into_iter().zip(["WAV", "AIFF"]) {
+                assert!(matches!(told, Err(Problem::Unknown(_))), "{kind}, {channels} channels, {bits} bits: {told:?}");
+            }
+        }
+        assert!(read(wav(channels, 32, true, all, &data)).is_err());
+    }
+    for (channels, file) in [1, 2, 8, 26]
+        .map(|channels| (channels, wav(channels, 16, false, all, &data)))
+        .into_iter()
+        .chain([1, 2, 8, 64, 255].map(|channels| (channels, aiff(channels, 16, all, &data))))
+    {
+        let (track, _) = read(file).unwrap_or_else(|why| panic!("{channels} channels: {why}"));
+        assert_eq!(track.len(), Some(data.len() as u64 / 2 / u64::from(channels)), "{channels} channels");
+    }
+}
+
+/// The size of the whole file says nothing about the sound. A program that adds 36 to the largest number writes 35 there.
+#[test]
+fn a_wrong_size_of_the_whole_file_keeps_nobody_from_its_sound() {
+    let data = vec![1; 44_100 * 4];
+    let all = data.len() as u32;
+    let whole = read(aiff(2, 16, all, &data)).unwrap().0;
+    for size in [0, 4, 35, 1000, all, 0x7fff_ffff, u32::MAX] {
+        let mut files = [wav(2, 16, false, all, &data), aiff(2, 16, all, &data)];
+        files[0][4..8].copy_from_slice(&size.to_le_bytes());
+        files[1][4..8].copy_from_slice(&size.to_be_bytes());
+        for file in files {
+            let (track, outcome) = read(file).unwrap_or_else(|why| panic!("{size}: {why}"));
+            assert_eq!((track.len(), outcome), (whole.len(), Outcome::default()), "{size}");
+            let mut first: [Frame; 64] = [SILENCE; 64];
+            track.read(0, &mut first);
+            assert!(first.iter().flatten().all(|n| *n == 257.0 / 32_768.0), "{size}: {first:?}");
+        }
+    }
+}
+
+/// Rule D9 of `screen/SPEC.md`: a download that stopped plays as far as it goes.
+#[test]
+fn an_aiff_that_is_cut_plays_what_is_there() {
+    let whole = read(AIFF.to_vec()).unwrap().0;
+    let mut all = vec![SILENCE; whole.decoded() as usize];
+    whole.read(0, &mut all);
+    for length in [AIFF.len() / 2, AIFF.len() / 2 + 1, AIFF.len() - 4] {
+        let (track, outcome) = read(AIFF[..length].to_vec()).unwrap_or_else(|why| panic!("{length}: {why}"));
+        let there = track.decoded() as usize;
+        assert!(
+            outcome.cut && there >= (length - 100) / 4 && there < all.len(),
+            "{length} bytes: {track:?} {outcome:?}"
+        );
+        let mut some = vec![SILENCE; there];
+        track.read(0, &mut some);
+        assert!(some == all[..there], "{length}");
+    }
+    for length in 0..60 {
+        let told = read(AIFF[..length].to_vec());
+        assert!(told.is_err() || told.is_ok_and(|(track, _)| track.decoded() < 4), "{length}");
+    }
+}
+
+/// Each byte of each head, with the values that break most: nothing, all, and the largest number with a sign and after it.
+#[test]
+fn any_byte_of_a_head_can_be_wrong() {
+    // In a program of its own, so a memory that is full can't stop the other tests.
+    #[cfg(target_os = "linux")]
+    if std::env::var_os("DECK_LIMITED_TEST").is_none() {
+        let status = std::process::Command::new("sh")
+            .args(["-c", r#"ulimit -v 4000000 && exec "$1" --exact "$2" --nocapture"#, "sh"])
+            .arg(std::env::current_exe().unwrap())
+            .arg(std::thread::current().name().unwrap())
+            .env("DECK_LIMITED_TEST", "1")
+            .status()
+            .unwrap();
+        assert!(status.success());
+        return;
+    }
+    // Symphonia may stop with an error in a build for tests. One line for each would fill the log.
+    let tells = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |why| {
+        if std::thread::current().name() != Some("deck-decode") {
+            tells(why);
+        }
+    }));
+    let sounds =
+        [("MP3", MP3), ("AAC", AAC), ("M4A", M4A), ("ALAC", ALAC), ("FLAC", FLAC), ("AIFF", AIFF), ("WAV", WAV)];
+    let mut wrong = Vec::new();
+    for (name, sound) in sounds {
+        // The head of an M4A can stand at its end.
+        let table = sound.windows(4).position(|four| four == b"moov").filter(|_| sound[4..8] == *b"ftyp");
+        let places: Vec<usize> = (0..200).chain(table.into_iter().flat_map(|at| at..at + 1200)).collect();
+        let (plays, refused, next) = (AtomicUsize::new(0), AtomicUsize::new(0), AtomicUsize::new(0));
+        let (places, longest) = (&places, sound.len() as u64 * 64 + 4_000_000);
+        let found: Vec<String> = std::thread::scope(|scope| {
+            let work = || {
+                let mut wrong = Vec::new();
+                while let Some(at) = places.get(next.fetch_add(1, Ordering::Relaxed)) {
+                    // One byte alone, and four of them, as in a length.
+                    for (bytes, value) in [(1, 0), (1, 0x7f), (1, 0x80), (1, 0xff), (4, 0), (4, 0x7f), (4, 0xff)] {
+                        let mut file = sound.to_vec();
+                        let end = (at + bytes).min(file.len());
+                        let Some(part) = file.get_mut(*at..end) else { continue };
+                        part.fill(value);
+                        match read(file) {
+                            Ok((track, _)) => {
+                                plays.fetch_add(1, Ordering::Relaxed);
+                                let mut some: [Frame; 64] = [SILENCE; 64];
+                                track.read(0, &mut some);
+                                if track.decoded() > longest {
+                                    wrong.push(format!("{name}: {bytes} x {value} at {at}: {track:?}"));
+                                }
+                            }
+                            Err(_) => _ = refused.fetch_add(1, Ordering::Relaxed),
+                        }
+                    }
+                }
+                wrong
+            };
+            let threads: Vec<_> = (0..4).map(|_| scope.spawn(work)).collect();
+            threads.into_iter().flat_map(|thread| thread.join().expect("it goes on")).collect()
+        });
+        println!("{name}: {plays:?} play, {refused:?} are refused");
+        wrong.extend(found);
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}

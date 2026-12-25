@@ -9,14 +9,17 @@
 //! - Whoever asks never waits. [`Load::turn`] gives what has happened since the last time.
 //!
 //! The rules are D2 to D9 and D12 of `screen/SPEC.md`, for each program that has a deck.
-#![forbid(unsafe_code)]
+#![deny(unsafe_code)]
 
 mod memory;
+#[allow(unsafe_code)]
+mod os;
 mod room;
 
 use deck_core::Track;
 use deck_decode::{Decoding, Outcome};
 use memory::{Memory, Source};
+use room::Room;
 use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom};
 use std::path::Path;
@@ -26,6 +29,9 @@ use std::time::{Duration, Instant};
 
 /// How often the first second is looked for.
 const LOOK: Duration = Duration::from_micros(2500);
+
+/// So long a song waits for room in the memory. Looking for the beats of an hour of music takes some seconds.
+const PATIENCE: Duration = Duration::from_secs(60);
 
 /// No song has more bytes than this, and a damaged disk can say any length.
 const LONGEST: u64 = 16 << 30;
@@ -140,22 +146,22 @@ impl Load {
 
     /// The same with bytes that come from somewhere else. `open` runs on the thread that reads.
     pub fn from<B: Bytes>(open: impl FnOnce() -> io::Result<B> + Send + 'static, expected: Option<Expected>) -> Load {
-        Load::with_memory(open, expected, Memory::new(memory::MOST), room::memory())
+        Load::with_memory(open, expected, Memory::new(memory::MOST), Room::here())
     }
 
     fn with_memory<B: Bytes>(
         open: impl FnOnce() -> io::Result<B> + Send + 'static,
         expected: Option<Expected>,
         memory: Memory,
-        // How much the computer has.
-        computer: u64,
+        // What else is in the memory of the computer.
+        room: Arc<Room>,
     ) -> Load {
         let (begun, memory) = (Instant::now(), Arc::new(memory));
         let (steps, told) = channel();
         let teller = Teller { begun, steps };
         let (own, on_thread) = (Arc::clone(&memory), teller.clone());
         let reading = std::thread::Builder::new().name("deck-load".into());
-        if let Err(err) = reading.spawn(move || read(open, expected, computer, &own, &on_thread)) {
+        if let Err(err) = reading.spawn(move || read(open, expected, room, &own, &on_thread)) {
             teller.tell(Step::Refused(format!("the computer has no room for more work: {err}")));
             teller.tell(Step::Read { identity: Identity::Unknown, sum: None });
         }
@@ -236,7 +242,7 @@ impl Drop for Load {
 fn read<B: Bytes>(
     open: impl FnOnce() -> io::Result<B>,
     expected: Option<Expected>,
-    computer: u64,
+    room: Arc<Room>,
     memory: &Arc<Memory>,
     teller: &Teller,
 ) {
@@ -258,7 +264,7 @@ fn read<B: Bytes>(
     let source = memory.open(length);
     let (own, on_thread, compare) = (Arc::clone(memory), teller.clone(), expected.is_some());
     let decoding = std::thread::Builder::new().name("deck-load-open".into());
-    if let Err(err) = decoding.spawn(move || decode(source, length, compare, computer, &own, &on_thread)) {
+    if let Err(err) = decoding.spawn(move || decode(source, length, compare, &room, &own, &on_thread)) {
         teller.tell(Step::Refused(format!("the computer has no room for more work: {err}")));
         teller.tell(unknown);
         return;
@@ -276,7 +282,7 @@ fn read<B: Bytes>(
 
 /// The thread that waits for the decoder. It holds the track only until it was told. `length` is that of the file, and
 /// `compare` when somebody has said what to expect.
-fn decode(mut source: Source, length: u64, compare: bool, computer: u64, memory: &Memory, teller: &Teller) {
+fn decode(mut source: Source, length: u64, compare: bool, room: &Room, memory: &Memory, teller: &Teller) {
     let refuse = |why: String| {
         teller.tell(Step::Refused(why));
         // Then the rest of the file says nothing that anybody asked for, and the stick is free for the next song.
@@ -292,8 +298,12 @@ fn decode(mut source: Source, length: u64, compare: bool, computer: u64, memory:
         Err(problem) => return refuse(problem.to_string()),
     };
     let track = Arc::clone(&decoding.track);
-    if let Some(why) = room::too_much(&track, length, &start[..there], computer) {
-        return refuse(why);
+    let frames = match room::needs(&track, length, &start[..there], room) {
+        Ok(frames) => frames,
+        Err(why) => return refuse(why),
+    };
+    if !waits_for_room(room, &track, frames, memory) {
+        return refuse("the songs before it still fill the memory of this computer".into());
     }
     while decoding.outcome().is_none() && track.decoded() < u64::from(track.rate()) {
         std::thread::sleep(LOOK);
@@ -306,10 +316,29 @@ fn decode(mut source: Source, length: u64, compare: bool, computer: u64, memory:
         return refuse(deck_decode::Problem::Unreadable(why).to_string());
     }
     // A file can say another length than it has.
-    memory.stop_at(&track, room::most_frames(computer));
+    memory.stop_at(&track, room.most_frames());
     teller.tell(Step::Open(track));
     let outcome = decoding.wait_without_track();
     teller.tell(Step::End(outcome));
+}
+
+/// Songs that left the deck can still fill the memory, and a computer without any stops the program. So this one waits
+/// until they are gone, and what is on the deck plays on. Gives `false` when that takes too long.
+fn waits_for_room(room: &Room, track: &Arc<Track>, frames: u64, memory: &Memory) -> bool {
+    let begun = Instant::now();
+    while !room.takes(track, frames) {
+        if memory.is_stopped() {
+            return true;
+        }
+        if begun.elapsed() > PATIENCE {
+            memory.let_go(true);
+            return false;
+        }
+        memory.hold(true);
+        std::thread::sleep(LOOK);
+    }
+    memory.hold(false);
+    true
 }
 
 #[cfg(test)]
@@ -331,13 +360,16 @@ mod tests {
         }
     }
 
-    /// The first step of 10 seconds of music, on a computer with so many bytes.
-    fn first(says_its_length: bool, computer: u64) -> Step {
+    /// Starts to load 10 seconds of music.
+    fn song(says_its_length: bool, room: &Arc<Room>) -> Load {
         let bytes = 10 * 44_100 * 4_u32;
         let mut wav = b"RIFF\0\0\0\0WAVEfmt \x10\0\0\0\x01\0\x02\0\x44\xac\0\0\x10\xb1\x02\0\x04\0\x10\0data".to_vec();
         wav.extend(if says_its_length { bytes.to_le_bytes() } else { [0; 4] });
         wav.resize(wav.len() + bytes as usize, 1);
-        let mut load = Load::with_memory(move || Ok(Wav(wav)), None, Memory::new(memory::MOST), computer);
+        Load::with_memory(move || Ok(Wav(wav)), None, Memory::new(memory::MOST), Arc::clone(room))
+    }
+
+    fn step(load: &mut Load) -> Step {
         loop {
             match load.turn() {
                 Some(told) => return told.step,
@@ -346,12 +378,50 @@ mod tests {
         }
     }
 
+    fn track(load: &mut Load) -> Arc<Track> {
+        match step(load) {
+            Step::Open(track) => track,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    /// The first step on a computer with so many bytes.
+    fn first(says_its_length: bool, computer: u64) -> Step {
+        step(&mut song(says_its_length, &Arc::new(Room::new(computer))))
+    }
+
     #[test]
     fn a_song_that_doesnt_fit_never_opens() {
         // In memory, it takes 3.5 MB, and it may take a third.
         for says_its_length in [true, false] {
             assert!(matches!(first(says_its_length, 12_000_000), Step::Open(_)), "{says_its_length}");
             assert!(matches!(first(says_its_length, 10_000_000), Step::Refused(_)), "{says_its_length}");
+        }
+    }
+    #[test]
+    fn a_song_waits_until_the_one_before_the_last_is_gone() {
+        for says_its_length in [true, false] {
+            // Two of them fit into two thirds.
+            let room = Arc::new(Room::new(12_000_000));
+            let (mut first, mut second) = (song(says_its_length, &room), song(says_its_length, &room));
+            let (off_the_deck, on_the_deck) = (track(&mut first), track(&mut second));
+            let waits = |load: &mut Load| {
+                for _ in 0..80 {
+                    assert!(load.turn().is_none(), "there is no room for it");
+                    std::thread::sleep(LOOK);
+                }
+            };
+            let mut third = song(says_its_length, &room);
+            waits(&mut third);
+            // Somebody chooses another one, and that one waits too.
+            drop(third);
+            let mut fourth = song(says_its_length, &room);
+            waits(&mut fourth);
+            drop(off_the_deck);
+            let coming = track(&mut fourth);
+            // It waited, and has lost nothing.
+            while !matches!(step(&mut fourth), Step::End(_)) {}
+            assert_eq!((coming.len(), on_the_deck.len()), (Some(441_000), Some(441_000)));
         }
     }
 }

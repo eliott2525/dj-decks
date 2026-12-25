@@ -1,21 +1,24 @@
 //! A computer that is full (rule D12). The song that plays must go on, whatever is asked for beside it.
 #![cfg(target_os = "linux")]
-use crate::sounds::{folder, head};
+use crate::sounds::{folder, head, kicks};
 use crate::wired::Wired;
 use std::fs;
 use std::io::Write;
 use std::process::Command;
+use std::time::{Duration, Instant};
 
-/// What Linux says about the program: megabytes in memory, threads, and open files.
+/// One number that Linux knows about a program.
+fn says(id: u32, name: &str) -> u64 {
+    let about = fs::read_to_string(format!("/proc/{id}/status")).expect("it lives");
+    let line = about.lines().find(|line| line.starts_with(name)).expect("Linux says it");
+    line.split_whitespace().nth(1).and_then(|number| number.parse().ok()).expect("a number")
+}
+
+/// Megabytes in memory, threads, and open files.
 fn uses(robot: &Wired) -> (u64, u64, usize) {
     let id = robot.child.id();
-    let about = fs::read_to_string(format!("/proc/{id}/status")).expect("it lives");
-    let of = |name: &str| {
-        let line = about.lines().find(|line| line.starts_with(name)).expect("Linux says it");
-        line.split_whitespace().nth(1).and_then(|number| number.parse::<u64>().ok()).expect("a number")
-    };
     let files = fs::read_dir(format!("/proc/{id}/fd")).expect("its files").count();
-    (of("VmRSS:") / 1024, of("Threads:"), files)
+    (says(id, "VmRSS:") / 1024, says(id, "Threads:"), files)
 }
 
 /// A night: 120 songs of 5 minutes, and the source goes and comes back 40 times. Nothing piles up.
@@ -58,43 +61,73 @@ fn a_night_leaves_nothing_behind() {
     fs::remove_dir_all(&dir).expect("away with them");
 }
 
-/// The song that plays takes 1.27 GB, and the program may have 3 GB. A second one doesn't fit beside it for long.
+/// A player with little memory, and a DJ who quickly chooses one song of an hour after another. Each takes 1.27 GB, and
+/// the search for its beats holds it for seconds after it left the deck. Three of them, with the rest of the program, are
+/// too much.
 #[test]
-fn a_song_that_doesnt_fit_leaves_the_music_alone() {
+fn many_long_songs_dont_fill_the_memory() {
+    /// What the program may ask for, in kilobytes. It asks for about 1 GB that it never uses.
+    const PLAYER: u64 = 4_500_000;
+    /// Two songs, and 600 MB for the files that they come from and the rest of the program.
+    const MOST: u64 = (2 * 3600 * 44_100 * 8 + (600 << 20)) / 1024;
     let dir = folder("memory");
-    let data = 44_100 * 2 * 3600;
-    for name in ["a.wav", "b.wav", "c.wav", "d.wav"] {
-        let mut file = fs::File::create(dir.join(name)).expect("a file");
-        file.write_all(&head(44_100, data)).expect("its head");
-        file.set_len(u64::from(data) + 44).expect("its length");
+    let minute = kicks(44_100, 60.0);
+    let mut file = fs::File::create(dir.join("a.wav")).expect("a file");
+    file.write_all(&head(44_100, minute.len() as u32 * 60)).expect("its head");
+    for _ in 0..60 {
+        file.write_all(&minute).expect("a minute");
+    }
+    drop(file);
+    for name in ["b.wav", "c.wav", "d.wav", "e.wav"] {
+        fs::hard_link(dir.join("a.wav"), dir.join(name)).expect("the same bytes");
     }
     let mut program = Command::new("sh");
-    program.args(["-c", "ulimit -v 3000000; exec \"$0\" --robot --clock real --folder \"$1\""]);
+    program.args(["-c", &format!("ulimit -v {PLAYER}; exec \"$0\" --robot --clock real --folder \"$1\"")]);
     program.arg(env!("CARGO_BIN_EXE_deck-screen")).arg(&dir);
     let mut robot = Wired::start(program);
     robot.wait(1000);
     robot.lists();
     robot.all(&["tap knob", "wait 1000", "tap play", "wait 200"]);
     assert!(robot.state().plays());
-    for n in 0..3 {
+    for n in 0..4 {
+        // All of it is in memory.
+        while {
+            let seen = robot.deck();
+            seen.number("/deck/read") < seen.number("/deck/length")
+        } {
+            robot.wait(20);
+        }
         robot.lists();
         robot.all(&["turn 1", "wait 50", "down knob", "wait 420", "up knob", "wait 380"]);
         assert!(robot.state().asks(), "{}", robot.story());
+        let mut before = robot.deck();
+        let (load, begun) = (before.number("/deck/load"), Instant::now());
         robot.all(&["tap knob"]);
-        for _ in 0..50 {
+        // The song on the deck plays on until the next one has room.
+        loop {
             robot.wait(200);
-            let seen = robot.state();
-            if seen.at("/coming").is_null() && !seen.plays() {
-                // It landed, so the DJ starts it.
-                robot.all(&["tap play", "wait 300"]);
-                assert!(robot.state().plays(), "song {n}\n{}", robot.story());
+            let now = robot.deck();
+            if now.number("/deck/load") > load {
+                break;
             }
+            assert!(now.plays() && now.place() > before.place() + 0.1, "song {n}: {}", now.at("/deck"));
+            assert!(begun.elapsed() < Duration::from_secs(60), "song {n} never came\n{}", robot.story());
+            before = now;
         }
+        eprintln!("song {n} was on the deck after {:.1} s", begun.elapsed().as_secs_f64());
+        robot.all(&["tap play", "wait 300"]);
         let before = robot.deck();
         robot.wait(1000);
         let after = robot.deck();
         assert!(after.plays() && after.place() > before.place() + 0.9, "song {n}: {}", after.at("/deck"));
         assert_eq!(after.count("/sound/missing_frames"), 0);
     }
+    let most = says(robot.child.id(), "VmHWM:");
+    eprintln!(
+        "at most {} MB were in memory, and {} MB asked for",
+        most / 1024,
+        says(robot.child.id(), "VmPeak:") / 1024
+    );
+    assert!(most < MOST, "{most} kB");
     fs::remove_dir_all(&dir).expect("away with them");
 }
