@@ -262,8 +262,9 @@ impl Inlet {
         }
     }
 
-    /// The mixer's card was away. Silent at once, and the reserve fills again: what is in it is old.
-    pub(crate) fn rest(&mut self) {
+    /// The mixer's card was away. Silent at once, and the reserve fills again: what is in it is old. [`crate::LiveMixer`]
+    /// calls it. A test that has an inlet of its own does the same.
+    pub fn rest(&mut self) {
         let look = self.reserve.look();
         (self.seen, self.start, self.from) = (look.written, look.start, look.written);
         (self.playing, self.volume, self.end) = (false, 0.0, None);
@@ -316,6 +317,12 @@ impl Inlet {
     /// The longest piece that came so far. When it is longer than [`Blocks::piece`], the reserve is too small.
     pub fn longest(&self) -> usize {
         self.reserve.longest()
+    }
+
+    /// How many frames had arrived at the last look, and with which one the newest stream began. The same pieces with the
+    /// same looks give the same sound, so a test can play a recorded evening again.
+    pub fn noticed(&self) -> [u64; 2] {
+        [self.seen, self.start]
     }
 
     /// The frame of the player that is read next, with the part of the way to the one after it.
