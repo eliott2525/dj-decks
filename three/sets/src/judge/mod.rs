@@ -54,6 +54,7 @@ pub mod check {
     pub const GATE: &str = "nothing is heard before the hands are known";
     pub const HANDS: &str = "the mixer is where the hands are";
     pub const RECOVERY: &str = "everything is back soon after a failure";
+    pub const SAID: &str = "the mixer says what is missing";
     pub const MEMORY: &str = "the memory doesn't grow";
 }
 
@@ -70,7 +71,7 @@ pub struct Check {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Recovery {
     pub failure: Failure,
-    /// From the failure until the mixer said something about it.
+    /// From the failure until the mixer said something about it. While the mixer or its card is away, it can't.
     pub said: Option<f64>,
     /// From the moment at which the thing was there again until the mixer played it again.
     pub back: Option<f64>,

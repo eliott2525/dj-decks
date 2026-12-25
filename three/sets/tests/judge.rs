@@ -83,6 +83,11 @@ fn a_player_that_never_comes_back() {
 }
 
 #[test]
+fn a_mixer_that_says_nothing() {
+    finds("doesn't say who", 4, 1.0, How::Only(What::Crash(Who::Player(Channel::A))));
+}
+
+#[test]
 fn too_loud() {
     finds("behind its limiter", 2, 1.0, How::Calm);
 }
@@ -94,7 +99,7 @@ fn nothing_is_found_where_nothing_is() {
         let night = one(seed, minutes * 60.0, how, None, false);
         // The memory belongs to all tests of this program together.
         assert!(night.verdict.wrong().iter().all(|what| *what == check::MEMORY), "{}", night.verdict);
-        assert_eq!(night.verdict.checks.len(), 20);
+        assert_eq!(night.verdict.checks.len(), 21);
         assert!(night.verdict.checks.iter().any(|one| one.what == check::HEARD));
     }
 }
