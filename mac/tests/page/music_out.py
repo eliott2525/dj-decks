@@ -164,10 +164,10 @@ def test_a_folder_on_this_mac(page):
     panel.get_by_role('checkbox', name='Warm-up').check()
     panel.get_by_role('button', name='Choose a folder on this Mac…').click()
     expect(panel.get_by_role('radio', name='Decks test')).to_be_checked()
-    expect(panel).to_contain_text('A new folder in /Users/dj/Desktop')
+    expect(panel).to_contain_text('A new folder in /Volumes/Work/Sets')
     panel.get_by_role('button', name=re.compile('Copy .* songs')).click()
     expect(box(page)).to_contain_text('“Decks test” is ready', timeout=8000)
-    expect(box(page)).to_contain_text('It is in /Users/dj/Desktop.')
+    expect(box(page)).to_contain_text('It is in /Volumes/Work/Sets.')
 
 
 def test_it_waits_for_new_music(page):
