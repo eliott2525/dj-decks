@@ -16,7 +16,11 @@ pub fn too_much(track: &Track, length: u64, start: &[u8], memory: u64) -> Option
     if !RATES.contains(&rate) {
         return Some(format!("it says that it has {rate} samples a second"));
     }
-    let frames = track.expected_len().unwrap_or_else(|| roughly(rate, length, start));
+    let frames = match track.expected_len() {
+        // A damaged head can promise any length, and a small file has room for it.
+        Some(says) => says.min(at_most(rate, length, start)),
+        None => roughly(rate, length, start),
+    };
     (frames > most_frames(memory)).then(|| {
         format!("it is {} minutes long, and this computer has no room for that", frames / u64::from(rate) / 60)
     })
@@ -25,6 +29,29 @@ pub fn too_much(track: &Track, length: u64, start: &[u8], memory: u64) -> Option
 /// The track before it is there too for a moment, and the rest of the program and the computer need the third part.
 pub fn most_frames(memory: u64) -> u64 {
     memory / 3 / size_of::<Frame>() as u64
+}
+
+/// No music is longer than this in a file of this length, in frames. When some is, it still ends at the third
+/// (`Memory::stop_at`).
+fn at_most(rate: u32, length: u64, start: &[u8]) -> u64 {
+    let a_second = if start.starts_with(b"RIFF") || start.starts_with(b"FORM") {
+        // The decoder has already compared what it says with the length of the file, because each frame has as many bytes.
+        return u64::MAX;
+    } else if start.starts_with(b"fLaC") {
+        // A tenth of 16 bits for both sides. Music is packed to about a half.
+        u64::from(rate) * 4 / 10
+    } else if rate >= 32_000 {
+        // 32 kilobits a second: an MP3 has no fewer.
+        4_000
+    } else {
+        // The slow rates of an MP3 go down to 8.
+        1_000
+    };
+    in_frames(rate, length, a_second)
+}
+
+fn in_frames(rate: u32, length: u64, bytes_a_second: u64) -> u64 {
+    u64::try_from(u128::from(length) * u128::from(rate) / u128::from(bytes_a_second)).unwrap_or(u64::MAX)
 }
 
 /// The length of a file that doesn't say it, in frames.
@@ -40,8 +67,7 @@ fn roughly(rate: u32, length: u64, start: &[u8]) -> u64 {
         None
     };
     // An MP3 or AAC has at least about 16 kB a second.
-    let a_second = packed.filter(|bytes| *bytes > 0).unwrap_or(16_000);
-    (u128::from(length) * u128::from(rate) / u128::from(a_second)) as u64
+    in_frames(rate, length, packed.filter(|bytes| *bytes > 0).unwrap_or(16_000))
 }
 
 /// The memory of this computer, in bytes.
@@ -80,15 +106,30 @@ mod tests {
 
     #[test]
     fn a_song_that_would_fill_the_memory_is_refused() {
-        let minutes = |minutes: u64| says(48_000, Some(minutes * 60 * 48_000))(1, b"", PLAYER);
+        // An MP3 of 320 kilobits a second.
+        let minutes = |minutes: u64| says(48_000, Some(minutes * 60 * 48_000))(minutes * 60 * 40_000, b"", PLAYER);
         assert_eq!(minutes(6), None);
         assert_eq!(minutes(60), None);
         assert_eq!(minutes(600).unwrap(), "it is 600 minutes long, and this computer has no room for that");
-        assert!(says(48_000, Some(u64::MAX))(1, b"", PLAYER).is_some());
+        assert!(says(48_000, Some(u64::MAX))(u64::MAX, b"", PLAYER).is_some());
         for rate in [1, 3_999, 768_001, u32::MAX] {
             assert!(says(rate, Some(10))(1, b"", PLAYER).unwrap().contains("samples a second"), "{rate}");
         }
         assert!(memory() > 256 << 20);
+    }
+
+    #[test]
+    fn a_small_file_that_promises_hours_has_room() {
+        let hours = |rate: u32, hours: u64| says(rate, Some(hours * 3600 * u64::from(rate)));
+        // 5 minutes of an MP3 with 320 kilobits a second, and of a FLAC.
+        assert_eq!(hours(44_100, 13)(300 * 40_000, b"ID3", PLAYER), None);
+        assert_eq!(hours(44_100, 13)(300 * 100_000, b"fLaC", PLAYER), None);
+        // Three hours that are true: a talk in an MP3 with 32 kilobits, one at a slow rate with 16, and a quiet FLAC.
+        assert!(hours(44_100, 3)(3 * 3600 * 4_000, b"ID3", PLAYER).unwrap().contains("180 minutes"));
+        assert!(hours(24_000, 3)(3 * 3600 * 2_000, b"ID3", PLAYER).unwrap().contains("180 minutes"));
+        assert!(hours(44_100, 3)(3 * 3600 * 30_000, b"fLaC", PLAYER).unwrap().contains("180 minutes"));
+        // The decoder has looked at these.
+        assert!(hours(44_100, 3)(1, b"RIFF", PLAYER).is_some() && hours(44_100, 3)(1, b"FORM", PLAYER).is_some());
     }
 
     #[test]

@@ -20,7 +20,9 @@ use symphonia::core::codecs::CodecParameters;
 use symphonia::core::codecs::audio::well_known::{
     CODEC_ID_AAC, CODEC_ID_AC3, CODEC_ID_ADPCM_G722, CODEC_ID_ADPCM_G726, CODEC_ID_ADPCM_G726LE, CODEC_ID_ADPCM_IMA_QT,
     CODEC_ID_ADPCM_IMA_WAV, CODEC_ID_ADPCM_MS, CODEC_ID_DCA, CODEC_ID_EAC3, CODEC_ID_MP1, CODEC_ID_MP2, CODEC_ID_MP3,
-    CODEC_ID_OPUS, CODEC_ID_VORBIS, CODEC_ID_WMA,
+    CODEC_ID_OPUS, CODEC_ID_PCM_ALAW, CODEC_ID_PCM_F32BE, CODEC_ID_PCM_F32LE, CODEC_ID_PCM_F64BE, CODEC_ID_PCM_F64LE,
+    CODEC_ID_PCM_MULAW, CODEC_ID_PCM_S8, CODEC_ID_PCM_S16BE, CODEC_ID_PCM_S16LE, CODEC_ID_PCM_S24BE,
+    CODEC_ID_PCM_S24LE, CODEC_ID_PCM_S32BE, CODEC_ID_PCM_S32LE, CODEC_ID_PCM_U8, CODEC_ID_VORBIS, CODEC_ID_WMA,
 };
 use symphonia::core::codecs::audio::{AudioCodecId, AudioCodecParameters, AudioDecoder, AudioDecoderOptions};
 use symphonia::core::errors::Error;
@@ -35,12 +37,19 @@ use symphonia::core::units::TimeBase;
 /// What [`open_from`] reads: bytes that can be read from any place. A `File` is one.
 pub use symphonia::core::io::MediaSource;
 
+/// The endings of the files that [`open`] can read, in small letters. It never looks at them itself: they are for whoever
+/// makes a list of the music in a folder. `.fla` is a FLAC, as on page 13 of the manual of the CDJ-3000.
+pub const MUSIC: [&str; 10] = ["mp3", "m4a", "mp4", "aac", "flac", "fla", "wav", "wave", "aif", "aiff"];
+
 /// Maximum frames filled for one damaged packet when its duration is missing or wild.
 const MAX_DAMAGED_PACKET_FRAMES: u64 = 65_536;
 /// Maximum timestamp gap we trust as damaged frames between two packets (~10 seconds at 96 kHz).
 const MAX_TRUSTED_GAP_FRAMES: u64 = 960_000;
 /// Default silence length if a damaged packet has no duration and no previous packet decoded.
 const FALLBACK_PACKET_FRAMES: u64 = 1152;
+/// More channels than any music has. Symphonia 0.6.1 calculates the length of a frame in 16 bits, so with more than 16,383
+/// it reads the sound with a wrong one. It also reserves memory for each channel: 300 MB with 65,535.
+const MOST_CHANNELS: usize = 255;
 /// Fixed-size block of silence used when pushing damaged frames to [`TrackWriter`].
 const SILENCE_BLOCK: [Frame; 1024] = [SILENCE; 1024];
 
@@ -185,15 +194,16 @@ fn find_edges(path: &Path) -> Result<Edges, Problem> {
 /// The part of a file that [`open`] looks at for sound, ready for Symphonia: without the tags after it, and with a
 /// length when a recorder that crashed left none in a WAV.
 pub fn source(file: File) -> std::io::Result<Box<dyn MediaSource>> {
-    sound_of(file)
+    Ok(sound_of(file)?.0)
 }
 
-fn sound_of(mut file: impl MediaSource + 'static) -> std::io::Result<Box<dyn MediaSource>> {
+/// `true` when the file is known to end before its sound does.
+fn sound_of(mut file: impl MediaSource + 'static) -> std::io::Result<(Box<dyn MediaSource>, bool)> {
     let end = tags::sound_end(&mut file)?;
     if file.byte_len().is_some_and(|length| end < length) {
-        return Ok(Box::new(tags::Until::new(file, end)));
+        return Ok((Box::new(tags::Until::new(file, end)), false));
     }
-    Ok(wave::PatchedWav::wrap_if_zero_sized(file))
+    Ok(wave::Patched::wrap(file))
 }
 
 impl Decoding {
@@ -260,10 +270,11 @@ fn decode_file(
 
     // Read ISO/MP4 edit lists before probing because Symphonia 0.6.1 does not apply or expose `elst`.
     let mp4_edits = mp4::sniff_mp4_edits(&mut file);
+    let file_len = file.byte_len();
     let cut_mp4 = head.get(4..8) == Some(b"ftyp") && mp4_edits.is_none();
 
-    let source = match sound_of(file) {
-        Ok(source) => source,
+    let (source, ends_early) = match sound_of(file) {
+        Ok(found) => found,
         Err(err) => {
             send_err(ready_tx, Problem::Unreadable(err.to_string()));
             return;
@@ -448,6 +459,9 @@ fn decode_file(
             } else {
                 compute_expected_len(declared_frames, mp4_trim, format_id).filter(|&n| n > 0)
             };
+            // A head can promise 13 hours before 5 seconds of sound. Sound that isn't packed can't be longer than its file.
+            let holds = file_len.zip(selected.frame_bytes).map_or(u64::MAX, |(length, frame)| length / frame);
+            let expected = expected.map(|n| n.min(holds));
             let (writer, track) = Track::new(pkt_rate, expected.map(|n| n.min(MAX_FRAMES)));
             state.writer = Some(writer);
             state.track = Some(track);
@@ -532,6 +546,8 @@ fn decode_file(
                 outcome.cut = true;
             }
         }
+
+        outcome.cut |= ends_early && state.writer.is_some();
 
         // Check if a file with an exact declared frame count stopped early.
         if state.has_exact_end
@@ -763,6 +779,8 @@ struct SelectedTrack {
     mp3_delay: Option<u32>,
     mp3_padding: Option<u32>,
     exact_declared: bool,
+    /// How many bytes each frame has in the file, when the sound isn't packed.
+    frame_bytes: Option<u64>,
     decoder: Box<dyn AudioDecoder>,
 }
 
@@ -799,6 +817,12 @@ fn select_audio_track(format: &dyn FormatReader) -> Result<SelectedTrack, Proble
             continue;
         }
 
+        let channels = params.channels.as_ref().map_or(0, |channels| channels.count());
+        if channels > MOST_CHANNELS {
+            first_problem.get_or_insert_with(|| Problem::Unknown(Some(format!("sound with {channels} channels"))));
+            continue;
+        }
+
         // Disable Symphonia's built-in gapless trimming for MPEG audio because MpaReader trims against
         // rough bitrate estimates (without Xing) and stale Info counts. We trim LAME delay/padding ourselves.
         let dec_opts = AudioDecoderOptions::default().gapless(!is_mpeg_audio(params.codec));
@@ -823,6 +847,7 @@ fn select_audio_track(format: &dyn FormatReader) -> Result<SelectedTrack, Proble
                     mp3_delay: track.delay,
                     mp3_padding: track.padding,
                     exact_declared,
+                    frame_bytes: frame_bytes(params),
                     decoder,
                 });
             }
@@ -834,6 +859,18 @@ fn select_audio_track(format: &dyn FormatReader) -> Result<SelectedTrack, Proble
     }
 
     Err(first_problem.unwrap_or(Problem::Unknown(None)))
+}
+
+fn frame_bytes(params: &AudioCodecParameters) -> Option<u64> {
+    let sample = match params.codec {
+        CODEC_ID_PCM_S8 | CODEC_ID_PCM_U8 | CODEC_ID_PCM_ALAW | CODEC_ID_PCM_MULAW => 1,
+        CODEC_ID_PCM_S16LE | CODEC_ID_PCM_S16BE => 2,
+        CODEC_ID_PCM_S24LE | CODEC_ID_PCM_S24BE => 3,
+        CODEC_ID_PCM_S32LE | CODEC_ID_PCM_S32BE | CODEC_ID_PCM_F32LE | CODEC_ID_PCM_F32BE => 4,
+        CODEC_ID_PCM_F64LE | CODEC_ID_PCM_F64BE => 8,
+        _ => return None,
+    };
+    Some(sample * params.channels.as_ref()?.count() as u64).filter(|bytes| *bytes > 0)
 }
 
 fn unsupported_codec_name(params: &AudioCodecParameters) -> Option<String> {
