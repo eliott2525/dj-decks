@@ -76,7 +76,6 @@ The core says by itself that the decks don't answer, that a song didn't load and
 
 ## Agreed, and not in the program yet
 
-The pretend program has the first line already. When the real one has it, it moves to [BRIDGE.md](../BRIDGE.md).
+When the program has it, it moves to [BRIDGE.md](../BRIDGE.md).
 
-- `mixTurn` also takes `filter` (deck, from -1 to 1, 0 is off), `echo` and `reverb` (deck, 0 or 1), and without a deck `echoAmount`, `reverbAmount` and `reverbLength` (0 to 1) and `echoBeats` (1/16 to 4). `mixState.controls` has the same names. The program takes the tempo of the echo from the decks by itself.
 - `mixHear {id, start}` plays a song of the list in the headphones while a deck plays, and `mixHush` ends it. It refuses with a reason when the headphones have no way of their own, so it can never reach the room. `mixState.hear` is null or `{id, position, speed}`. `app.hear` uses it, so no other part changes.

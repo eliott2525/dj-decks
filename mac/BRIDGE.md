@@ -252,7 +252,11 @@ sounds.
   keyLock, quantize, loop, loopHalve, loopDouble, loopExit, jump, seek. age is
   how many milliseconds ago the hand moved. bend holds until a bend of 0.
 - `"mixTurn", {control,deck,value}`: gain, low, mid, high from -1 to 1, and
-  fader, cue, blend, phones, main from 0 to 1.
+  fader, cue, blend, phones, main from 0 to 1. The effects: filter (deck) from
+  -1 to 1, and 0 is off. echo and reverb (deck), 0 or 1. Without a deck
+  echoAmount, reverbAmount and reverbLength from 0 to 1, and echoBeats from 1/16
+  to 4. The program takes the tempo of the echo from the decks by itself:
+  controls.echoTempo only shows it.
 - `"mixOutputs"` lists the outputs, and `"mixOutput", {id}` opens one. "" is the
   one that the system uses at that moment. Every output starts with "room".
 - `"mixListen", {to,alone}` chooses "room", "phones", "split" or "separate".
