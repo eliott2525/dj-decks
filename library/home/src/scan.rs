@@ -165,6 +165,7 @@ impl Home {
         stop: &AtomicBool,
         tell: &mut dyn FnMut(usize, usize),
     ) -> Result<Scan, Problem> {
+        let before = self.db.total_changes();
         let (known, broken) = (self.known_files()?, self.broken_files()?);
         let mut had: HashMap<AudioId, HashSet<&Path>> = HashMap::new();
         for (path, file) in &known {
@@ -265,6 +266,7 @@ impl Home {
         }
         scan.gone = gone(&change)?;
         change.commit()?;
+        scan.changed = self.db.total_changes() != before;
         Ok(scan)
     }
 
@@ -326,7 +328,8 @@ impl Home {
         let change = self.write()?;
         if let Some(folder) = folder {
             let sql = "INSERT INTO folders (path, inode) VALUES (?, ?)
-                       ON CONFLICT (path) DO UPDATE SET inode = coalesce(excluded.inode, inode)";
+                       ON CONFLICT (path) DO UPDATE SET inode = excluded.inode WHERE excluded.inode != inode
+                       OR inode IS NULL AND excluded.inode IS NOT NULL";
             let inode = inode(folder).filter(|_| !is_empty(folder));
             change.execute(sql, params![folder.as_os_str().as_bytes(), inode])?;
         }
