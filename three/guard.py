@@ -76,6 +76,20 @@ def kill_all(mark, quiet):
     return marked(mark)
 
 
+def unmount(folder):
+    """Takes away the small disks that the run has put into its folder."""
+    try:
+        with open("/proc/self/mounts") as file:
+            places = [line.split()[1] for line in file]
+    except OSError:
+        # Only Linux has it, and only there a run mounts something.
+        return
+    for place in places:
+        if place.startswith(folder + "/"):
+            root = [] if os.getuid() == 0 else ["sudo", "-n"]
+            subprocess.run([*root, "umount", "--lazy", place], check=False)
+
+
 def main():
     for one in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
         signal.signal(one, signal.SIG_IGN)
@@ -88,6 +102,7 @@ def main():
         pass
     said = sys.stdin.buffer.read()
     left = kill_all(mark, 0 if said == b"end\n" else BORN)
+    unmount(folder)
     if not keep:
         shutil.rmtree(folder, ignore_errors=True)
     if left:
