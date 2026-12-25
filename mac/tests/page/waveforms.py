@@ -346,6 +346,23 @@ def test_the_picture_never_goes_back_with_late_answers(page):
 
 
 @few
+def test_uncertain_answers_dont_shake_the_picture(page):
+    """Each answer is wrong by up to 50 ms, much more than the clock of the sound ever is."""
+    song(page, 0, 0, 30)
+    page.evaluate("""() => {
+      const { mixState } = pretend.answers
+      pretend.answers.mixState = () => {
+        const answer = structuredClone(mixState())
+        for (const d of answer.decks) if (d?.speed) d.position += Math.random() / 10 - .05
+        return answer
+      }
+    }""")
+    play(page, 0)
+    assert goes_on(record(page, 3000), 'uncertain') < 4
+    assert off(page) < .05
+
+
+@few
 def test_a_loop_that_runs_for_long(page):
     """Small loops, so that many answers come near an end."""
     song(page, 0, 0, 30)
