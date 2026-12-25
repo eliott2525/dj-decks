@@ -74,7 +74,9 @@ class Window:
         await self.page.goto(address + '?' + urlencode(query))
         if slow:
             await self.js(f'pretend.slow = {slow}')
-        await self.page.wait_for_function('hands.truth().decks && document.querySelector("[role=listbox]") && app.ready', timeout=20000)
+        # The page forbids `eval`, which Playwright's own way to wait needs.
+        if not await self.until('app.ready && app.state && document.querySelector("[role=listbox]")', 25000):
+            self.fault('stopped', 'the window isn’t ready after 25 s', 'Shared', self.name)
         return self
 
     async def send(self, message):
@@ -579,12 +581,17 @@ async def refused(run):
         await w.press('button', '^(play|pause), deck a$', True)
         if not await w.counted(since, 'mixPress', 1):
             w.fault('lost press', 'Play sends nothing while the state of the decks doesn’t come', 'Decks')
-        w.run.report.numbers.append(f'the page knows after 2.4 s that the decks don’t answer: {bool(stale)}')
+        said = await w.js('hands.message()')
+        if stale and said:
+            w.held('decks that stopped answering, and the window says so')
+        else:
+            w.fault('says nothing', 'the decks don’t answer for 2.4 s, and the window doesn’t say so', 'Shared', 'one mixState without an answer')
         await w.errors()
         await w.js('hands.never = {}')
+        # The answer never comes, and the program is well again. Only a window that asks once more finds out.
         states = await w.js('async () => { const old = app.state; await new Promise(done => setTimeout(done, 2500)); return app.state !== old }')
         if not states:
-            w.fault('stays broken', 'one state of the decks that never came, and the window never asks again', 'Shared', 'one mixState without an answer, then normal answers for 2.5 s')
+            w.fault('stays broken', 'one state of the decks got lost, and the window never asks again', 'Shared', 'one mixState without an answer, then normal answers for 2.5 s')
     finally:
         await w.close()
 
@@ -597,7 +604,7 @@ async def first_list(run):
         w.page = await w.context.new_page()
         w.console, w.mouse, w.keys = [], w.page.mouse, w.page.keyboard
         await w.page.goto((run.folder('plain', False) / 'index.html').as_uri() + '?songs=20&fail=list')
-        await w.until('app.ready', 5000)
+        await w.until('app.failed || app.ready', 5000)
         if not await w.until('hands.message()', 1000):
             w.fault('says nothing', 'the library couldn’t be read at the start, and the window doesn’t say so', 'Songs', 'the first `list` is refused')
         w.lacks('trying again when the library can’t be read, other than to open Decks again', 'Songs') if not await w.find('button', 'again|retry', True) else None
@@ -1220,12 +1227,12 @@ def attacks(run, o):
     add('keys', 'keyboard', lambda: keyboard(run))
     for case in QUITS:
         add('quit', case, lambda case=case: quitting(run, case))
-    if run.program and Path(run.program).is_file():
+    if Path(run.program).is_file() and not o.ref:
         for seed in o.seeds[:max(1, len(o.seeds) // 4)]:
             add('real', f'sorting {seed}', lambda seed=seed: sorting(run, seed))
             add('real', f'real robot {seed}', lambda seed=seed: real_robot(run, seed, o.steps))
         add('real', 'real quit', lambda: real_quit(run))
-    elif not o.only or 'real' in o.only:
+    elif o.only and 'real' in o.only:
         run.report.missing.setdefault('the real program (it isn’t built here)', 'not tried')
     return found
 
@@ -1257,6 +1264,7 @@ async def main():
     ask.add_argument('--only', type=lambda text: text.split(','), help='robot, slow, refused, amount, names, sizes, keys, quit, real')
     ask.add_argument('--seeds', default='1-2', type=lambda text: [n for piece in text.split(',') for n in range(int(piece.split('-')[0]), int(piece.split('-')[-1]) + 1)])
     ask.add_argument('--steps', type=int, default=40)
+    ask.add_argument('--part', default='1/1', help='2/3 is the second third of the attacks, for three machines')
     ask.add_argument('--pages', type=int, default=4, help='how many windows at the same time')
     ask.add_argument('--program', default=os.getenv('DECKS_PROGRAM') or HERE.parent / 'target/debug/decks-prep')
     ask.add_argument('--shots', type=Path, help='a folder for pictures')
@@ -1304,7 +1312,8 @@ async def main():
                         if time.monotonic() - begun > 25:
                             run.report.numbers.append(f'{name} took {time.monotonic() - begun:.0f} s')
 
-                plan = attacks(run, o)
+                piece, pieces = map(int, o.part.split('/'))
+                plan = attacks(run, o)[piece - 1::pieces]
                 await asyncio.gather(*[one(*what) for what in plan])
                 first = dict(report.faults)
                 if first and not o.shrink and not o.once:
