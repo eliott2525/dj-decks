@@ -66,8 +66,8 @@ program tells without being asked:
   library around it or null, and whether that whole folder isn't there. The program
   looks at every file for this, so ask when it is shown.
 - `"takeOut", {ids}` takes songs without a file out of the library, and `"undo"`
-  brings them back. Both return the answer of `"playlists"` and songs, how many there
-  were. `"leave", {place}` forgets a folder or a file that `"music"` has named, with its
+  brings them back. Both return the answer of `"playlists"` and songs, their number.
+  `"leave", {place}` forgets a folder or a file that `"music"` has named, with its
   songs that have no other file, and returns {songs}. It needs the library for itself,
   like an export, and rejects during a pass that somebody asked for. Neither touches a
   file, and the library keeps the corrections and places in playlists for when the

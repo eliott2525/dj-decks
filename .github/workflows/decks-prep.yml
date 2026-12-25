@@ -262,6 +262,10 @@ jobs:
       - name: The shell and the sound output compile with the real SDK
         timeout-minutes: 3
         run: tests/on_a_mac.sh declarations
+      - name: Folders and songs from Finder, in the panel and dropped on the window
+        if: ${{ !cancelled() }}
+        timeout-minutes: 4
+        run: tests/drop_on_a_mac.sh "$RUNNER_TEMP/pictures"
       - name: The tests of the export
         if: ${{ !cancelled() }}
         timeout-minutes: 2

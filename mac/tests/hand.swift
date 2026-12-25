@@ -2,6 +2,7 @@
 //   hand words PICTURE          every text in a picture of the whole screen
 //   hand click PICTURE TEXT     clicks where that text is on the screen
 //   hand double PICTURE TEXT    clicks there twice
+//   hand where PICTURE TEXT     only says where it is, as "X Y"
 // It ends with 0 when it did so, 1 when the text isn't there, 2 when it can't read, and 3 with "at X Y" when macOS
 // didn't let the click through.
 import CoreGraphics
@@ -58,6 +59,10 @@ for line in lines.sorted(by: { $0.string.count < $1.string.count }) {
     else { continue }
     let box = found.boundingBox, screen = CGDisplayBounds(CGMainDisplayID())
     let at = CGPoint(x: box.midX * screen.width, y: (1 - box.midY) * screen.height)
+    if given[1] == "where" {
+        print("\(Int(at.x)) \(Int(at.y))")
+        exit(0)
+    }
     let click = [CGEventType.leftMouseDown, .leftMouseUp]
     for (n, kind) in ([.mouseMoved] + click + (given[1] == "double" ? click : [])).enumerated() {
         let event = CGEvent(mouseEventSource: nil, mouseType: kind, mouseCursorPosition: at, mouseButton: .left)
