@@ -140,8 +140,9 @@ impl Moves {
                 // The sensor was away for so short a time that the board didn't let go of the hand. It is still there.
                 self.jog.down(&mut self.out);
             } else {
-                // It was there before the board, or nobody knows when it came. Until it leaves, it does nothing.
-                self.jog.ignore();
+                // It was there before the board, or nobody knows when it came. Until it leaves, it does nothing, and the
+                // reader doesn't tell how the wheel turns.
+                self.jog.lost(&self.feel, &mut self.out);
             }
         }
         let known = self.step.as_mut().map_or(now, |(at, time)| {

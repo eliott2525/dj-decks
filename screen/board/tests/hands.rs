@@ -379,6 +379,23 @@ fn a_hand_from_before_the_board_leaves_no_nudge() {
     }
 }
 
+/// So much happened in one hole that the board doesn't remember all of it (rule R3 of the board). Then nobody knows when the
+/// hand came down, and it does nothing. But a throw that went on until then ends, and doesn't hold the record for ever.
+#[test]
+fn a_hand_that_nobody_saw_coming_ends_a_throw() {
+    let mut stage = throw(6.0, 1000);
+    stage.lose(400 * MS, 480 * MS);
+    stage.contact(Key::Hand, true, 405 * MS, 0);
+    for tap in 0..5 {
+        stage.press(Key::Four, (410 + 12 * tap) * MS, 6 * MS);
+    }
+    stage.contact(Key::Hand, false, 700 * MS, 0);
+    let all = run(stage, 1500, 1.0);
+    assert_eq!(touches(&all).iter().map(|(_, down)| *down).collect::<Vec<_>>(), [true, false], "{:?}", touches(&all));
+    assert!(near(touches(&all)[1].0, 480 * MS, 3), "{:?}", touches(&all));
+    assert!(nudged(&all).abs() < 0.001, "nudged by {}", nudged(&all));
+}
+
 /// Nobody asked the board for a moment, just when the hand let go. The first message after that tells of the release and of
 /// the way of the wheel. It is as much a throw as without the hole.
 #[test]
