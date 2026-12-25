@@ -1279,7 +1279,22 @@ async def quitting(run, case):
             elif op == 'mixTurn':
                 await w.js("app.turn('fader', 0, .4)")
                 await asyncio.sleep(.1)
-            await quit_now(w, case)
+            if await quit_now(w, case) is False:
+                # The owner was asked to wait. The window must work until then, and who quits again gets out in any case.
+                if not await w.press('button', '^library$', True) or not await w.until("[...document.querySelectorAll('button[aria-pressed=true]')].some(one => one.textContent.trim() === 'Library')", 1000):
+                    w.fault('hangs', f'{case}: after “still saving”, the window doesn’t take a press', 'Shared', case)
+                if not await quit_now(w, case + ', second try', 10000):
+                    w.fault('hangs', f'{case}: a second try doesn’t quit either', 'Shared', case)
+        elif case == 'an answer after 8 s':
+            await w.js("() => { hands.hold = {playlistAdd: 8000} }")
+            await add(0)
+            if await quit_now(w, case) is False:
+                await asyncio.sleep(3.5)
+                if not await quit_now(w, case + ', second try', 10000):
+                    w.fault('hangs', f'{case}: a second try doesn’t quit either', 'Shared', case)
+            now = (await w.js("decks.call('playlists')"))['playlists']
+            if next(one['ids'] for one in now if one['key'] == own['key'])[-1:] != ['150']:
+                w.fault('lost change', 'a song that was carried before quitting isn’t in the playlist', 'Shared', case)
         await w.errors(case)
     except Error as error:
         w.fault('stopped', f'{case}: {str(error)[:160]}', 'Shared', case)
@@ -1288,7 +1303,7 @@ async def quitting(run, case):
 
 
 QUITS = ['a held Cue', 'a song in the hand', 'a name that is being typed', 'a running preparation', 'a running copy', 'three songs on their way, slow answers',
-         'a change that is refused while quitting', *('never an answer to ' + op for op in ['playlistAdd', 'drain', 'cancel', 'mixClose', 'mixPress', 'mixTurn', 'mixState'])]
+         'a change that is refused while quitting', 'an answer after 8 s', *('never an answer to ' + op for op in ['playlistAdd', 'drain', 'cancel', 'mixClose', 'mixPress', 'mixTurn', 'mixState'])]
 
 
 async def real_quit(run):
