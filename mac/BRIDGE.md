@@ -9,8 +9,8 @@ reply from before a WebKit restart cannot satisfy a new request.
 
 In [bridge.js](ui/bridge.js), call `await decks.call(op, args = {})`.
 It rejects with an Error whose message can be shown. Treat all data as text.
-All times are seconds. `decks.on({progress, song, listening})` registers what the
-program tells without being asked:
+All times are seconds. `decks.on({progress, song, listening, sticks, copying})`
+registers what the program tells without being asked:
 
 - `progress({stage,done,total,name})` of the first pass. stage is a display
   string, total may be zero.
@@ -19,6 +19,8 @@ program tells without being asked:
   the next list.
 - `listening({on,warnings,error})` when the AI model begins, stops, or gives way
   to a first pass. warnings is a list of strings, error a string or null.
+- `sticks(list)` when a stick came or went, and `copying({stage,done,total,name,
+  bytes,of})` while something is copied to one: [Copy to a stick](#copy-to-a-stick).
 
 - `"list"` returns {tracks, folders, model} and the answer of `"playlists"`.
   folders is a list of strings. model is a boolean.
@@ -52,8 +54,9 @@ program tells without being asked:
   that can never be taken back is gone. One of a song whose file is missing waits
   below the others, and the next `"undo"` takes the one before it.
 - `"cover", {id,side}` returns null or the address of a square PNG for the `src`
-  of an image, with side pixels at most (16 to 1024). It is read from the music
-  file each time, so fetch it like a waveform. A missing disk has no covers.
+  of an image, with side pixels at most (16 to 1024). Fetch it like a waveform: the
+  first time it is read from the music file. Then a small copy stays in the folder
+  of the library, until the file changes. A missing disk has no covers.
 - `"search", {words,playlist,bpm,goesWith,sort}` returns {ids,items}, found by
   the code of the player ([rules F1 to F4](../library/SPEC.md#the-search)). All
   arguments are optional. playlist is a key, bpm is [slowest,fastest], goesWith a
@@ -95,7 +98,14 @@ program tells without being asked:
   pending playback too. `decks.player.onTime(fn)` calls fn({id,time,playing})
   on play, progress, stop and end. UI stops on selection change.
 - Dispatch window events "decks-open", "decks-find", "decks-undo" for Mac
-  menu commands. UI listens and handles keyboard equivalents as well.
+  menu commands. UI listens and handles keyboard equivalents as well. The new page
+  also gets "decks-new" for a new playlist, and "decks-one", "decks-two" and
+  "decks-music" for its three screens.
+- The new page lies under the title bar. It asks the Mac window for something with
+  `webkit.messageHandlers.window.postMessage(words)`, and gets no answer. "move"
+  lets the window follow the hand that is down, "zoom" does what a double click on a
+  title bar does. "one", "two" or "music" says which screen is open. The Mac keeps it
+  and gives it back as `window.decksView`, before the first script runs.
 
 ## Playlists
 
@@ -127,6 +137,38 @@ first version of the page's side.
   playlist and the number of the place, when the hand does it. Work out before from
   the newest answer, when the command is sent.
 
+## Copy to a stick
+
+The page never names a place here either: a stick has a number, its id.
+
+- `"sticks"` returns [{id,name,format,size,free,why}], and `sticks` tells the same
+  when it changes. A stick keeps its id when it is pulled out and put in again. why
+  is null, or a sentence about why nothing can be copied to it and what to do.
+- `"exportTracks", {playlists}` as for the test export.
+- `"exportStick", {id}` looks at a stick and takes the corrections of players from
+  it. It writes nothing there. It returns {number,name,update,other,damaged,repair,
+  chosen,corrections,lost}. update is null when it has no songs of Decks, or
+  {tracks,playlists,older,all}: all says that it was written with all music. other
+  means that another library wrote it, damaged that nobody can read its list, and
+  repair that the last copy found songs that it didn't keep. chosen is what the
+  owner chose for it the last time, {all,keys}, or null.
+- `"exportChanges", {tracks,place}` with both numbers returns what it does for an
+  earlier export, and also same, free, short and shortAfter. same means that there
+  is nothing to copy. short is how many bytes must be free first. shortAfter is how
+  many are missing also when the songs that go are deleted before the new ones come.
+- `"exportStart", {tracks,place,changes,chosen,inParts,quiet}` copies. A player finds
+  what it found before until everything new is there. Only inParts deletes first, for
+  a stick without room for both. The page asks the owner before it sends that. With
+  quiet, `copying` tells how far it is, and otherwise `progress`. stage is "Getting
+  ready", "Checking", "Copying", "Removing", "Finishing", "Comparing" or "Cancelling".
+- It returns {name,stopped,corrections,lost}. When it is done, also {tracks,bytes,
+  playlists,new,went,missing,failed,unchecked}. After a cancel, the stick has what it
+  had before. In parts it can't, and there and of say how many songs are on it.
+- `"cancel", {export:true}` as for the test export. When Decks only quits, what was
+  copied waits on the stick for the next time.
+- `"stickEject", {id}` returns {name}, and then it can be pulled out.
+- `"exportTo", {sticks:true}` returns {stick:id} when the picked folder is on a stick.
+
 ## Rust workers
 
 [The dispatcher](src/main.rs) serializes edits and undo on one catalog
@@ -141,7 +183,8 @@ waits for the page to send its queued edits. The final `drain` request waits
 until the analyser has saved completed work and cleared its in-progress record.
 
 [One more worker](src/covers.rs) reads covers, one after the other, because a large
-one can need 200 MB while it is unpacked.
+one can need 200 MB while it is unpacked. [Another one](src/drives.rs) looks each
+second whether a stick came or went, so a long copy never holds that up.
 
 Each request gets one answer. A worker that stops because of a fault answers the
 ones it still had with an error. When one of them was an edit, the window stays

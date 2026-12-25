@@ -221,5 +221,11 @@ def test_a_listen_ends_when_a_deck_starts(page):
     expect(page.locator('#say')).to_have_text('The file is damaged.')
 
 
+def test_news_of_the_sticks_reach_the_parts(page):
+    page.evaluate('window.heard = []; for (const what of ["sticks", "copying"]) app.on(what, news => heard.push(news))')
+    page.evaluate('pretend.tell({ sticks: [] }); pretend.tell({ copying: { stage: "Copying", done: 1, total: 2 } })')
+    assert page.evaluate('heard') == [[], {'stage': 'Copying', 'done': 1, 'total': 2}]
+
+
 if __name__ == '__main__':
     run(globals())
