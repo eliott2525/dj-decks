@@ -268,12 +268,17 @@ const app = (() => {
 
   app.load = async (deck, id) => {
     app.active = deck
+    // The same object comes twice: when the song is wanted, and when it is there or didn't come, with the error.
+    const news = { deck, id, error: null }
+    app.tell('load', news)
     try {
       if (!app.state?.open) await app.call('mixOpen')
       await app.call('mixLoad', { deck, id })
     } catch (error) {
+      news.error = error.message
       app.say((app.songs.get(id)?.title ?? 'This song') + ': ' + error.message)
     }
+    app.tell('loaded', news)
     return app.ask()
   }
 

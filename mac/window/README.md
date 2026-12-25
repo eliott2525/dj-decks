@@ -54,6 +54,8 @@ A part makes its own elements, in its own place, and never touches those of anot
 
 `songs`, `song` (id), `playlists`, `open`, `view`, `decks` (another song on a deck), `state` (30 times a second, with the time of the question), `frame` (each picture), `wave` (id), `cover` (id), `hearing`, `progress`, `listening`, `ready`, `closing`.
 
+`load` and `loaded`: a song was asked for, and it is on the deck or didn't come. Both give the same `{deck, id, error}`.
+
 ## Agreed, and not in the program yet
 
 The pretend program has the first line already. When the real one has it, it moves to [BRIDGE.md](../BRIDGE.md).
