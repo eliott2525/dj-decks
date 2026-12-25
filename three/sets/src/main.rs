@@ -7,12 +7,12 @@ fn main() -> ExitCode {
     let words: Vec<String> = std::env::args().skip(1).collect();
     let (word, rest) = words.split_first().map_or(("", &[][..]), |(word, rest)| (word.as_str(), rest));
     let done = match word {
-        "plan" => show_plan(rest).map(|()| true),
-        "stick" => stick::word(rest).map(|()| true),
-        "same" => same::word(rest),
+        "plan" => show_plan(rest).map(|()| Some(true)),
+        "stick" => stick::word(rest).map(|()| Some(true)),
+        "same" => same::word(rest).map(Some),
         "replay" => replay::word(rest),
-        "evening" => evening::word::run(rest),
-        "table" => evening::table::run(rest),
+        "evening" => evening::word::run(rest).map(Some),
+        "table" => evening::table::run(rest).map(Some),
         _ => Err(format!(
             "sets plan [seed=7] [minutes=120] [trouble=random:6] [json]\n\
              sets plan [seed=1] [minutes=120] [trouble=worst] count=100\n\
@@ -24,9 +24,11 @@ fn main() -> ExitCode {
         )),
     };
     match done {
-        Ok(true) => ExitCode::SUCCESS,
+        Ok(Some(true)) => ExitCode::SUCCESS,
         // What it looked at isn't right.
-        Ok(false) => ExitCode::from(1),
+        Ok(Some(false)) => ExitCode::from(1),
+        // Nothing is wrong, but nobody can say it of everything. `set.py` ends with the same number then.
+        Ok(None) => ExitCode::from(3),
         Err(why) => {
             eprintln!("{why}");
             ExitCode::from(2)

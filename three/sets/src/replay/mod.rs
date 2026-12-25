@@ -47,12 +47,14 @@ pub struct Found {
 }
 
 impl Found {
-    pub fn is_right(&self) -> bool {
-        !self.lives.is_empty()
+    /// `None` when nothing is wrong, but some life of a player couldn't be compared.
+    pub fn right(&self) -> Option<bool> {
+        let right = !self.lives.is_empty()
             && self.lives.iter().all(|(_, setup, report)| report.is_right(*setup))
             && self.verdict.as_ref().is_none_or(Verdict::is_right)
-            && self.sent.iter().all(Sent::is_right)
-            && self.wrong.is_empty()
+            && self.sent.iter().all(|sent| sent.right() != Some(false))
+            && self.wrong.is_empty();
+        if right && !self.sent.iter().all(Sent::is_right) { None } else { Some(right) }
     }
 }
 
@@ -312,15 +314,15 @@ impl Found {
             })
         });
         json!({
-            "right": self.is_right(), "lives": self.lives.iter().map(life).collect::<Vec<_>>(), "judge": judge,
+            "right": self.right(), "lives": self.lives.iter().map(life).collect::<Vec<_>>(), "judge": judge,
             "players": self.sent.iter().map(Sent::json).collect::<Vec<_>>(),
             "wrong": self.wrong, "took": self.took,
         })
     }
 }
 
-/// `sets replay ...`. Says whether everything was right.
-pub fn word(words: &[String]) -> Result<bool, String> {
+/// `sets replay ...`. Says whether everything was right, or `None` when nobody can say it.
+pub fn word(words: &[String]) -> Result<Option<bool>, String> {
     let (mut folder, mut follow, mut as_json, mut setup) = (None, false, false, Setup::default());
     let mut of_plan = Vec::new();
     for word in words {
@@ -349,5 +351,5 @@ pub fn word(words: &[String]) -> Result<bool, String> {
     } else {
         println!("{found}");
     }
-    Ok(found.is_right())
+    Ok(found.right())
 }
