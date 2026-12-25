@@ -2,7 +2,7 @@
 //! test plays the part of the shelf: it says each step by hand.
 use deck_catalogue::{Catalogue, News, Song, SongId, Source, SourceKind};
 use deck_controls::{Act, Button};
-use deck_core::{Beats, Engine, State, Track, TrackWriter};
+use deck_core::{Beats, CHUNK, Engine, State, Track, TrackWriter};
 use deck_face::{Input, OnDeck, Screen};
 use deck_live::Player;
 use deck_screen::{
@@ -439,59 +439,74 @@ fn without_the_stick_a_loop_keeps_the_music_going() {
     assert_eq!(test.deck.deck(test.now).0.status.looping, None);
 }
 
+/// So many chunks of sound. A deck sees what is read in steps of one chunk, a third of a second.
+fn chunks(count: usize) -> Vec<[f32; 2]> {
+    vec![[0.1, 0.1]; count * CHUNK]
+}
+
 #[test]
 fn a_loop_also_fits_when_the_stick_goes_with_little_music_left() {
-    // So many milliseconds into the 10 seconds that were read: 4.7, 4.2, 2.5, 1 and 0.4 beats are left.
-    for played in [7650, 7900, 8750, 9500, 9800] {
+    const READ: usize = 29;
+    let end = (READ * CHUNK) as f64;
+    // So many beats are left when it goes.
+    for left in [4.7, 4.2, 2.5, 1.0, 0.4] {
         let mut test = Test::new();
         test.wait(100);
         let ticket = test.choose();
-        let (mut writer, track) = partly(10);
+        let (mut writer, track) = Track::new(RATE, Some(60 * u64::from(RATE)));
+        let mut read = 19;
+        writer.push(&chunks(read)).unwrap();
         test.feed.step(ticket, open("One", track, Some(beats(60))));
         test.wait(100);
         test.tap(Button::Play);
-        // Until then the stick is only slow: hardly anything comes, but it never stops for a second.
-        for part in [500; 20].iter().scan(played, |left, part| {
-            let part = (*left).min(*part);
-            *left -= part;
-            Some(part)
-        }) {
-            test.wait(part);
-            writer.push(&[[0.1, 0.1]]).unwrap();
+        // Until then the stick is only slow: a chunk comes now and then, but it never says nothing for a second.
+        let mut next = test.now + 800 * MS;
+        while test.deck.deck(test.now).0.place < end - left * BEAT as f64 {
+            test.wait(10);
+            assert_eq!(test.state(), State::Playing, "{left}");
+            if read < READ && test.now >= next {
+                writer.push(&chunks(1)).unwrap();
+                read += 1;
+                next += 900 * MS;
+            }
         }
-        assert_eq!(test.deck.deck(test.now).0.status.looping, None, "{played}");
+        writer.push(&chunks(READ - read)).unwrap();
+        assert_eq!(test.deck.deck(test.now).0.status.looping, None, "{left}");
         test.feed.step(ticket, Step::End { whole: false });
         test.feed.source(gone("A"));
         test.wait(10_000);
         let status = test.deck.deck(test.now).0.status;
-        assert_eq!((test.state(), status.loop_beats, status.missing), (State::Playing, Some(4.0), 0), "{played}");
+        assert_eq!((test.state(), status.loop_beats, status.missing), (State::Playing, Some(4.0), 0), "{left}");
         let looping = status.looping.unwrap();
-        assert!(looping.end() <= 10.0 * f64::from(RATE), "{played} {looping:?}");
+        assert!(looping.end() <= end, "{left} {looping:?}");
         // It is on the beat, so the music goes on as if nothing had happened.
         let off = looping.start as f64 / BEAT as f64;
-        assert!((off - off.round()).abs() < 0.001, "{played} {looping:?}");
+        assert!((off - off.round()).abs() < 0.001, "{left} {looping:?}");
     }
 }
 
 #[test]
 fn a_short_loop_keeps_the_music_going_when_there_is_no_room_for_four_beats() {
-    // Only so much was read, and the stick goes after half a second.
-    for (read, size) in [(4, 2.0), (3, 1.0), (2, 0.5)] {
+    // Only so many chunks were read (4.1, 2.7 and 2 beats), and the stick goes half a beat after the start.
+    for (read, size) in [(6, 2.0), (4, 1.0), (3, 0.5)] {
         let mut test = Test::new();
         test.wait(100);
         let ticket = test.choose();
         let (mut writer, track) = Track::new(RATE, Some(60 * u64::from(RATE)));
-        writer.push(&vec![[0.1, 0.1]; read * BEAT]).unwrap();
+        writer.push(&chunks(read)).unwrap();
         test.feed.step(ticket, open("One", track, Some(beats(60))));
         test.wait(100);
         test.tap(Button::Play);
-        test.wait(300);
+        while test.deck.deck(test.now).0.place < 0.5 * BEAT as f64 {
+            test.wait(10);
+            assert_eq!(test.state(), State::Playing, "{read}");
+        }
         test.feed.step(ticket, Step::End { whole: false });
         test.feed.source(gone("A"));
         test.wait(10_000);
         let status = test.deck.deck(test.now).0.status;
         assert_eq!((test.state(), status.loop_beats, status.missing), (State::Playing, Some(size), 0), "{read}");
-        assert!(status.looping.unwrap().end() <= (read * BEAT) as f64, "{read}");
+        assert!(status.looping.unwrap().end() <= (read * CHUNK) as f64, "{read}");
     }
 }
 
