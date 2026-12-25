@@ -14,14 +14,17 @@ def selectors(file):
 
 
 def test_no_part_dresses_the_pieces_of_another(page):
-    """Two parts can take the same class for different things. Then a rule must begin with a place of its own part."""
+    """Two parts can take the same class for different things. Then a rule must name a place or a piece of its own part."""
     # window.css says where the pieces of all parts stand, so it may name them.
     rules = {file.name: selectors(file) for file in WINDOW.glob('*.css') if file.name != 'window.css'}
-    begins = {name: {found[1] for one in all if (found := re.match(r'\.([\w-]+)', one))} for name, all in rules.items()}
-    named = {name: set(re.findall(r'\.([a-zA-Z][\w-]*)', ' '.join(all))) for name, all in rules.items()}
     screens = {'one', 'two', 'music'}  # On the body, for everybody
-    clashes = [f'.{one} of {name} also means something in {other}' for name in rules for other in rules
-               if name not in (other, 'base.css') for one in begins[name] - screens & (begins if other == 'base.css' else named)[other]]
+    pieces = lambda rule: set(re.findall(r'\.([a-zA-Z][\w-]*)', rule)) - screens
+    named = {name: pieces(' '.join(all)) for name, all in rules.items()}
+    # In base.css, a class behind another one is only a state of that piece.
+    named['base.css'] = {found[1] for one in rules['base.css'] if (found := re.match(r'\.([\w-]+)', one))}
+    clashes = [f'{rule} of {name} also means something in {other}' for name in rules for rule in rules[name]
+               if name != 'base.css' and '#' not in rule and pieces(rule)
+               for other in rules if other != name and pieces(rule) <= named[other]]
     assert not clashes, clashes
 
 

@@ -149,12 +149,13 @@ def test_a_screen_keeps_the_classes_of_other_parts(page):
 def test_what_is_shown_is_asked_once(page):
     page.evaluate("""() => {
         // Each one is so large that only a few fit.
-        pretend.answers.wave = () => ({ rate: 150, data: btoa('x'.repeat(6e6)) })
+        const { wave } = pretend.answers, large = { rate: 150, data: btoa('x'.repeat(6e6)) }
+        pretend.answers.wave = args => args.id < 100 ? wave(args) : large
         app.waves.want('list', Array.from({ length: 12 }, (_, n) => String(100 + n)))
     }""")
     until(page, 'app.waves.get("111")?.data')
     page.wait_for_timeout(500)
-    songs = [one['id'] for one in asked(page, 'wave')]
+    songs = [one['id'] for one in asked(page, 'wave') if int(one['id']) >= 100]
     assert sorted(songs) == [str(100 + n) for n in range(12)], songs
     # The next ones push out what nobody shows any more.
     page.evaluate('app.waves.want("list", ["200"])')

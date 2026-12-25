@@ -81,6 +81,7 @@ def test_the_first_start_has_one_sentence_and_one_button(page):
       const song = { id: 'x', title: 'New one', artist: 'Somebody', album: '', seconds: 200, grid: null, key: null, wheel: null,
         review: null, issues: [], gridEdited: false, keyEdited: false, available: true, waiting: 'analysis' }
       pretend.answers.list = () => ({ ...list(), tracks: [song], folders: ['/Music'] })
+      pretend.answers.search = () => ({ ids: ['x'], items: null })
       step('Analysing', 0, 1)
     }""")
     expect(first).to_be_hidden()
