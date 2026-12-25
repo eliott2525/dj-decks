@@ -262,8 +262,9 @@ impl Inlet {
         }
     }
 
-    /// The mixer's card was away. Silent at once, and the reserve fills again: what is in it is old.
-    pub(crate) fn rest(&mut self) {
+    /// The mixer's card was away. Silent at once, and the reserve fills again: what is in it is old. [`crate::LiveMixer`]
+    /// calls it. A test that has an inlet of its own does the same.
+    pub fn rest(&mut self) {
         let look = self.reserve.look();
         (self.seen, self.start, self.from) = (look.written, look.start, look.written);
         (self.playing, self.volume, self.end) = (false, 0.0, None);

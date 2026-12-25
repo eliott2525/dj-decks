@@ -15,11 +15,45 @@
 //! 5. [`Judge::turn`] when a hand moves, whether or not the mixer hears of it.
 //! 6. [`Judge::mixer_ends`] when the program ends, also by a crash. Another one may start then.
 
-use crate::plan::Failure;
+mod copies;
+mod end;
+mod player;
+mod wrong;
+
+use crate::plan::{Failure, What, Who};
+use copies::{Copies, Head, is_off};
 use mixer_core::{Channel, Control, Frame};
-use mixer_live::{Blocks, LiveMixer, Nanos, View};
+use mixer_live::{Blocks, Card, LiveMixer, Nanos, State, View};
+use mixer_program::OUTS;
 use mixer_program::desk::Made;
+use player::{Player, Pulse};
 use std::fmt;
+
+pub use wrong::{Way, Wrong};
+
+/// The names of the checks. The planted faults ask for them.
+pub mod check {
+    pub const BITS: &str = "the card gets exactly what the mixer makes";
+    pub const LEAK: &str = "nothing goes through a closed slider";
+    pub const EARS: &str = "Cue, Blend and Phones change nothing in the room";
+    pub const CUE: &str = "a channel without Cue changes nothing in the headphones";
+    pub const ZERO: &str = "what is closed is exactly 0";
+    pub const LOUD: &str = "nothing is louder than the ceiling";
+    pub const LIMITER: &str = "the limiters rest when nothing is too loud";
+    pub const ALONE: &str = "each player comes in as if the other one didn't exist";
+    pub const PLACE: &str = "what is heard is what the player sent there";
+    pub const PIECES: &str = "no piece is missing or in the wrong place without a reason";
+    pub const WAITS: &str = "no player waits for anybody";
+    pub const STOPS: &str = "no sound ends without a reason";
+    pub const SILENCE: &str = "the room isn't silent without a reason";
+    pub const HEARD: &str = "a player whose slider is up is heard";
+    pub const DELAY: &str = "the delay stays the same";
+    pub const RESERVE: &str = "the clocks are corrected";
+    pub const GATE: &str = "nothing is heard before the hands are known";
+    pub const HANDS: &str = "the mixer is where the hands are";
+    pub const RECOVERY: &str = "everything is back soon after a failure";
+    pub const MEMORY: &str = "the memory doesn't grow";
+}
 
 /// One thing that must be true over the whole set.
 #[derive(Debug, Clone, PartialEq)]
@@ -70,15 +104,187 @@ impl fmt::Display for Verdict {
     }
 }
 
+/// Mistakes of one kind: how many, and the first ones.
+#[derive(Debug, Clone, Default)]
+struct Found {
+    count: u64,
+    first: Vec<(Nanos, String)>,
+}
+
+impl Found {
+    fn add(&mut self, now: Nanos, what: impl FnOnce() -> String) {
+        self.count += 1;
+        if self.first.len() < 5 {
+            self.first.push((now, what()));
+        }
+    }
+}
+
+/// Lists that belong to single events stay this short, so that a set full of mistakes doesn't fill the memory.
+const MOST: usize = 100_000;
+
+fn remember<T>(list: &mut Vec<T>, one: T) {
+    if list.len() < MOST {
+        list.push(one);
+    }
+}
+
+/// Something happened that needs a reason.
+#[derive(Debug, Clone)]
+struct Event {
+    now: Nanos,
+    /// Whose sound it was, or nobody's.
+    channel: Option<Channel>,
+    what: String,
+}
+
+/// Something that should have been heard was silent.
+#[derive(Debug, Clone, Copy)]
+struct Gap {
+    /// The channel, or the whole room.
+    channel: Option<Channel>,
+    from: Nanos,
+    to: Nanos,
+    frames: u64,
+}
+
+/// What was heard at one moment. It counts until the next one.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Sounds {
+    /// The outputs are open.
+    open: bool,
+    plays: [bool; 2],
+    /// The hands have the slider of this channel and the main volume up.
+    up: [bool; 2],
+}
+
+/// The delay of one player within one second of the set: how far it was from the line, all blocks together.
+#[derive(Debug, Clone, Copy, Default)]
+struct Second {
+    sum: f32,
+    blocks: u16,
+    worst: f32,
+}
+
+/// What the judge knows about one mixer program while it runs.
+#[derive(Debug)]
+struct Life {
+    /// The moment at which its clock was 0.
+    zero: Nanos,
+    players: [Player; 2],
+    told: [f32; Control::ALL.len()],
+    /// The last block that was made, on the clock of the set.
+    filled: Option<Nanos>,
+    /// The last one at all, and its number.
+    last: Option<(u64, Nanos)>,
+    /// The driver has said that the card is gone, and no block has come since.
+    gone: bool,
+    /// The first block after the start or after a standstill.
+    woke: Nanos,
+    /// Frames for which the outputs stay closed, and in which they rise.
+    shut: u64,
+}
+
+/// Where a hand has a control, and since when.
+#[derive(Debug, Clone, Copy)]
+struct Hand {
+    value: f32,
+    since: Nanos,
+}
+
+/// The way of the numbers of one player, also over several mixers.
+#[derive(Debug, Default)]
+struct Numbers {
+    expected: Option<u64>,
+    pulse: Pulse,
+    pieces: u64,
+}
+
 #[derive(Debug)]
 pub struct Judge {
+    rate: u32,
+    blocks: Blocks,
     failures: Vec<Failure>,
+    copies: Copies,
+    life: Option<Life>,
+    hands: [Option<Hand>; Control::ALL.len()],
+    numbers: [Numbers; 2],
+    /// The gap that lasts now: of the room, of A and of B.
+    gaps_now: [Option<Gap>; 3],
+    gaps: Vec<Gap>,
+    /// When something else began to be heard, and what the mixer said.
+    sounds: Vec<(Nanos, Sounds)>,
+    says: Vec<(Nanos, Card, [State; 2])>,
+    delays: [Vec<Second>; 2],
+    memory: Vec<(Nanos, u64)>,
+    alone: Found,
+    place: Found,
+    unheard: Found,
+    gate: Found,
+    old_hands: Found,
+    jumps: Vec<Event>,
+    waits: Vec<Event>,
+    stops: Vec<Event>,
+    late_hands: Vec<Event>,
+    turns: Vec<(Control, f32)>,
+    compared: [u64; 2],
+    /// Frames in which each player had to be heard in the room, and was.
+    heard: [u64; 2],
+    end: Nanos,
+}
+
+/// The program stood still when nothing ran for this long (rule 117).
+const STOOD_STILL: Nanos = 100_000_000;
+/// The mixer notices by itself that its card was away after this time (rule 113).
+const LOST_CARD: Nanos = 200_000_000;
+/// So long may a hand need until the mixer has heard it. Within that time, nothing can be said about who is right.
+const HAND: Nanos = 250_000_000;
+
+fn at(control: Control) -> usize {
+    Control::ALL.iter().position(|one| *one == control).unwrap_or_default()
+}
+
+fn index(channel: Channel) -> usize {
+    usize::from(channel == Channel::B)
 }
 
 impl Judge {
     /// `rate` and `blocks` are the ones that the mixer program was started with.
-    pub fn new(_rate: u32, _blocks: Blocks) -> Judge {
-        Judge { failures: Vec::new() }
+    pub fn new(rate: u32, blocks: Blocks) -> Judge {
+        Judge::with(rate, blocks, None)
+    }
+
+    /// The same for a mixer with this fault inside. The copies of the judge have it too, so that a check finds what is wrong
+    /// with it, and not only that it isn't the right mixer.
+    pub fn with(rate: u32, blocks: Blocks, wrong: Option<Wrong>) -> Judge {
+        Judge {
+            rate,
+            blocks,
+            failures: Vec::new(),
+            copies: Copies::start(rate, wrong),
+            life: None,
+            hands: [None; Control::ALL.len()],
+            numbers: Default::default(),
+            gaps_now: [None; 3],
+            gaps: Vec::new(),
+            sounds: Vec::new(),
+            says: Vec::new(),
+            delays: Default::default(),
+            memory: Vec::new(),
+            alone: Found::default(),
+            place: Found::default(),
+            unheard: Found::default(),
+            gate: Found::default(),
+            old_hands: Found::default(),
+            jumps: Vec::new(),
+            waits: Vec::new(),
+            stops: Vec::new(),
+            late_hands: Vec::new(),
+            turns: Vec::new(),
+            compared: [0; 2],
+            heard: [0; 2],
+            end: 0,
+        }
     }
 
     /// Something went wrong, at these moments. The list decides which gaps have a reason.
@@ -87,40 +293,282 @@ impl Judge {
     }
 
     /// A mixer program begins. Its own clock was 0 at `now`.
-    pub fn mixer_starts(&mut self, _now: Nanos) {}
+    pub fn mixer_starts(&mut self, now: Nanos) {
+        self.mixer_ends(now);
+        self.copies.mixer();
+        self.life = Some(Life {
+            zero: now,
+            players: [Player::new(self.rate, self.blocks), Player::new(self.rate, self.blocks)],
+            told: [f32::NAN; Control::ALL.len()],
+            filled: None,
+            last: None,
+            gone: false,
+            woke: now,
+            shut: 0,
+        });
+    }
 
     /// It is over.
-    pub fn mixer_ends(&mut self, _now: Nanos) {}
+    pub fn mixer_ends(&mut self, now: Nanos) {
+        self.end = self.end.max(now);
+        let Some(life) = self.life.take() else { return };
+        for (all, player) in self.compared.iter_mut().zip(&life.players) {
+            *all += player.compared;
+        }
+        let up = self.up();
+        self.sound(now, Sounds { open: false, plays: [false; 2], up });
+        // The silence begins after the last block, and goes on until the first one of the next mixer.
+        let from = life.last.map_or(now, |(_, last)| last);
+        self.silent(None, from, 0);
+        for c in Channel::ALL {
+            self.silent(Some(c), from, 0);
+        }
+    }
 
     /// The mixer has read the first words of a new connection, and has called `Receiver::begin`.
-    pub fn connects(&mut self, _channel: Channel, _rate: u32, _now: Nanos) {}
+    pub fn connects(&mut self, channel: Channel, rate: u32, _now: Nanos) {
+        if let Some(life) = &mut self.life {
+            life.players[index(channel)].connects(rate);
+        }
+    }
 
     /// The mixer has called `Receiver::piece` with this number, this sound and this moment.
-    pub fn piece(&mut self, _channel: Channel, _number: u64, _sound: &[Frame], _now: Nanos) {}
+    pub fn piece(&mut self, channel: Channel, number: u64, sound: &[Frame], now: Nanos) {
+        let numbers = &mut self.numbers[index(channel)];
+        numbers.pieces += 1;
+        let event = |what| Event { now, channel: Some(channel), what };
+        match numbers.expected {
+            Some(expected) if expected != number => {
+                let what = event(format!("{:?}: {number} in place of {expected}", channel));
+                remember(&mut self.jumps, what);
+                if number < expected {
+                    // A new life of this player begins to count again.
+                    numbers.pulse = Pulse::default();
+                }
+            }
+            _ => (),
+        }
+        let end = number + sound.len() as u64;
+        numbers.expected = Some(end);
+        let moved = numbers.pulse.see(end, now, self.rate);
+        // 2 ms, and what clocks can do in a second is a hundredth of that. A player can't run ahead either.
+        if let Some(moved) = moved.filter(|moved| moved.abs() > f64::from(self.rate) / 500.0) {
+            remember(&mut self.waits, event(format!("{channel:?} is {moved:.0} frames later than a second before")));
+        }
+        if let Some(life) = &mut self.life {
+            life.players[index(channel)].piece(number, sound, now - life.zero);
+        }
+    }
 
     /// The connection is over, and the mixer has called `Receiver::end`.
-    pub fn ends(&mut self, _channel: Channel, _now: Nanos) {}
+    pub fn ends(&mut self, channel: Channel, _now: Nanos) {
+        if let Some(life) = &mut self.life {
+            life.players[index(channel)].ends();
+        }
+    }
 
     /// A hand has moved a control, whether or not the mixer can hear it now.
-    pub fn turn(&mut self, _control: Control, _value: f32, _now: Nanos) {}
+    pub fn turn(&mut self, control: Control, value: f32, now: Nanos) {
+        let hand = &mut self.hands[at(control)];
+        if hand.is_none_or(|hand| hand.value.to_bits() != value.to_bits()) {
+            *hand = Some(Hand { value, since: now });
+        }
+    }
 
     /// The driver has said that the card is gone.
-    pub fn card_gone(&mut self, _now: Nanos) {}
+    pub fn card_gone(&mut self, _now: Nanos) {
+        if let Some(life) = &mut self.life {
+            life.gone = true;
+        }
+    }
+
+    /// Whether the hands have the slider of each channel and the main volume up.
+    fn up(&self) -> [bool; 2] {
+        let up = |control| self.hands[at(control)].is_some_and(|hand| !is_off(hand.value));
+        Channel::ALL.map(|c| up(Control::Slider(c)) && up(Control::Main))
+    }
+
+    fn sound(&mut self, now: Nanos, sounds: Sounds) {
+        if self.sounds.last().is_none_or(|(_, before)| *before != sounds) {
+            remember(&mut self.sounds, (now, sounds));
+        }
+    }
+
+    /// This one is silent for so many frames more.
+    fn silent(&mut self, channel: Option<Channel>, now: Nanos, frames: u64) {
+        let place = channel.map_or(0, |c| 1 + index(c));
+        let gap = self.gaps_now[place].get_or_insert(Gap { channel, from: now, to: now, frames: 0 });
+        gap.frames += frames;
+        gap.to = now;
+    }
+
+    /// This one is heard again, or nobody wants to hear it.
+    fn heard(&mut self, channel: Option<Channel>) {
+        if let Some(gap) = self.gaps_now[channel.map_or(0, |c| 1 + index(c))].take().filter(|gap| gap.frames > 0) {
+            remember(&mut self.gaps, gap);
+        }
+    }
 
     /// Block `number` of the card was made. The numbers follow each other within one mixer program, and one that is missing
     /// was silent. `now` is the moment that the desk got, `made` what it said, `inside` its mixer afterwards, and `out` what
     /// the card has got: four numbers for each frame.
-    pub fn block(&mut self, _number: u64, _now: Nanos, _made: Made, _inside: &LiveMixer, _out: &[f32]) {}
+    pub fn block(&mut self, number: u64, now: Nanos, made: Made, inside: &LiveMixer, out: &[f32]) {
+        let Some(mut life) = self.life.take() else { return };
+        self.end = self.end.max(now);
+        let n = out.len() / OUTS;
+        let up = self.up();
+
+        // Blocks that nobody made. Before the first one of a mixer, the time counts.
+        let left_out = match life.last {
+            Some((last, _)) => number.saturating_sub(last + 1) * n as u64,
+            None => self.gaps_now[0].map_or(0, |gap| {
+                let frames = now.saturating_sub(gap.from) as f64 * f64::from(self.rate) / 1e9;
+                (frames as u64).saturating_sub(n as u64)
+            }),
+        };
+        let stood_still = life.last.is_none_or(|(_, last)| now.saturating_sub(last) > STOOD_STILL);
+        if stood_still {
+            life.woke = now;
+            if made.open {
+                self.gate.add(now, || "open in the first block after a start or a standstill".into());
+            }
+        }
+        life.last = Some((number, now));
+
+        let mut sounds = Sounds { open: made.open && !made.stale, plays: [false; 2], up };
+        let mut missing = [n; 2];
+        if made.open {
+            let again = made.first || life.gone || life.filled.is_some_and(|last| now.saturating_sub(last) > LOST_CARD);
+            (life.filled, life.gone) = (Some(now), false);
+            if again {
+                life.shut = u64::from(self.rate * 40 / 1000);
+                life.players.iter_mut().for_each(Player::rest);
+            }
+            self.turns.clear();
+            for ((control, value), told) in inside.told().zip(&mut life.told) {
+                if value.to_bits() != told.to_bits() {
+                    *told = value;
+                    self.turns.push((control, value));
+                }
+            }
+            self.look_at_hands(&life, now);
+
+            let channels = inside.channels().map(|sound| &sound[..n]);
+            let told = |control| life.told[at(control)];
+            let main = told(Control::Main);
+            for (i, c) in Channel::ALL.into_iter().enumerate() {
+                let player = &mut life.players[i];
+                let seen = player.block(channels[i], now - life.zero, &mut self.alone, &mut self.place, now);
+                sounds.plays[i] = seen.playing;
+                missing[i] = seen.missing;
+                if seen.ended {
+                    let what = format!("{c:?} has ended {} times", player.stops());
+                    remember(&mut self.stops, Event { now, channel: Some(c), what });
+                }
+                if let Some(far) = seen.far {
+                    let second = (now / 1_000_000_000) as usize;
+                    let all = &mut self.delays[i];
+                    if all.len() <= second && second < MOST {
+                        all.resize(second + 1, Second::default());
+                    }
+                    if let Some(second) = all.get_mut(second) {
+                        second.sum += far as f32;
+                        second.blocks = second.blocks.saturating_add(1);
+                        if (far as f32).abs() > second.worst.abs() {
+                            second.worst = far as f32;
+                        }
+                    }
+                }
+                // Only when nothing in the mixer can make it silent, and nothing has just begun.
+                let knobs = [Control::Gain(c), Control::Low(c), Control::Mid(c), Control::High(c)];
+                let clear = knobs.into_iter().all(|knob| told(knob) > -0.5) && told(Control::Filter(c)).abs() < 0.5;
+                let wet = [Control::EchoAmount, Control::ReverbAmount].into_iter().any(|amount| told(amount) > 0.6);
+                let slider = told(Control::Slider(c));
+                if seen.loud && seen.missing == 0 && life.shut == 0 && clear && !wet && slider > 0.1 && main > 0.1 {
+                    let hears = |since: Option<Hand>| since.is_none_or(|hand| now > hand.since + HAND);
+                    if hears(self.hands[at(Control::Slider(c))]) && hears(self.hands[at(Control::Main)]) {
+                        let peak = out.chunks_exact(OUTS).fold(0.0_f32, |peak, x| peak.max(x[0].abs()).max(x[1].abs()));
+                        if peak < 1e-9 && !made.stale {
+                            self.unheard.add(now, || {
+                                format!("{c:?} sends, its slider is at {slider}, and the room has {peak:e}")
+                            });
+                        } else {
+                            self.heard[i] += n as u64;
+                        }
+                    }
+                }
+            }
+            let head = Head { now, frames: n, turns: 0, again, stale: made.stale };
+            self.copies.block(head, &self.turns, channels, out);
+        } else if let Some(frame) = out.iter().position(|x| *x != 0.0) {
+            self.gate.add(now, || format!("the outputs are closed, and number {frame} isn't 0"));
+        }
+
+        // Who should have been heard, and wasn't. Before a player has ever come, nobody misses it.
+        let shut = (life.shut as usize).min(n);
+        life.shut -= shut as u64;
+        let known = [0, 1].map(|i| self.numbers[i].pieces > 0);
+        let closed = !sounds.open;
+        let mut room = None::<usize>;
+        for (i, c) in Channel::ALL.into_iter().enumerate() {
+            if !(up[i] && known[i]) {
+                self.heard(Some(c));
+                continue;
+            }
+            let silent = if closed { n } else { missing[i].max(shut) };
+            self.goes_on(Some(c), now, left_out, silent, n);
+            room = Some(room.map_or(silent, |least| least.min(silent)));
+        }
+        match room {
+            Some(silent) => self.goes_on(None, now, left_out, silent, n),
+            None => self.heard(None),
+        }
+        self.sound(now, sounds);
+        self.life = Some(life);
+    }
+
+    /// One block of the room or of one channel, of which the last `silent` frames are missing.
+    fn goes_on(&mut self, channel: Option<Channel>, now: Nanos, left_out: u64, silent: usize, n: usize) {
+        if left_out > 0 {
+            self.silent(channel, now, left_out);
+        }
+        if silent < n {
+            self.heard(channel);
+        }
+        if silent > 0 {
+            self.silent(channel, now, silent as u64);
+        }
+    }
+
+    /// Whether the controls are where the hands have them. Right after a standstill there is no excuse: that is what the
+    /// mixer has asked for.
+    fn look_at_hands(&mut self, life: &Life, now: Nanos) {
+        for ((control, told), hand) in Control::ALL.into_iter().zip(life.told).zip(&self.hands) {
+            let Some(hand) = hand.filter(|hand| (hand.value - told).abs() > 1e-6) else { continue };
+            let what = || format!("{control:?} is at {told}, and the hand at {}", hand.value);
+            if hand.since < life.woke && now.saturating_sub(life.woke) < HAND {
+                self.old_hands.add(now, what);
+            } else if now > hand.since + HAND {
+                let event = Event { now, channel: None, what: what() };
+                // Once for each hand is enough.
+                if self.late_hands.last().is_none_or(|last| last.what != event.what) {
+                    remember(&mut self.late_hands, event);
+                }
+            }
+        }
+    }
 
     /// What the mixer says about itself, as often as somebody looks. Nobody needs to call it, but without it nothing is known
     /// about how soon it says that something is wrong.
-    pub fn says(&mut self, _now: Nanos, _view: &View) {}
+    pub fn says(&mut self, now: Nanos, view: &View) {
+        let states = view.players.map(|player| player.state);
+        if self.says.last().is_none_or(|(_, card, before)| (*card, *before) != (view.card, states)) {
+            remember(&mut self.says, (now, view.card, states));
+        }
+    }
 
     /// How many bytes the program that is tested holds now.
-    pub fn memory(&mut self, _now: Nanos, _bytes: u64) {}
-
-    /// The set is over.
-    pub fn finish(self) -> Verdict {
-        Verdict::default()
+    pub fn memory(&mut self, now: Nanos, bytes: u64) {
+        remember(&mut self.memory, (now, bytes));
     }
 }
