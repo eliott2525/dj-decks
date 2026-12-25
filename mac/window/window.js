@@ -86,10 +86,11 @@ app.part('window', () => {
 app.part('side', () => {
   // So many songs of a playlist are looked at for its picture.
   const LOOK = 12
-  const side = document.getElementById('side'), lists = document.getElementById('lists')
+  const lists = document.getElementById('lists')
   const icon = path => `<svg viewBox="0 0 22 22" aria-hidden="true"><path d="${path}"/></svg>`
+  const note = icon('M8 16V5l10-2v11M8 16a2.6 2.6 0 1 1-5 0 2.6 2.6 0 0 1 5 0ZM18 14a2.6 2.6 0 1 1-5 0 2.6 2.6 0 0 1 5 0Z')
   lists.innerHTML = `
-    <div class="item" role="link" data-key="all">${icon('M8 16V5l10-2v11M8 16a2.6 2.6 0 1 1-5 0 2.6 2.6 0 0 1 5 0ZM18 14a2.6 2.6 0 1 1-5 0 2.6 2.6 0 0 1 5 0Z')}<span class="cut">All music</span><em></em></div>
+    <div class="item" role="link" data-key="all">${note}<span class="cut">All music</span><em></em></div>
     <h2 id="ownTitle">Playlists</h2>
     <div id="own" role="group" aria-labelledby="ownTitle"></div>
     <button class="item" id="fresh">${icon('M11 5v12M5 11h12')}<span class="cut">New playlist</span></button>
@@ -100,8 +101,8 @@ app.part('side', () => {
   const [everything] = lists.children
   const [own, fresh, foundTitle, found, gone, thrown] = ['own', 'fresh', 'foundTitle', 'found', 'gone', 'thrown']
     .map(id => document.getElementById(id))
-  const menu = app.element(`<div class="choices" role="menu" aria-label="Playlist" hidden>
-    <button role="menuitem" tabindex="-1">Rename</button><button role="menuitem" tabindex="-1">Delete</button></div>`, side)
+  const menu = app.element(`<div class="menu" role="menu" aria-label="Playlist" hidden>
+    <button role="menuitem" tabindex="-1">Rename</button><button role="menuitem" tabindex="-1">Delete</button></div>`, document.body)
 
   const mine = one => one?.kind === 'own'
   const count = n => n.toLocaleString() + (n === 1 ? ' song' : ' songs')
@@ -373,7 +374,9 @@ app.part('side', () => {
       if (waits) continue
       row.drawn = true
       const shown = covers.size > 3 ? [...covers] : [...covers].slice(0, 1)
-      row.querySelector('.quilt').replaceChildren(...shown.map(data => Object.assign(new Image(), { src: data, alt: '' })))
+      const quilt = row.querySelector('.quilt')
+      quilt.replaceChildren(...shown.map(data => Object.assign(new Image(), { src: data, alt: '' })))
+      if (!shown.length) quilt.innerHTML = note
     }
     app.covers.want('side', wanted)
   }

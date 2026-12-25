@@ -126,6 +126,8 @@ def test_a_playlist_opens(page):
 def test_pictures_of_playlists(page):
     expect(page.locator('#own .pl').nth(0).locator('img')).to_have_count(4)
     expect(page.locator('#own .pl').nth(4).locator('img')).to_have_count(0)
+    # One without songs has a note.
+    expect(page.locator('#own .pl').nth(4).locator('.quilt svg')).to_have_count(1)
     expect(page.locator('#found img')).to_have_count(4)
 
 
@@ -308,6 +310,8 @@ def test_a_song_is_dropped_on_a_playlist(page):
 def test_several_songs(page):
     songs(page, None, ['10', '11', '300'], *middle(row(page, 'Warm-up')))
     expect(page.locator('#carried')).to_have_text('3 songs')
+    # Those whose covers are there already, one on the other.
+    assert 1 <= page.locator('#carried img').count() <= 3
     expect(page.locator('#own .over')).to_have_count(1)
     picture(page, 'carry')
     page.mouse.up()
