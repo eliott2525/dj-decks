@@ -286,6 +286,20 @@ def test_a_song_without_a_file_is_taken_out_and_comes_back(page):
     to_check(page, 2)
 
 
+def test_a_song_whose_place_nobody_knows(page):
+    """Another song has the name of its file now."""
+    page.evaluate("""() => {
+      const music = pretend.answers.music
+      pretend.answers.music = args => { const answer = music(args); answer.missing.find(one => one.id === '6').places = []; return answer }
+    }""")
+    dialog = folders(page)
+    title = page.evaluate('app.songs.get("6").title')
+    expect(dialog).to_contain_text('Decks doesn’t know where it was. Its file may hold another song now.')
+    expect(dialog.get_by_role('button', name=f'Find {title}', exact=True)).to_be_visible()
+    page.evaluate('app.about("6")')
+    expect(page.get_by_role('dialog', name=title)).to_contain_text('Decks doesn’t know where it was.')
+
+
 def test_an_undo_right_after_taking_out(page):
     """Both within a quarter of a second, so the number of missing songs is the same as before."""
     dialog = folders(page)

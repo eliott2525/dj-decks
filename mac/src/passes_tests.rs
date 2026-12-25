@@ -735,6 +735,8 @@ fn a_quiet_look_finds_new_songs_and_disturbs_nobody() {
     let room = Room::new(3, Ears::Missing);
     let more = room.f.root.join("more");
     put(&more, 20);
+    // A file younger than three seconds is read once more by the next look, and that counts as a change.
+    thread::sleep(Duration::from_millis(3100));
     room.choose("choose");
     room.begin("more", Look::Folder(more.clone()));
     room.until_reply("choose");

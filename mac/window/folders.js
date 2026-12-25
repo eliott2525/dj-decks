@@ -516,6 +516,8 @@ app.part('folders', () => {
     // The same music, in a place with another name. `id` is one of the songs from there.
     async function find(id, place) {
       run.halted = false
+      // Without a title in it, a song has the name of its file, and that can be another one now.
+      const name = title(id)
       const answer = await look('choose', { find: id })
       if (!answer) return
       await ask()
@@ -525,8 +527,8 @@ app.part('folders', () => {
         await app.change('leave', { place }).catch(() => {})
         ask()
       }
-      if (app.songs.get(id)?.available) app.say(place ? `Found again: “${last(place)}”.` : `“${title(id)}” is back.`)
-      else if (!answer.stopped) app.say(`“${title(id)}” isn’t there. Choose another place.`)
+      if (app.songs.get(id)?.available) app.say(place ? `Found again: “${last(place)}”.` : `“${name}” is back.`)
+      else if (!answer.stopped) app.say(`“${name}” isn’t there. Choose another place.`)
     }
 
     async function takeOut(ids) {
@@ -560,9 +562,11 @@ app.part('folders', () => {
 
     /* songs without a file */
 
+    // Another song can have the name of its file now, and then the library knows no place for it.
+    const NOWHERE = 'Decks doesn’t know where it was. Its file may hold another song now.'
     function lost({ id, places }) {
       const song = app.songs.get(id)
-      return row(song.title, `${song.artist}\nIt was ${last(places[0] ?? '')}`, [
+      return row(song.title, `${song.artist}\n${places.length ? 'It was ' + last(places[0]) : NOWHERE}`, [
         button('Find', 'find ' + id, () => find(id), `Find ${song.title}`),
         button('Take out', 'out ' + id, () => takeOut([id]), `Take ${song.title} out of the library`)], places[0])
     }
@@ -570,7 +574,8 @@ app.part('folders', () => {
     function missing() {
       const all = music.missing.filter(one => !one.away && app.songs.get(one.id)?.available === false)
       if (!all.length) return []
-      const rows = groups(all, one => around(one.places[0] ?? '/')).flatMap(([place, group]) => {
+      const rows = groups(all, one => one.places.length ? around(one.places[0]) : '').flatMap(([place, group]) => {
+        if (!place) return some('lost', group, lost)
         const top = row(short(place), '', group.length < 2 ? [] : [
           button('Find all', 'findall ' + place, () => find(group[0].id), `Find the songs that were in ${last(place)}`),
           button('Take all out', 'outall ' + place, () => takeOut(group.map(one => one.id)), `Take all songs that were in ${last(place)} out of the library`)], place)
@@ -629,7 +634,7 @@ app.part('folders', () => {
       const song = app.songs.get(one), at = music.missing.find(each => each.id === one)
       const rows = []
       if (!song.available) {
-        rows.push(row('The file is missing', at?.away ? `It is in ${short(at.folder)}, and that isn’t connected now.` : at?.places.length ? `It was in ${short(at.places[0])}` : 'Nobody knows where it was.', [
+        rows.push(row('The file is missing', at?.away ? `It is in ${short(at.folder)}, and that isn’t connected now.` : at?.places.length ? `It was in ${short(at.places[0])}` : NOWHERE, [
           button('Find', 'find ' + one, () => find(one)), ...at && !at.away ? [button('Take out', 'out ' + one, () => takeOut([one]))] : []], at?.places[0]))
       }
       rows.push(row('Key', song.keyEdited ? 'You have set it' : song.key ? 'Decks found it' : song.waiting === 'analysis' ? 'Decks still looks for it' : 'Decks found none',
