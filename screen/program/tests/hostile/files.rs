@@ -59,9 +59,9 @@ fn files_that_lie() {
         ("rate 1.wav", with(24, &1_u32.to_le_bytes())),
         ("rate without end.wav", with(24, &u32::MAX.to_le_bytes())),
         ("no sides.wav", with(22, &[0, 0])),
-        ("65535 sides.wav", with(22, &[255, 255])),
-        ("0 bits.wav", with(34, &[0, 0])),
-        ("13 bits.wav", with(34, &[13, 0])),
+        ("many sides.wav", with(22, &[255, 255])),
+        ("no bits.wav", with(34, &[0, 0])),
+        ("thirteen bits.wav", with(34, &[13, 0])),
         ("another format.wav", with(20, &[0x55, 0])),
         ("a wave called.mp3", good.clone()),
         ("a wave called.flac", good.clone()),
@@ -183,7 +183,7 @@ fn tags_and_covers_that_explode() {
     let sound = |tag: Vec<u8>| {
         let data = kicks(44_100, 3.0);
         let mut file = head(44_100, data.len() as u32);
-        let chunk = [b"id3 ".as_slice(), &(tag.len() as u32).to_le_bytes(), &tag].concat();
+        let chunk = [b"id3 ".as_slice(), &(tag.len() as u32).to_le_bytes(), &tag, &[0][..tag.len() % 2]].concat();
         // Before the sound, behind the 24 bytes of the format and the 12 of the start.
         file.splice(36..36, chunk);
         let size = (file.len() - 8 + data.len()) as u32;
@@ -236,7 +236,8 @@ fn very_long_files() {
         assert!(place > seconds * 0.998, "{place}");
         robot.all(&["tap play", "wait 5000"]);
         let seen = robot.deck();
-        let far = seen.place() - place - 5.0;
+        // The press lasts 60 ms, and the deck begins 10 ms after it.
+        let far = seen.place() - place - 5.05;
         assert!((seen.plays() && far.abs() < 0.03) || seen.place() == seconds, "{place} {}", seen.at("/deck"));
         if seen.plays() {
             robot.all(&["tap play", "wait 100"]);

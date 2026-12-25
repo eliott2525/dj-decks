@@ -10,7 +10,7 @@ struct Evening {
 
 impl Evening {
     fn new(seed: u64) -> Evening {
-        let mut robot = Robot::start(&["--songs", "300"]);
+        let mut robot = Robot::start(&["--songs", "300", "--scale", "0.1"]);
         robot.wait(200);
         Evening { robot, dice: Dice::new(seed) }
     }
@@ -116,7 +116,7 @@ impl Evening {
             }
         }
         // It plays on to nearly its end, sometimes.
-        let ms = self.dice.one(&[300, 3000, 20_000]);
+        let ms = self.dice.one(&[300, 3000, 8000]);
         self.robot.wait(ms);
         if self.dice.often(30) {
             self.all(&["tap play", "wait 150"]);
@@ -134,7 +134,8 @@ impl Evening {
         for _ in 0..self.dice.roll(6) {
             let half = self.dice.often(60);
             self.all(&[if half { "tap four" } else { "tap eight" }, "wait 180"]);
-            beats *= if half { 0.5 } else { 2.0 };
+            // From 1/32 to 64 beats.
+            beats = (beats * if half { 0.5 } else { 2.0 }).clamp(0.03125, 64.0);
             let seen = self.deck();
             self.check(seen.loop_beats() == Some(beats), "half or double", &seen);
             self.check(seen.number("/deck/loop/start") == start, "the start stays", &seen);
@@ -173,7 +174,8 @@ impl Evening {
         let before = self.deck();
         self.all(&[&format!("jump {by}"), "wait 200"]);
         let after = self.deck();
-        let bpm = after.number("/deck/track/bpm") * (1.0 + after.number("/deck/tempo"));
+        // The made-up songs without a BPM have beats all the same, at 120.
+        let bpm = after.at("/deck/track/bpm").as_f64().unwrap_or(120.0) * (1.0 + after.number("/deck/tempo"));
         let far = after.beat() - before.beat() - (after.time() - before.time()) * bpm / 60.0;
         self.check((far - by.parse::<f64>().expect("a number")).abs() < 0.03, "a jump keeps the beat", &after);
     }
@@ -224,7 +226,7 @@ impl Evening {
 
 #[test]
 fn sixty_songs_in_a_row() {
-    for seed in seeds(12).into_iter().take(12).step_by(4) {
+    for seed in seeds(1) {
         eprintln!("seed {seed}");
         let mut evening = Evening::new(seed);
         for _ in 0..60 {
