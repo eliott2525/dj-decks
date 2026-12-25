@@ -95,13 +95,19 @@ struct Ear {
     steps: Mutex<Vec<(Duration, Step)>>,
     begins: Mutex<Option<Duration>>,
     read: Mutex<Option<Identity>>,
-    /// Another song is chosen after this.
+    /// Another song is on the deck after this.
     until: Duration,
+    /// Another song is chosen after this.
+    followed: Duration,
 }
 
 impl Listener for Ear {
     fn wanted(&self) -> bool {
         self.begun.elapsed() < self.until
+    }
+
+    fn is_followed(&self) -> bool {
+        self.begun.elapsed() > self.followed
     }
 
     fn begins(&self) {
@@ -121,7 +127,8 @@ impl Listener for Ear {
 impl Ear {
     fn new(until: Duration) -> Ear {
         let begun = Instant::now();
-        Ear { begun, steps: Mutex::default(), begins: Mutex::default(), read: Mutex::default(), until }
+        let steps = Mutex::default();
+        Ear { begun, steps, begins: Mutex::default(), read: Mutex::default(), until, followed: Duration::MAX }
     }
 
     /// One letter for each step, without the waveforms that grow.
@@ -289,4 +296,43 @@ fn somebody_else_can_know_sooner_that_it_is_the_right_file() {
     assert_eq!(ear.story().matches("eats").count(), 1, "{}", ear.story());
     let beats = ear.at(|s| matches!(s, Step::Beats { .. }) || matches!(s, Step::Open(open) if open.beats.is_some()));
     assert!(beats < Duration::from_millis(600), "{beats:?}");
+}
+
+#[test]
+fn the_rest_of_a_song_waits_a_moment_for_its_waveform() {
+    let stick = Arc::new(Stick::new(60.0, 10));
+    let (mut coming, own) = (stick.coming(), stick.clone());
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let saw = seen.clone();
+    coming.wave = Later::new("wave", move || {
+        for _ in 0..2 {
+            // What was on its way still comes.
+            std::thread::sleep(Duration::from_millis(40));
+            saw.lock().unwrap().push(own.given.load(SeqCst));
+        }
+        std::thread::sleep(Duration::from_millis(120));
+        saw.lock().unwrap().push(own.given.load(SeqCst));
+        empty_wave()
+    });
+    assert!(bring(coming).1.unwrap().same);
+    let seen = seen.lock().unwrap();
+    assert!(seen[0] == seen[1] && seen[1] < seen[2], "{seen:?}");
+}
+
+#[test]
+fn a_song_on_the_deck_lets_the_next_one_go_first_for_half_a_second() {
+    let stick = Arc::new(Stick::new(60.0, 10));
+    let mut ear = Ear::new(Duration::MAX);
+    ear.followed = Duration::from_millis(300);
+    let (coming, own) = (stick.coming(), stick.clone());
+    let watch = std::thread::spawn(move || {
+        [400, 300, 500].map(|after| {
+            std::thread::sleep(Duration::from_millis(after));
+            own.given.load(SeqCst)
+        })
+    });
+    // All of it still comes, also when the other song never does.
+    assert!(coming.bring(&ear).unwrap().same);
+    let [first, second, third] = watch.join().unwrap();
+    assert!(first == second && second < third, "{first} {second} {third}");
 }

@@ -77,6 +77,11 @@ impl Shared {
         state.opened == ticket || state.newest == ticket
     }
 
+    /// Another one was chosen after this one.
+    pub fn is_followed(&self, ticket: Ticket) -> bool {
+        self.state().newest != ticket
+    }
+
     /// `false` when this track isn't wanted any more.
     pub fn step(&self, ticket: Ticket, step: Step) -> bool {
         let mut state = self.state();

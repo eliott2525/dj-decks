@@ -408,6 +408,10 @@ impl Listener for Lent {
         !self.left.load(SeqCst) && self.shared.wanted(self.ticket)
     }
 
+    fn is_followed(&self) -> bool {
+        lock(&self.shared.state).newest != self.ticket
+    }
+
     fn begins(&self) {
         self.open.store(true, SeqCst);
     }

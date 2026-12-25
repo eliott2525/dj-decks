@@ -22,6 +22,12 @@ const GRACE: Duration = Duration::from_millis(40);
 const LOOK: Duration = Duration::from_micros(2500);
 /// A growing waveform is shown at most this often.
 const PIECES: Duration = Duration::from_millis(100);
+/// The waveform is small, and the screen is empty without it. So the rest of the song waits for it, at most so long. One
+/// second of sound is there by then.
+const WAVE_FIRST: Duration = Duration::from_millis(100);
+/// A song that is on the deck lets the stick go for the ones that are chosen after it, at most so long in all. It still
+/// plays, and must not run out of sound.
+const LETS_GO: Duration = Duration::from_millis(500);
 /// When all of the song is there, its waveform can also be drawn here. So it isn't waited for any longer than this.
 const PATIENCE: Duration = Duration::from_secs(1);
 
@@ -77,6 +83,10 @@ impl<T: Send + 'static> Later<T> {
 pub trait Listener {
     /// `false` when another song has taken its place.
     fn wanted(&self) -> bool;
+    /// Another song was chosen after this one, and isn't on the deck yet.
+    fn is_followed(&self) -> bool {
+        false
+    }
     /// The first second is there. `Open` follows, a moment later at most.
     fn begins(&self) {}
     /// `false` when nobody wants to hear it any more.
@@ -163,7 +173,8 @@ impl Coming {
         self.tags.begin();
         self.art.begin();
         self.same.begin();
-        let until = Instant::now() + GRACE;
+        let begun = Instant::now();
+        let until = begun + GRACE;
         let rate = f64::from(track.rate());
         let says = track.expected_len().map_or(0.0, |frames| frames as f64 / rate);
         let frames = (self.song.seconds.max(says) * rate).ceil() as u64;
@@ -179,10 +190,18 @@ impl Coming {
 
         let (mut same, mut read, mut ended, mut end_told) = (false, false, None, false);
         let (mut has_wave, mut drawing, mut drew) = (false, Drawing::default(), Instant::now());
+        let (mut let_go, mut looked) = (Duration::ZERO, begun);
         loop {
             if !to.wanted() {
                 return None;
             }
+            let since = looked.elapsed();
+            looked += since;
+            let lets_go = to.is_followed() && let_go < LETS_GO;
+            if lets_go {
+                let_go += since;
+            }
+            self.load.pause(lets_go || !self.wave.done() && begun.elapsed() < WAVE_FIRST);
             if let Some(tags) = self.tags.get()
                 && let Some(open) = &mut teller.open
             {

@@ -39,6 +39,10 @@ impl Listener for Loading {
         self.shared.wanted(self.ticket)
     }
 
+    fn is_followed(&self) -> bool {
+        self.shared.is_followed(self.ticket)
+    }
+
     fn tell(&self, step: Step) -> bool {
         let opens = matches!(step, Step::Open(_));
         let told = self.shared.step(self.ticket, step);

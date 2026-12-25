@@ -173,6 +173,12 @@ impl Load {
         self.memory.let_go(true);
     }
 
+    /// With `true`, the stick is free for something that has to come first, until `false` comes. The song goes on with
+    /// what was read before.
+    pub fn pause(&self, paused: bool) {
+        self.memory.pause(paused);
+    }
+
     /// The next step, if it has happened. It never waits.
     pub fn turn(&mut self) -> Option<Told> {
         if self.begins

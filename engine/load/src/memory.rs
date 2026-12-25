@@ -11,6 +11,8 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 const BLOCK: usize = 1 << 18;
 /// At most this much of a file is in memory: more than a WAV of 25 minutes. A longer file is read as fast as it is decoded.
 pub const MOST: usize = 256 << 20;
+/// So many blocks after the one that the decoder reads come before the rest of the file.
+const AHEAD: usize = 8;
 /// How many blocks behind the decoder stay when there is no more room, because it can go back a little.
 const BEHIND: usize = 8;
 
@@ -43,6 +45,8 @@ struct Inside {
     asked: bool,
     /// Nobody wants to hear it any more.
     stopped: bool,
+    /// Something else needs the stick first.
+    paused: bool,
     /// The thread that reads is at work, and somebody decodes.
     reading: bool,
     decoding: bool,
@@ -85,6 +89,7 @@ impl Memory {
             unreadable: false,
             asked: true,
             stopped: false,
+            paused: false,
             reading: true,
             decoding: false,
         };
@@ -122,11 +127,20 @@ impl Memory {
     pub fn let_go(&self, stop: bool) {
         let mut inside = self.inside();
         inside.asked = false;
+        // Nobody can say any more that it goes on.
+        inside.paused = false;
         inside.stopped |= stop;
         drop(inside);
         self.changed.notify_all();
         if stop {
             self.fail(ErrorKind::Other, "nobody wants more of this song".into());
+        }
+    }
+
+    /// With `true`, nothing is read until `false` comes. What the stick gives already still arrives.
+    pub fn pause(&self, paused: bool) {
+        if std::mem::replace(&mut self.inside().paused, paused) != paused {
+            self.changed.notify_all();
         }
     }
 
@@ -198,6 +212,10 @@ impl Memory {
             if inside.broken.is_some() || !(inside.asked || inside.decoding) {
                 return Work::Over;
             }
+            if inside.paused {
+                inside = self.wait(inside);
+                continue;
+            }
             if let Some(at) = inside.wanted
                 && inside.blocks[at].is_none()
             {
@@ -212,7 +230,10 @@ impl Memory {
                 Some(Some(block)) => return Work::Add(Arc::clone(block)),
                 Some(None) => {}
             }
-            if inside.held < self.most || inside.make_room(next) {
+            if inside.held < self.most {
+                return Work::Fetch(inside.soon().unwrap_or(next));
+            }
+            if inside.make_room(next) {
                 return Work::Fetch(next);
             }
             // The decoder has to go on first.
@@ -222,6 +243,13 @@ impl Memory {
 }
 
 impl Inside {
+    /// What the decoder most likely wants next. An M4A often has its table and its cover at the end, and the first sound
+    /// waits for all of that. Reading on at the start meanwhile would make it twice as late.
+    fn soon(&self) -> Option<usize> {
+        let ahead = self.blocks.iter().enumerate().skip(self.place + 1).take(AHEAD);
+        ahead.filter(|_| self.decoding).find(|(_, block)| block.is_none()).map(|(at, _)| at)
+    }
+
     /// Drops a block that the decoder has passed. If possible, one that the checksum has too. Otherwise the last one of
     /// them, because the checksum needs that one latest. It is read again then.
     fn make_room(&mut self, next: usize) -> bool {
@@ -504,5 +532,59 @@ mod tests {
             assert!(source.read(&mut [0; 10]).is_err());
         });
         assert_eq!(read, None);
+    }
+
+    /// A slow stick that writes down which blocks it gave.
+    struct Slow(Arc<Mutex<Vec<usize>>>);
+
+    impl Bytes for Slow {
+        fn length(&mut self) -> io::Result<u64> {
+            Ok(LENGTH as u64)
+        }
+
+        fn read_at(&mut self, place: u64, to: &mut [u8]) -> io::Result<usize> {
+            thread::sleep(Duration::from_millis(10));
+            self.0.lock().unwrap().push(place as usize / BLOCK);
+            to.iter_mut().enumerate().for_each(|(at, to)| *to = byte(place as usize + at));
+            Ok(to.len())
+        }
+    }
+
+    fn slow(decoder: impl FnOnce(Source, &Memory, &Mutex<Vec<usize>>)) {
+        let (memory, given) = (Arc::new(Memory::new(100 * BLOCK)), Arc::<Mutex<Vec<usize>>>::default());
+        let source = memory.open(LENGTH as u64);
+        let (own, mut stick) = (Arc::clone(&memory), Slow(Arc::clone(&given)));
+        let reading = thread::spawn(move || own.read(&mut stick, LENGTH as u64));
+        decoder(source, &memory, &given);
+        memory.let_go(true);
+        reading.join().unwrap();
+    }
+
+    #[test]
+    fn a_table_at_the_end_comes_without_the_start_in_between() {
+        slow(|mut source, _, given| {
+            hears(&mut source, 0, 100);
+            hears(&mut source, 30 * BLOCK, 8 * BLOCK);
+            let given = given.lock().unwrap().clone();
+            // One was on its way when the decoder went to the end, and one more can be.
+            let others = given.iter().filter(|at| !(30..38).contains(*at)).count();
+            assert!(others <= 4, "{given:?}");
+        });
+    }
+
+    #[test]
+    fn a_pause_leaves_the_stick_alone_until_it_is_over() {
+        slow(|mut source, memory, given| {
+            hears(&mut source, 0, 2 * BLOCK);
+            memory.pause(true);
+            thread::sleep(Duration::from_millis(50));
+            let before = given.lock().unwrap().len();
+            thread::sleep(Duration::from_millis(200));
+            assert_eq!(given.lock().unwrap().len(), before);
+            memory.pause(false);
+            hears(&mut source, 0, LENGTH);
+        });
+        // Whoever lets go of it leaves nobody waiting.
+        slow(|_, memory, _| memory.pause(true));
     }
 }
