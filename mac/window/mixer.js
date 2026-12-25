@@ -79,18 +79,24 @@ app.part('mixer', () => {
   const off = element => element.disabled || element.getAttribute('aria-disabled') === 'true'
 
   // One stroke on the trackpad belongs to where it began. A list that still rolls must not turn a volume that comes under
-  // the pointer.
-  const stroke = { on: null, at: -Infinity }
+  // the pointer. The stroke is over after a short silence. A page that was busy hears late what came meanwhile, so it
+  // listens a bit longer then.
+  let stroke = null, silence = 0
+  function listen(wait) {
+    const due = now() + wait
+    clearTimeout(silence)
+    silence = setTimeout(() => { if (wait > 30 || now() - due > 10) listen(30); else stroke = null }, wait)
+  }
   addEventListener('wheel', event => {
-    if (now() - stroke.at > 150) stroke.on = event.target.closest?.('[role=slider]') ?? null
-    stroke.at = now()
+    stroke ??= { on: event.target.closest?.('[role=slider]') ?? null }
+    listen(120)
   }, { capture: true, passive: true })
 
   // Turns a control with a drag, the wheel, the keys, and a double-click to the middle. The hand moves it from where it
   // is, and a click alone changes nothing: a click beside its aim must not close a volume. `told` hears when the hand
   // turns it, and when that is over.
   function turnable(element, it, { travel = () => WAY, flat = false, say, told = () => {} }) {
-    let grip = null, wheel = { at: -Infinity, value: null, size: 0, falls: 0 }, spoken = 0
+    let grip = null, wheel = {}, spoken = 0
     const range = it.most - it.least
     const can = () => !Number.isNaN(it.at) && !off(element)
     const speak = () => {
@@ -137,16 +143,17 @@ app.part('mixer', () => {
     element.addEventListener('wheel', event => {
       if (event.ctrlKey || !can()) return
       event.preventDefault()
-      if (grip || stroke.on !== element) return
+      if (grip || stroke?.on !== element) return
       // With Shift, the wheel goes sideways. On a Mac the picture follows the fingers, and a knob does the same.
       const down = (event.deltaY || event.deltaX) * (event.deltaMode ? 16 : 1)
       const up = event.webkitDirectionInvertedFromDevice ? down : -down
       const size = Math.abs(down), fine = event.shiftKey || event.altKey
-      if (now() - wheel.at > 150) Object.assign(wheel, { value: null, falls: 0 })
-      else if (size > wheel.size) wheel.falls = 0
-      else if (size < wheel.size) wheel.falls++
-      Object.assign(wheel, { at: now(), size })
-      // A Mac rolls on after the fingers have left, slower and slower. Nobody turns the volume then.
+      if (wheel.stroke !== stroke) wheel = { stroke, value: null, size, falls: 0, rises: 0 }
+      // A Mac rolls on after the fingers have left, slower and slower. Nobody turns the volume then. One larger step is
+      // what came while the page was busy. After two of them the fingers are there again.
+      if (size < wheel.size) Object.assign(wheel, { falls: wheel.falls + 1, rises: 0 })
+      else if (size > wheel.size && (wheel.falls <= 5 || ++wheel.rises > 1)) wheel.falls = 0
+      wheel.size = size
       if (wheel.falls > 5) return
       wheel.value = clamp((wheel.value ?? it.at) + clamp(up, -20, 20) / 500 * range * (fine ? .1 : 1), it.least, it.most)
       move(wheel.value, fine)
