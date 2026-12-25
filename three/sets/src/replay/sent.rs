@@ -15,8 +15,11 @@
 //! the fifth block on every press counts at its moment again.** The calculated deck does the same, so this explains itself.
 //! What the moments of the pieces can't show exactly is found by trying: where a hole was when all pieces came late for
 //! seconds, and which reports of a hand came before the thread woke up. What the deck then makes again in every bit is what
-//! happened, and it is told. Otherwise the difference stays one. In tests, one life in 40 with 28 holes in 40 seconds stays
-//! unexplained, so a difference on a computer that is this busy says little.
+//! happened, and it is told. Otherwise the difference stays one.
+//!
+//! What nobody can find out: where blocks were left out while the cable was out, when a button was pressed then too. And with
+//! 28 holes in 40 seconds, one life in 40 stays unexplained. So after three holes in five seconds a difference is only told,
+//! and isn't called a fault.
 
 use crate::deck::{Deck, Shelf, Sound, moment};
 use crate::plan::{Life, Plan, Song, Step};
@@ -507,21 +510,6 @@ impl Comparing {
                 Some(late) => self.late.insert(number, late),
                 None => self.late.remove(&number),
             };
-        }
-        // Blocks were left out while the cable was out, and a press came after them in that time.
-        for hole in (0..self.sent.holes.len()).rev().take(2) {
-            let seen = self.sent.holes[hole].0;
-            let Some((from, _)) = self.lost.iter().find(|(_, to)| *to == seen).copied() else { continue };
-            for part in 0..4 {
-                if !self.may_guess() {
-                    return None;
-                }
-                self.sent.holes[hole].0 = from + (seen - from) * part / 4 / PIECE as u64 * PIECE as u64;
-                if explains(self, &self.life) {
-                    return after(self);
-                }
-            }
-            self.sent.holes[hole].0 = seen;
         }
         for i in near.into_iter().take(3) {
             if !self.may_guess() {
