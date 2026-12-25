@@ -73,7 +73,7 @@ fn fastest(control: Control) -> Option<f32> {
     use Control::*;
     match control {
         Gain(_) | Low(_) | Mid(_) | High(_) | Slider(_) | Blend | Phones | Main => Some(10.0),
-        Filter(_) | EchoAmount => Some(50.0),
+        Filter(_) | EchoAmount | ReverbAmount => Some(50.0),
         _ => None,
     }
 }
@@ -689,6 +689,38 @@ fn the_first_board_of_an_evening_takes_over_without_a_jump() {
             world.freeze(500);
             world.known.set(world.now + 5 * MS);
             world.is_silent(1000, "only the board knows its slider");
+        }
+    }
+}
+
+/// One knob moves both effects, and a script had them in different places. Each one goes its own way to the knob.
+#[test]
+fn both_effects_walk_from_their_own_number_when_the_first_board_comes() {
+    for seed in SEEDS {
+        for (echo, reverb) in [(0.0, 1.0), (1.0, 0.0), (0.2, 0.7)] {
+            let mut world = World::new(seed);
+            let shared = world.desk.mixer.shared();
+            let all =
+                [(SLIDER, 1.0), (Control::Main, 0.7), (Control::EchoAmount, echo), (Control::ReverbAmount, reverb)];
+            for (control, value) in all {
+                shared.turn(control, value);
+            }
+            world.run(10);
+            world.known.set(world.now);
+            world.until_heard(200);
+            world.run(300);
+            world.step = 0.0;
+            world.plug();
+            world.run(350);
+            for (control, from) in [(Control::EchoAmount, echo), (Control::ReverbAmount, reverb)] {
+                let (now, to) = (world.at(control), value(Knob::Amount, world.board.place(Knob::Amount)));
+                assert!(now != to && (now - from).abs() < 0.35, "{control:?} goes from {from} to {to} and is at {now}");
+            }
+            world.run(1000);
+            for control in [Control::EchoAmount, Control::ReverbAmount] {
+                assert_eq!(world.at(control), value(Knob::Amount, world.board.place(Knob::Amount)), "{control:?}");
+            }
+            assert!(world.heard && world.step < 1.001, "{}", world.step);
         }
     }
 }

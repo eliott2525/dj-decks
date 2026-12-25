@@ -14,7 +14,7 @@ const CONTROLS: usize = Control::ALL.len();
 #[derive(Debug, Clone)]
 pub struct Panel {
     marks: Marks,
-    hands: [Hand; KNOBS],
+    wires: [Wire; KNOBS + 1],
     /// Cue of A and of B.
     cues: [bool; 2],
     effect: Effect,
@@ -44,28 +44,49 @@ fn fastest(knob: Knob) -> f64 {
     if matches!(knob, Knob::SliderA | Knob::SliderB) { SLIDER_MS } else { HAND_MS }
 }
 
-/// The first of the mixer's controls that a knob moves. [`Knob::Amount`] moves both effects, so that the one that rings out
-/// follows the knob too.
-fn control(knob: Knob) -> Control {
-    use Channel::{A, B};
-    match knob {
-        Knob::GainA => Control::Gain(A),
-        Knob::HighA => Control::High(A),
-        Knob::MidA => Control::Mid(A),
-        Knob::LowA => Control::Low(A),
-        Knob::FilterA => Control::Filter(A),
-        Knob::SliderA => Control::Slider(A),
-        Knob::GainB => Control::Gain(B),
-        Knob::HighB => Control::High(B),
-        Knob::MidB => Control::Mid(B),
-        Knob::LowB => Control::Low(B),
-        Knob::FilterB => Control::Filter(B),
-        Knob::SliderB => Control::Slider(B),
-        Knob::Main => Control::Main,
-        Knob::Blend => Control::Blend,
-        Knob::Phones => Control::Phones,
-        Knob::Amount => Control::EchoAmount,
+/// One control and the knob that moves it.
+#[derive(Debug, Clone)]
+struct Wire {
+    knob: Knob,
+    control: Control,
+    hand: Hand,
+}
+
+impl Wire {
+    fn new(knob: Knob, control: Control) -> Self {
+        Self { knob, control, hand: Hand::new(control.range(), kind(knob), fastest(knob)) }
     }
+
+    /// The place of its knob in a number that has one bit for each.
+    fn bit(&self, yes: bool) -> u16 {
+        u16::from(yes) << self.knob.number()
+    }
+}
+
+/// [`Knob::Amount`] moves both effects, so that the one that rings out follows the knob too. Each of them goes its own way
+/// there, because a script can have put them in different places.
+fn wires() -> [Wire; KNOBS + 1] {
+    use Channel::{A, B};
+    [
+        (Knob::GainA, Control::Gain(A)),
+        (Knob::HighA, Control::High(A)),
+        (Knob::MidA, Control::Mid(A)),
+        (Knob::LowA, Control::Low(A)),
+        (Knob::FilterA, Control::Filter(A)),
+        (Knob::SliderA, Control::Slider(A)),
+        (Knob::GainB, Control::Gain(B)),
+        (Knob::HighB, Control::High(B)),
+        (Knob::MidB, Control::Mid(B)),
+        (Knob::LowB, Control::Low(B)),
+        (Knob::FilterB, Control::Filter(B)),
+        (Knob::SliderB, Control::Slider(B)),
+        (Knob::Main, Control::Main),
+        (Knob::Blend, Control::Blend),
+        (Knob::Phones, Control::Phones),
+        (Knob::Amount, Control::EchoAmount),
+        (Knob::Amount, Control::ReverbAmount),
+    ]
+    .map(|(knob, control)| Wire::new(knob, control))
 }
 
 impl Panel {
@@ -73,7 +94,7 @@ impl Panel {
     pub fn new(marks: Marks) -> Self {
         Self {
             marks,
-            hands: Knob::ALL.map(|knob| Hand::new(control(knob).range(), kind(knob), fastest(knob))),
+            wires: wires(),
             cues: [false; 2],
             effect: Effect::new(),
             down: 0,
@@ -87,12 +108,12 @@ impl Panel {
 
     /// Whether every knob has said where it stands. Until then `turn` gets nothing, and nothing may be heard (rule 117).
     pub fn is_known(&self) -> bool {
-        self.hands.iter().all(Hand::is_known)
+        self.wires.iter().all(|wire| wire.hand.is_known())
     }
 
     /// Whether some control isn't yet where its knob is. Then [`Panel::tick`] should come every millisecond.
     pub fn is_walking(&self) -> bool {
-        self.hands.iter().any(Hand::is_walking)
+        self.wires.iter().any(|wire| wire.hand.is_walking())
     }
 
     /// The next sentence for a person, until there is none.
@@ -103,8 +124,8 @@ impl Panel {
     /// Somebody else had the controls until now, and the mixer can be heard. So nothing may jump: every control starts from
     /// where the mixer has it, and goes to its knob as after a cable that was out (rule 126). Only before any knob is known.
     pub fn takes_over(&mut self, at: impl Fn(Control) -> f32) {
-        for (knob, hand) in Knob::ALL.into_iter().zip(&mut self.hands) {
-            hand.starts(at(control(knob)).into());
+        for wire in &mut self.wires {
+            wire.hand.starts(at(wire.control).into());
         }
         self.cues = [Channel::A, Channel::B].map(|channel| at(Control::Cue(channel)) > 0.5);
     }
@@ -133,8 +154,9 @@ impl Panel {
                     self.saw = Some(at);
                     // The board names only the knobs that moved meanwhile. All others stand where they stood.
                     let mut walks = 0;
-                    for (knob, hand) in Knob::ALL.into_iter().zip(&mut self.hands) {
-                        walks |= u16::from(hand.seen_again()) << knob.number();
+                    for wire in &mut self.wires {
+                        let walk = wire.hand.seen_again();
+                        walks |= wire.bit(walk);
                     }
                     self.says.add(Say::Sees { walks });
                 }
@@ -143,9 +165,7 @@ impl Panel {
                     self.says.walks_too(walk);
                 } else {
                     let value = self.marks.value(knob, place);
-                    if let Some(hand) = self.hands.get_mut(usize::from(knob.number())) {
-                        hand.moved(value);
-                    }
+                    self.wires.iter_mut().filter(|wire| wire.knob == knob).for_each(|wire| wire.hand.moved(value));
                 }
             }
             News::Down { key, at } => {
@@ -177,8 +197,8 @@ impl Panel {
     /// Time goes by. Every control moves on, and `turn` gets those that did. It should come at least every 10 ms.
     pub fn tick(&mut self, now: Micros, turn: &mut impl FnMut(Control, f32)) {
         let since = self.last.replace(now).map_or(0, |last| now.saturating_sub(last));
-        for hand in &mut self.hands {
-            hand.step(since);
+        for wire in &mut self.wires {
+            wire.hand.step(since);
         }
         if !self.is_known() {
             return;
@@ -195,7 +215,7 @@ impl Panel {
     /// Nobody hears the mixer now: it starts, or it stood still. So every control is at once where its knob is. The next
     /// [`Panel::tick`] tells it to the mixer, all of it, also what it knew before.
     pub fn silent(&mut self) {
-        self.hands.iter_mut().for_each(Hand::jump);
+        self.wires.iter_mut().for_each(|wire| wire.hand.jump());
         self.told = [None; CONTROLS];
     }
 
@@ -221,14 +241,18 @@ impl Panel {
     }
 
     fn hold(&mut self) {
-        self.hands.iter_mut().for_each(Hand::hold);
+        self.wires.iter_mut().for_each(|wire| wire.hand.hold());
     }
 
     /// The knob was found at this place. Gives its bit when it walks there.
     fn found(&mut self, knob: Knob, place: u16) -> u16 {
         let value = self.marks.value(knob, place);
-        let Some(hand) = self.hands.get_mut(usize::from(knob.number())) else { return 0 };
-        u16::from(hand.found(value)) << knob.number()
+        let mut walks = 0;
+        for wire in self.wires.iter_mut().filter(|wire| wire.knob == knob) {
+            let walk = wire.hand.found(value);
+            walks |= wire.bit(walk);
+        }
+        walks
     }
 
     fn taps(&self) -> bool {
@@ -255,10 +279,9 @@ impl Panel {
         let of = match wanted {
             Control::Cue(Channel::A) => Some(f64::from(u8::from(cue_a))),
             Control::Cue(Channel::B) => Some(f64::from(u8::from(cue_b))),
-            Control::ReverbAmount => return self.value(Control::EchoAmount),
             _ => self.effect.value(wanted).or_else(|| {
-                let mut knobs = Knob::ALL.into_iter().zip(&self.hands);
-                knobs.find(|(knob, _)| control(*knob) == wanted).map(|(_, hand)| hand.now())
+                let wire = self.wires.iter().find(|wire| wire.control == wanted);
+                wire.map(|wire| wire.hand.now())
             }),
         };
         of.map(|value| value as f32)
