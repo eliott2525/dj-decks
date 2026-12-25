@@ -4,7 +4,7 @@
 use deck_sets::PIECE;
 use deck_sets::deck::{Deck, Shelf, Sound, moment};
 use deck_sets::plan::follow::Event;
-use deck_sets::plan::{Life, Plan, Trouble, What, Who};
+use deck_sets::plan::{Do, Life, Plan, Step, Trouble, What, Who};
 use mixer_core::{Channel, SILENCE};
 
 /// Where the real deck is after each piece: when, in seconds of the set, and where in which song.
@@ -37,53 +37,76 @@ fn way(plan: &Plan, on: Channel, life: &Life) -> Way {
     }
 }
 
-/// How far the real decks are from those of the plan, in seconds of the song: when, which deck, how far.
-fn look(seed: u64, minutes: f64, trouble: Trouble) {
+/// A press counts so much later than it is pressed, on both decks (rule 2 of `engine/SPEC.md`).
+const LATER: f64 = 0.0064;
+
+/// Where the real decks are not where the plan says, some moments after each press.
+fn wrong(seed: u64, minutes: f64, trouble: Trouble) -> Vec<String> {
     let plan = Plan::make(seed, minutes, trouble);
     let ways: Vec<Vec<Way>> = std::thread::scope(|scope| {
         let threads = Channel::ALL.map(|on| {
             let plan = &plan;
-            scope.spawn(move || plan.lives[usize::from(on == Channel::B)].iter().map(|life| way(plan, on, life)).collect())
+            scope.spawn(move || {
+                plan.lives[usize::from(on == Channel::B)].iter().map(|life| way(plan, on, life)).collect()
+            })
         });
         threads.into_iter().map(|thread| thread.join().unwrap()).collect()
     });
-    let mut last = [f64::NAN; 2];
-    let mut steps: [Vec<String>; 2] = Default::default();
+    let mut wrong = Vec::new();
+    let mut looked = 0;
+    // The last presses of each deck, and until when it is busy with them.
+    let mut last: [Vec<Step>; 2] = Default::default();
+    let mut busy = [0.0; 2];
+    let mut before = [0.0_f64; 2];
     plan.follow(|world, event| {
         for (n, on) in Channel::ALL.into_iter().enumerate() {
-            if let Event::Press(of, step) = event
-                && of == on
-            {
-                steps[n].push(format!("{:.4} {:?}", step.at, step.what));
+            match event {
+                Event::Press(of, step) if of == on => {
+                    last[n].push(*step);
+                    let lasts = if let Do::Scratch(lasts, ..) | Do::Edge(lasts, ..) = step.what { lasts } else { 0.0 };
+                    busy[n] = step.at + lasts + 0.15;
+                }
+                Event::Fails(f) if f.what == What::Freeze(Who::Player(on)) => busy[n] = f.at + f.lasts + 0.1,
+                Event::Begins(of) if of == on => before[n] = 0.0,
+                _ => {}
             }
             let (Event::Look, Some(deck)) = (event, world.deck(on)) else { continue };
-            if !deck.sounds() || deck.is_still() || deck.scratched() {
+            if !deck.sounds() || world.now < busy[n] {
                 continue;
             }
-            let way = ways[n].iter().rev().find(|way| way[0].0 <= world.now);
-            let Some(way) = way else { continue };
-            let next = way.partition_point(|step| step.0 <= world.now);
-            let (at, song, place) = way[next - 1];
-            if song != deck.song {
-                continue;
-            }
-            let mut off = place + (world.now - at) * deck.speed() - deck.place;
+            let Some(way) = ways[n].iter().rev().find(|way| way[0].0 <= world.now) else { continue };
+            let (at, song, place) = way[way.partition_point(|step| step.0 <= world.now) - 1];
+            assert_eq!(song, deck.song, "seed {seed}: another song at {}", world.now);
+            let mut off = place + (world.now - at + LATER) * deck.speed() - deck.place;
             if let Some(l) = deck.looping {
                 off -= (off / l.long).round() * l.long;
             }
-            if last[n].is_nan() || (off - last[n]).abs() > 0.0005 {
-                let many = steps[n].len();
-                println!("{seed} {:9.3} {on:?} {:8.3} ms  {}", world.now, off * 1000.0, steps[n][many.saturating_sub(3)..].join(", "));
-                last[n] = off;
+            looked += 1;
+            if off.abs() > 0.0015 && (off - before[n]).abs() > 0.0005 {
+                let steps = &last[n][last[n].len().saturating_sub(4)..];
+                wrong.push(format!("seed {seed}: {on:?} is {:.2} ms off at {:.3}, {steps:?}", off * 1000.0, world.now));
+                before[n] = off;
             }
         }
     });
+    assert!(looked > 5000, "seed {seed}: only {looked} looks");
+    wrong
 }
 
 #[test]
 fn the_real_decks_are_where_the_plan_says() {
-    std::thread::scope(|scope| {
-        scope.spawn(|| look(1, 6.0, Trouble::None));
-        scope.spawn(|| look(2, 6.0, Trouble::Worst));
+    let sets = [
+        Trouble::None,
+        Trouble::Worst,
+        Trouble::Random { per_hour: 60.0 },
+        Trouble::Only(What::Freeze(Who::Player(Channel::A))),
+    ];
+    let more: u64 = std::env::var("PLAN_SEEDS").ok().and_then(|n| n.parse().ok()).unwrap_or(0);
+    let wrong: Vec<String> = std::thread::scope(|scope| {
+        let sets =
+            sets.into_iter().zip(1..).map(|(trouble, seed)| scope.spawn(move || wrong(seed + more, 10.0, trouble)));
+        let sets: Vec<_> = sets.collect();
+        sets.into_iter().flat_map(|set| set.join().unwrap()).collect()
     });
+    assert!(wrong.is_empty(), "{} times\n{}", wrong.len(), wrong[..wrong.len().min(20)].join("\n"));
 }

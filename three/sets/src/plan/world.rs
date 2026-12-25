@@ -17,6 +17,9 @@ pub const START: f64 = 0.002;
 /// one that is ready, and 1 ms.
 pub const HEARD: f64 = 2.0 * PIECE + 0.001;
 
+/// So long before the end of a loop the next lap begins to sound, or half the loop if that is shorter.
+const LAP: f64 = 0.010;
+
 pub fn place(of: Channel) -> usize {
     usize::from(of == Channel::B)
 }
@@ -31,6 +34,8 @@ pub struct Loop {
     pub long: f64,
     /// It was turned on in slip, so Exit goes back to the ghost.
     pub slip: bool,
+    /// How often it has begun again since it got this length.
+    laps: f64,
 }
 
 impl Loop {
@@ -214,11 +219,13 @@ impl Deck {
         } else if self.sounds() {
             let before = self.place;
             self.place += way;
-            if let Some(l) = self.looping
+            if let Some(l) = &mut self.looping
                 && before < l.end()
                 && self.place >= l.end()
             {
-                self.place = l.fold(self.place);
+                let folded = l.fold(self.place);
+                l.laps += ((self.place - folded) / l.long).round();
+                self.place = folded;
             }
             if self.place >= self.seconds && self.looping.is_none() {
                 self.place = self.seconds;
@@ -264,11 +271,25 @@ impl Deck {
         if beat >= 0.0 && beat < self.seconds { beat } else { place }
     }
 
+    /// The loop gets another length. The laps count from the newest one that sounds, and the next one already begins to
+    /// sound shortly before the end (rules 31 and 76).
+    fn resize(&mut self, long: f64) {
+        let sounds = self.sounds();
+        if let Some(l) = &mut self.looping {
+            if sounds && self.place < l.end() && l.end() - self.place <= LAP.min(l.long / 2.0) {
+                self.place -= l.long;
+            }
+            l.long = long;
+        }
+        self.back_into_the_loop();
+    }
+
     fn back_into_the_loop(&mut self) {
-        if let Some(l) = self.looping
-            && self.place >= l.end()
-        {
-            self.place = l.fold(self.place);
+        if let Some(l) = &mut self.looping {
+            l.laps = 0.0;
+            if self.place >= l.end() {
+                self.place = l.fold(self.place);
+            }
         }
     }
 
@@ -277,7 +298,7 @@ impl Deck {
         if slip && self.ghost.is_none() {
             self.ghost = Some(self.place);
         }
-        self.looping = Some(Loop { start, long, slip });
+        self.looping = Some(Loop { start, long, slip, laps: 0.0 });
         self.marked = None;
         self.back_into_the_loop();
     }
@@ -345,34 +366,37 @@ impl Deck {
             Do::LoopIn | Do::LoopOut => {}
             Do::LoopExit => {
                 self.marked = None;
-                if let Some(l) = self.looping.take()
-                    && l.slip
-                    && let Some(ghost) = self.ghost.take()
-                {
-                    self.place = ghost;
+                if let Some(l) = self.looping.take() {
+                    if l.slip
+                        && let Some(ghost) = self.ghost.take()
+                    {
+                        self.place = ghost;
+                    } else if self.sounds() && self.hand.is_none() {
+                        // It goes on from the lap that was heard when the finger came down (rule 29).
+                        let before = ((l.start - self.heard()) / l.long).ceil().clamp(0.0, l.laps);
+                        self.place += before * l.long;
+                    }
                 }
             }
             Do::LoopHalve => {
-                if let Some(l) = &mut self.looping
+                if let Some(l) = self.looping
                     && l.long * 0.5 >= 0.01
                     && l.long * 0.5 >= 60.0 / self.bpm / 32.0 - 1e-6
                 {
-                    l.long *= 0.5;
-                    self.back_into_the_loop();
+                    self.resize(l.long * 0.5);
                 }
             }
             Do::LoopDouble => {
-                if let Some(l) = &mut self.looping
+                if let Some(l) = self.looping
                     && l.start + l.long * 2.0 <= self.seconds
                 {
-                    l.long *= 2.0;
+                    self.resize(l.long * 2.0);
                 }
             }
             Do::Loop(beats) => {
                 let long = beats * self.gap();
-                if let Some(l) = &mut self.looping {
-                    l.long = long;
-                    self.back_into_the_loop();
+                if self.looping.is_some() {
+                    self.resize(long);
                 } else if !at_end {
                     let start = self.nearest(self.heard(), beats.min(1.0));
                     if start + long <= self.seconds {
