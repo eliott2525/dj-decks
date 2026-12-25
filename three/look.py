@@ -1,5 +1,6 @@
 """Looks at what a mixer kept with --save: every piece that came in, and every block that went out."""
 
+import os
 import struct
 from array import array
 from collections import namedtuple
@@ -16,7 +17,8 @@ DELAY = 256 + 128 + 24 + 96 + 480 + 72
 # `at` is the moment when its last frame arrived, in seconds. All mixers and players share one clock here.
 Piece = namedtuple("Piece", "connection number count at sound")
 # `at` is the moment when the card asked for it. `open` is false when the mixer was silent on purpose.
-Block = namedtuple("Block", "number at count open sound")
+# `begun` is the moment when the mixer began to make it.
+Block = namedtuple("Block", "number at count open sound begun")
 
 
 def _entries(path, width):
@@ -39,8 +41,11 @@ def pieces(path, start):
     return [Piece(a, b, c, start + d / 1e9, sound) for (a, b, c, d), sound in _entries(path, FRAME)]
 
 
-def blocks(path, start):
-    return [Block(a, start + b / 1e9, c, bool(d), sound) for (a, b, c, d), sound in _entries(path, OUTS * 4)]
+def blocks(folder, start):
+    """What went out. When each block was begun is in another file, and a crash can have cut one of the two sooner."""
+    begun = {head[0]: start + head[1] / 1e9 for head, _ in _entries(os.path.join(folder, "desk"), 8)}
+    found = _entries(os.path.join(folder, "out"), OUTS * 4)
+    return [Block(a, start + b / 1e9, c, bool(d), sound, begun.get(a, start + b / 1e9)) for (a, b, c, d), sound in found]
 
 
 def during(things, since, until):
@@ -50,6 +55,16 @@ def during(things, since, until):
 def is_silent(block):
     """Every number is exactly 0."""
     return not any(array("f", bytes(block.sound)))
+
+
+def loud(blocks, since, until):
+    """How many blocks hold anything but 0, of how many, from when the mixer woke up at `since`. The third number is a block
+    that was ready before it stood still, and that the card got afterwards. Between its last look at the clock and the card, no
+    program can know that it stood still. A freeze hits that moment less than once in a thousand times, and then this block
+    can't be judged."""
+    woken = during(blocks, since, until)
+    late = [one for one in woken if one.begun < since and not is_silent(one)]
+    return sum(not is_silent(one) for one in woken) - len(late), len(woken), len(late)
 
 
 def in_a_row(came, track):
@@ -103,12 +118,14 @@ def heard(out, came, track, output, since, length=4096, around=240):
             break
     else:
         raise ValueError(f"there is no stretch of {length} frames without a hole at {since:.3f} s")
+    # The card asks for its blocks in a steady row. So the one that was made the least late says best when that row began.
+    begin = min(one.at - (one.number - window[0].number) * one.count / RATE for one in window)
     # Where the player was at this moment. The piece that came the least late says it best.
-    known = [(one, track.piece(one.sound)) for one in came if abs(one.at - window[0].at) < 0.3]
+    known = [(one, track.piece(one.sound)) for one in came if abs(one.at - begin) < 0.3]
     ends = [one.at - (place + one.count) / RATE for one, place in known if place is not None]
     if not ends:
         raise ValueError(f"nothing of {track.name} came in at {since:.3f} s")
-    now = round((window[0].at - min(ends)) * RATE)
+    now = round((begin - min(ends)) * RATE)
     first = max(0, now - DELAY - around)
     whole = b"".join(block.sound for block in window)
     answers = []
