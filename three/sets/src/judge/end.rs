@@ -15,7 +15,7 @@ const BEFORE: f64 = 0.05;
 const LEARNS: usize = 30;
 /// How far the delay may be from its line, in frames: in one block, and on average over a minute of the set.
 const FAR: f32 = 240.0;
-const MEAN: f64 = 6.0;
+const MEAN: f64 = 3.0;
 /// The longest time until everything is back, in seconds.
 const BACK: f64 = 1.0;
 

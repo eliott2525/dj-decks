@@ -35,7 +35,7 @@ impl Fault {
         ("a delay that grows by one frame a minute", Fault::Inside(Way::DelayGrows), check::DELAY),
         ("a clock that isn't corrected", Fault::Inside(Way::NotCorrected), check::RESERVE),
         ("a lost piece in 10,000", Fault::LostPiece, check::PIECES),
-        ("two pieces changed over", Fault::Swapped, check::PIECES),
+        ("two pieces changed over on the way", Fault::Swapped, check::PIECES),
         ("two pieces changed over by the mixer", Fault::SwappedInside, check::ALONE),
         ("old sound after a return", Fault::OldSound, check::ALONE),
         ("a mixer that opens without asking the hands", Fault::OpensWithoutAsking, check::GATE),
@@ -43,7 +43,7 @@ impl Fault {
         ("one changed bit", Fault::OneBit, check::BITS),
         ("a gap of 3 ms", Fault::Gap, check::BITS),
         ("memory that grows", Fault::MemoryGrows, check::MEMORY),
-        ("a limiter that never lets go", Fault::Inside(Way::Louder(1.2)), check::LOUD),
+        ("a mixer that is too loud behind its limiter", Fault::Inside(Way::Louder(1.2)), check::LOUD),
     ];
 
     /// The way inside the mixer that it has.

@@ -157,11 +157,6 @@ impl Player {
         self.begun = None;
     }
 
-    /// How often its sound has ended.
-    pub fn stops(&self) -> u64 {
-        self.inlet.stops()
-    }
-
     /// How many frames of this player exist now, counted between two pieces as well.
     fn exists(&self, now: Nanos) -> Option<(f64, f64)> {
         let (count, moment) = self.mark?;
