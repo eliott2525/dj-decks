@@ -193,8 +193,7 @@ for _ in 1 2 3; do
 done
 reads "Warm-up" 180 || stop "the songs and the playlist are there"
 
-copy "MS-DOS FAT32" msdos "MY FAT"
-copy ExFAT exfat "MY EXFAT"
+for n in 1 2 3; do echo "=== number $n"; copy ExFAT "exfat$n" "MY EXFAT"; done
 
 script 'tell application "Decks" to quit'
 for _ in $(seq 20); do alive || break; sleep 0.5; done
