@@ -63,15 +63,19 @@ app.part('scroll', () => {
     const free = [], pieces = new Map()
     // `pace` is how many pixels of the screen a second had when it was drawn. Piece `zero` stands at the left end.
     const row = { sheet, pace: 0, high: 0, whole: false, begin, draw, slide, hide }
-    let zero = 0, high = 0, scale = 1, x = '', most = 0
+    let zero = 0, high = 0, scale = 1, x = '', most = 0, shift = 0
+    // The piece that has this pixel of the song in it.
+    const pieceAt = pixel => Math.floor((pixel - shift) / PIECE)
 
-    function begin(pace, height, density, width) {
+    // One piece has `middle` in its middle. After a long zoom out, it fills the whole window for a moment.
+    function begin(pace, height, density, width, middle) {
       hide()
       if (height !== high || density !== scale) {
         for (const canvas of free.splice(0)) canvas.remove()
         high = height
         scale = density
       }
+      shift = Math.round(middle - PIECE / 2)
       row.pace = pace
       row.high = height
       // Twice what the window shows, so that a loop finds its beginning again.
@@ -119,9 +123,10 @@ app.part('scroll', () => {
 
     // Draws what is missing between two pixels of the song, from the middle of the window outwards, and then one more
     // piece on each side. `seen` is what the window shows now, which is something else during a zoom. For one
-    // picture it draws one piece, or two in a hurry or when the window has a gap. `look(from, to)` names what a piece shows.
-    function draw([from, to], seen, hurry, look, paint) {
-      const first = Math.floor(from / PIECE), last = Math.floor(to / PIECE), middle = (seen[0] + seen[1]) / 2 / PIECE - .5
+    // picture it draws one piece, or two when the window has a gap and nothing lies `behind` it. More than that makes the
+    // picture late. `look(from, to)` names what a piece shows.
+    function draw([from, to], seen, behind, look, paint) {
+      const first = pieceAt(from), last = pieceAt(to), middle = ((seen[0] + seen[1]) / 2 - shift) / PIECE - .5
       if (Math.abs(first - zero) > 64) {
         zero = first
         for (const [n, { canvas }] of pieces) put(canvas, n)
@@ -129,13 +134,14 @@ app.part('scroll', () => {
       const wanted = Array.from({ length: last - first + 1 }, (_, i) => first + i)
         .sort((a, b) => Math.abs(a - middle) - Math.abs(b - middle))
       const covers = () => {
-        for (let n = Math.floor(seen[0] / PIECE); n <= seen[1] / PIECE; n++) if (!pieces.has(n)) return false
+        for (let n = pieceAt(seen[0]); n <= pieceAt(seen[1]); n++) if (!pieces.has(n)) return false
         return true
       }
-      const atOnce = hurry || !covers() ? 2 : 1
+      const atOnce = behind || covers() ? 1 : 2
       let made = 0
       for (const n of [...wanted, last + 1, first - 1]) {
-        const ahead = n > last || n < first, before = pieces.get(n), want = look(n * PIECE - 1, (n + 1) * PIECE + 1)
+        const ahead = n > last || n < first, before = pieces.get(n), left = n * PIECE + shift - 1
+        const want = look(left, left + PIECE + 2)
         if (before && !ahead) {
           // It was seen just now, so it goes last.
           pieces.delete(n)
@@ -144,7 +150,7 @@ app.part('scroll', () => {
         if (before?.look === want) continue
         if (made && (ahead || made >= atOnce)) continue
         const piece = take(n, first, last)
-        paint(piece.ctx, n * PIECE - 1)
+        paint(piece.ctx, left)
         piece.look = want
         piece.canvas.hidden = false
         made++
@@ -155,7 +161,7 @@ app.part('scroll', () => {
 
     // Brings pixel `from` of the song to the left edge. `stretch` is how much wider a second is now than when it was drawn.
     function slide(from, stretch) {
-      const next = `translate3d(${((zero * PIECE - from) * stretch / scale).toFixed(3)}px,0,0) scaleX(${stretch.toFixed(6)})`
+      const next = `translate3d(${((zero * PIECE + shift - from) * stretch / scale).toFixed(3)}px,0,0) scaleX(${stretch.toFixed(6)})`
       if (next !== x) sheet.style.transform = x = next
     }
 
@@ -318,7 +324,7 @@ app.part('scroll', () => {
     }
 
     // Slides the row, and draws what comes into the window. A zoom or a new tempo needs a new row. The old one stays
-    // until the window has no gap without it, and the one that is stretched the least lies on top.
+    // behind it until the window has no gap without it.
     function rows(on, wave, w, h, from, span) {
       row ??= makeRow(big)
       old ??= makeRow(big)
@@ -326,7 +332,9 @@ app.part('scroll', () => {
       const wide = w / span, fit = w / end.span / row.pace, off = Math.abs(fit - 1)
       if (!row.pace || row.high !== h || fit < .6 || fit > 1.7 || (zooms && off > .02) || (still > .12 && off > 1e-7)) {
         if (row.whole || !old.whole) [row, old] = [old, row]
-        row.begin(w / end.span, h, scale, w)
+        row.begin(w / end.span, h, scale, w, (from + span / 2) * w / end.span)
+        put(row.sheet, 'zIndex', 1)
+        put(old.sheet, 'zIndex', 0)
       }
       const { loop, grid, seconds } = on
       const same = [h, app.view === 'one', !!wave?.data, seconds, grid && [grid.first, grid.bpm, grid.bar]].join()
@@ -336,15 +344,12 @@ app.part('scroll', () => {
       }
       const way = app.view === 'one' ? 0 : deck ? -1 : 1, stretch = wide / row.pace
       const part = (start, span) => [start * row.pace, (start + span) * row.pace]
-      row.draw(part(end.start, end.span), part(from, span), zooms, look,
+      row.draw(part(end.start, end.span), part(from, span), old.whole, look,
         (ctx, first) => waves.piece(ctx, { from: first, pace: row.pace, way, scale, wave, grid, loop, seconds, inks }))
       // A picture that stands still is sharp.
       const left = from * row.pace
       row.slide(on.speed || lag || hand || stretch !== 1 ? left : Math.round(left), stretch)
-      const top = !old.whole || Math.abs(Math.log(stretch)) <= Math.abs(Math.log(wide / old.pace))
-      put(row.sheet, 'zIndex', top ? 1 : 0)
-      put(old.sheet, 'zIndex', top ? 0 : 1)
-      if (row.whole && top) old.hide()
+      if (row.whole) old.hide()
       else if (old.pace) old.slide(from * old.pace, wide / old.pace)
     }
 

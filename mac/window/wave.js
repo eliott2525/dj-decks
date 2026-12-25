@@ -16,6 +16,9 @@ const waves = (() => {
   // column looks the same all through the song. From there on, the usual loudness counts more and more. It is lower, so
   // it is drawn taller.
   const MANY = 50
+  // When a pixel stands for more columns than this, each one is a bar of its own. The shape would have only spikes then,
+  // and those took five times as long in WebKit, and ten times in Chromium.
+  const SPIKES = 2
   const levels = new WeakMap()
 
   // How loud the song gets, but for its few loudest moments. One click doesn't make all the rest small.
@@ -133,6 +136,15 @@ const waves = (() => {
     ;[inks.low, inks.mid, inks.high].forEach((ink, band) => {
       const tall = room * TALL[band] / loud, up = way < 0 ? 1 : -1, first = band * points
       ctx.fillStyle = ink
+      if (per > SPIKES) {
+        const high = k => Math.round(Math.min(room, edge[first + k] * tall))
+        for (let k = 0, next; k < points; k = next) {
+          const y = high(k)
+          for (next = k + 1; next < points && high(next) === y;) next++
+          if (y) ctx.fillRect(k - 1, way < 0 ? base : base - y, next - k, way ? y : 2 * y)
+        }
+        return
+      }
       ctx.beginPath()
       ctx.moveTo(left, base)
       for (let k = 0; k < points; k++) ctx.lineTo(left + k * wide, base + up * Math.min(room, edge[first + k] * tall))
