@@ -29,7 +29,7 @@ seconds since the set began. The first line gives that moment on the clock of th
 | `mends` | Just before it is repaired | `failure` |
 | `mended` | As soon as it surely is | `failure`. A program that is started again needs some more time after that. `used` for `busy`: how many seconds of all processors the other programs got |
 | `seen` | When the mixer has answered `look`: when something has changed, once a second, and just after each failure and repair | `life`, and its whole answer in `look`: `mixer/program/src/hands.rs`, `json` |
-| `stands` | When a processor of the computer did nothing for a program that wanted to run | `cpu`, and `late`: for how many seconds. `at` is when it went on |
+| `stands` | When a processor of the computer did nothing for a program that wanted to run | `late`: for how many seconds. `at` is when it went on. `cpu` when a small process of our own had to wait there, and null when it was a thread of the mixer |
 | `wrong` | When this program sees that something can't go on | `why`, in words. The set ends early then |
 | `end` | The last line | `whole`: false when the set was stopped early |
 
@@ -67,9 +67,10 @@ BEFORE = 2.0
 STUCK = 5.0
 # So long after it was chosen, a song is surely read, and the one before is forgotten.
 SETTLED = 15.0
-# Everything above 1 MB goes back to the system as soon as it is free. Otherwise the library of C keeps some of it for later,
-# up to 150 MB after a few songs, and nobody could see from outside whether a program needs more and more.
-MEMORY = {"MALLOC_MMAP_THRESHOLD_": "1000000"}
+# Everything above 64 kB goes back to the system as soon as it is free. A song is read in pieces of 256 kB, and otherwise the
+# library of C keeps some of them for later, up to 150 MB after a few songs. Then nobody could see from outside whether a
+# program needs more and more.
+MEMORY = {"MALLOC_MMAP_THRESHOLD_": "65536"}
 # `deck-play` ends by itself when it finds after a longer standstill that its card hasn't asked for 5 s, unless the card asks
 # again just before it looks (`STALLED` in engine/play/src/play.rs). Until that is repaired, no player freezes for longer.
 FROZEN = 4.5
@@ -195,12 +196,13 @@ class Set:
 
     def _songs(self, who, at):
         """How much memory the songs of this player need, or None while one is read. `deck-play` keeps the first song of a run
-        for its report, so a second one comes on top of it, also when it is the same one again."""
+        for its report, so a second one comes on top of it, also when it is the same one again. Before the second one nobody
+        needs to know it: that one brings 6 MB more, once."""
         life = max((life for life in self.plan["lives"][who] if life["at"] - LEAD <= at), key=lambda life: life["at"], default=None)
         if life is None:
             return None
         gone = [(one["at"], one["at"] + one["lasts"]) for one in self.plan["failures"] if (one["what"], one["who"]) == ("stick", who)]
-        needs, since = self.sizes[life["first"]], life["at"]
+        needs, since = None, life["at"]
         for line in life["script"].splitlines():
             when, _, action = line.strip().partition(" ")
             if action.startswith("load ") and life["at"] + float(when) <= at:
@@ -232,6 +234,7 @@ class Set:
         command = [MIXER, "--at", self.at, "--rate", RATE, "--block", BLOCK, "--piece", PIECE, "--late", LATE]
         command += [*(["--drift", self.drift] if self.drift else []), *(["--save", keep] if self.save else [])]
         self._start("mixer", command, self.logs.path(f"{name}.txt", since, until), folder=name)
+        self.waits = watch.Waits(self.programs["mixer"].process.pid)
         self.hands.mixer_starts(self.lives["mixer"])
 
     def start_player(self, who, life):
@@ -414,7 +417,7 @@ class Set:
         self.log = Log(os.path.join(self.folder, "events.jsonl"), zero or now() + BEFORE + 0.5)
         self.log("set", at=0, zero=self.log.zero, seed=plan["seed"], seconds=plan["seconds"], rate=RATE, block=BLOCK,
                  piece=PIECE, late=LATE, drift=self.drift)
-        self.hands = Hands(os.path.join(self.at, "hands"), plan["turns"], self.log)
+        self.hands = Hands(os.path.join(self.at, "hands"), plan["turns"], self.log, self._waited)
         self.moved, self.heard = (None, 0.0), {"A": 0.0, "B": 0.0}
         self.over = threading.Event()
         threads = [threading.Thread(target=one, daemon=True) for one in (self._samples, self._computer)]
@@ -462,6 +465,12 @@ class Set:
                 return "The mixer didn't end"
             self.ended("mixer", "end")
         return None
+
+    def _waited(self):
+        """Asked by the hands with each answer, about fifty times a second."""
+        late = self.waits.longest()
+        if late > watch.LATE:
+            self.log("stands", cpu=None, late=round(late, 5))
 
     # Two threads that only look.
 

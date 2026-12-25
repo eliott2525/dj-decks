@@ -130,6 +130,10 @@ impl Dj {
         if tiny || self.slider(from) < 0.05 || a.left() < 20.0 * real {
             return self.only(to, from);
         }
+        // A program that has just started again plays from anywhere, at the speed of the file.
+        if (a.heard_bpm() / b.heard_bpm() - 1.0).abs() > 1e-4 {
+            return if b.since > a.since { self.back_to(from, to) } else { self.only(to, from) };
+        }
         if off.abs() > 0.002 {
             if self.slider(to) < 0.4 {
                 return self.back_to(from, to);

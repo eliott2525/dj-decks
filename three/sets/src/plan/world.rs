@@ -17,6 +17,9 @@ pub const START: f64 = 0.002;
 /// one that is ready, and 1 ms.
 pub const HEARD: f64 = 2.0 * PIECE + 0.001;
 
+/// So long before the end of a loop the next lap begins to sound, or half the loop if that is shorter.
+const LAP: f64 = 0.010;
+
 pub fn place(of: Channel) -> usize {
     usize::from(of == Channel::B)
 }
@@ -31,6 +34,20 @@ pub struct Loop {
     pub long: f64,
     /// It was turned on in slip, so Exit goes back to the ghost.
     pub slip: bool,
+    /// How often it has begun again since it got this length.
+    laps: f64,
+}
+
+impl Loop {
+    /// A billionth of a second early, so that the last digits of a number don't decide about a whole round.
+    fn end(&self) -> f64 {
+        self.start + self.long - 1e-9
+    }
+
+    /// The same moment of the loop in its first round.
+    fn fold(&self, place: f64) -> f64 {
+        place - ((place - self.start + 1e-9) / self.long).floor() * self.long
+    }
 }
 
 /// A hand on the wheel or on its edge.
@@ -202,11 +219,13 @@ impl Deck {
         } else if self.sounds() {
             let before = self.place;
             self.place += way;
-            if let Some(l) = self.looping {
-                let end = l.start + l.long;
-                if before < end && self.place >= end {
-                    self.place -= ((self.place - l.start) / l.long).floor() * l.long;
-                }
+            if let Some(l) = &mut self.looping
+                && before < l.end()
+                && self.place >= l.end()
+            {
+                let folded = l.fold(self.place);
+                l.laps += ((self.place - folded) / l.long).round();
+                self.place = folded;
             }
             if self.place >= self.seconds && self.looping.is_none() {
                 self.place = self.seconds;
@@ -230,7 +249,7 @@ impl Deck {
             if let Some(ghost) = self.ghost.filter(|_| !self.looping.is_some_and(|l| l.slip)) {
                 self.place = ghost;
                 self.ghost = None;
-            } else if self.looping.is_some_and(|l| self.place >= l.start + l.long) {
+            } else if self.looping.is_some_and(|l| self.place >= l.end()) {
                 self.looping = None;
                 self.marked = None;
             }
@@ -252,11 +271,25 @@ impl Deck {
         if beat >= 0.0 && beat < self.seconds { beat } else { place }
     }
 
+    /// The loop gets another length. The laps count from the newest one that sounds, and the next one already begins to
+    /// sound shortly before the end (rules 31 and 76).
+    fn resize(&mut self, long: f64) {
+        let sounds = self.sounds();
+        if let Some(l) = &mut self.looping {
+            if sounds && self.place < l.end() && l.end() - self.place <= LAP.min(l.long / 2.0) {
+                self.place -= l.long;
+            }
+            l.long = long;
+        }
+        self.back_into_the_loop();
+    }
+
     fn back_into_the_loop(&mut self) {
-        if let Some(l) = self.looping
-            && self.place >= l.start + l.long
-        {
-            self.place -= ((self.place - l.start) / l.long).floor() * l.long;
+        if let Some(l) = &mut self.looping {
+            l.laps = 0.0;
+            if self.place >= l.end() {
+                self.place = l.fold(self.place);
+            }
         }
     }
 
@@ -265,7 +298,7 @@ impl Deck {
         if slip && self.ghost.is_none() {
             self.ghost = Some(self.place);
         }
-        self.looping = Some(Loop { start, long, slip });
+        self.looping = Some(Loop { start, long, slip, laps: 0.0 });
         self.marked = None;
         self.back_into_the_loop();
     }
@@ -299,7 +332,7 @@ impl Deck {
                 if self.playing || at_end {
                     self.playing = false;
                     self.place = self.cue;
-                    if self.looping.is_some_and(|l| self.cue >= l.start + l.long) {
+                    if self.looping.is_some_and(|l| self.cue >= l.end()) {
                         self.looping = None;
                     }
                 } else if (self.place - self.cue).abs() < 1.0 / 88_200.0 {
@@ -333,34 +366,37 @@ impl Deck {
             Do::LoopIn | Do::LoopOut => {}
             Do::LoopExit => {
                 self.marked = None;
-                if let Some(l) = self.looping.take()
-                    && l.slip
-                    && let Some(ghost) = self.ghost.take()
-                {
-                    self.place = ghost;
+                if let Some(l) = self.looping.take() {
+                    if l.slip
+                        && let Some(ghost) = self.ghost.take()
+                    {
+                        self.place = ghost;
+                    } else if self.sounds() && self.hand.is_none() {
+                        // It goes on from the lap that was heard when the finger came down (rule 29).
+                        let before = ((l.start - self.heard()) / l.long).ceil().clamp(0.0, l.laps);
+                        self.place += before * l.long;
+                    }
                 }
             }
             Do::LoopHalve => {
-                if let Some(l) = &mut self.looping
+                if let Some(l) = self.looping
                     && l.long * 0.5 >= 0.01
                     && l.long * 0.5 >= 60.0 / self.bpm / 32.0 - 1e-6
                 {
-                    l.long *= 0.5;
-                    self.back_into_the_loop();
+                    self.resize(l.long * 0.5);
                 }
             }
             Do::LoopDouble => {
-                if let Some(l) = &mut self.looping
+                if let Some(l) = self.looping
                     && l.start + l.long * 2.0 <= self.seconds
                 {
-                    l.long *= 2.0;
+                    self.resize(l.long * 2.0);
                 }
             }
             Do::Loop(beats) => {
                 let long = beats * self.gap();
-                if let Some(l) = &mut self.looping {
-                    l.long = long;
-                    self.back_into_the_loop();
+                if self.looping.is_some() {
+                    self.resize(long);
                 } else if !at_end {
                     let start = self.nearest(self.heard(), beats.min(1.0));
                     if start + long <= self.seconds {
@@ -504,9 +540,12 @@ impl World {
         let of_the_mixer = |f: &&Failure| {
             matches!(f.what, What::Crash(Who::Mixer) | What::Freeze(Who::Mixer) | What::Card | What::CardStalls)
         };
-        let mixer = self.broken.iter().filter(of_the_mixer).filter(|f| end(f) > at).map(end).reduce(f64::max)?;
-        let hands = self.broken.iter().filter(|f| f.what == What::Hands && f.at <= mixer && end(f) > mixer).map(end);
-        Some(hands.fold(mixer, f64::max))
+        let hands = |mixer: f64| {
+            let away = self.broken.iter().filter(move |f| f.what == What::Hands && f.at <= mixer && end(f) > mixer);
+            away.map(end).fold(mixer, f64::max)
+        };
+        let silent = self.broken.iter().filter(of_the_mixer).map(|f| hands(end(f)));
+        silent.filter(|until| *until > at).reduce(f64::max)
     }
 
     /// The slider of this channel is open, further than a worn one that shakes at the bottom (rule 2 of `mixer/SPEC.md`).
@@ -520,6 +559,7 @@ impl World {
             && self.knob(Control::Main) > 0.01
             && self.deck(on).is_some_and(|d| d.sounds() && !d.is_still() && d.place >= 0.0)
             && !self.is_broken(self.now, |w| silences(w, on))
+            && self.mixer_silent_until(self.now).is_none()
     }
 }
 

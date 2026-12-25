@@ -18,7 +18,10 @@ pub enum Moment {
     Loading,
     /// A song has just begun to play.
     FirstSecond,
+    Loop,
     TinyLoop,
+    /// In the last 30 seconds of a song.
+    LastOfSong,
     Scratch,
     OnlySong,
     EchoTail,
@@ -38,6 +41,8 @@ impl Moment {
             Moment::SliderMoves => "while a slider moves",
             Moment::Loading => "while a song loads",
             Moment::FirstSecond => "in the first second of a song",
+            Moment::Loop => "in a loop",
+            Moment::LastOfSong => "when a song is nearly over",
             Moment::TinyLoop => "in a loop of 1/32",
             Moment::Scratch => "during a scratch",
             Moment::OnlySong => "while it is the only song in the room",

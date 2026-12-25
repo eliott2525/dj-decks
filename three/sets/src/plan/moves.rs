@@ -27,7 +27,7 @@ enum Way {
 
 /// What to do with the song that plays.
 #[derive(Debug, Clone, Copy, PartialEq)]
-enum Fun {
+pub enum Fun {
     Listen,
     Sweep,
     Roll,
@@ -463,6 +463,11 @@ impl Dj {
             c.moment(end + self.dice.between(0.0, 0.03), Moment::SliderClosed, from);
             c.moment(down + (end - down) * self.dice.between(0.3, 0.9), Moment::SliderMoves, from);
         }
+        // The old song may be nearly over by now.
+        let over = now + deck.left() - self.dice.between(2.0, 28.0);
+        if (start..end).contains(&over) {
+            c.moment(over, Moment::LastOfSong, from);
+        }
         c.note(end, Act::Main(to));
         c.note(end, Act::Blend(None));
         let mut at = end;
@@ -508,6 +513,7 @@ impl Dj {
         let at = deck.next(1.0, now + 0.3) + real * self.dice.between(-0.1, 0.25);
         c.press(at, main, Do::Loop(size), &self.songs);
         c.note(at, Act::Hold(Some(main)));
+        c.moment(at + self.dice.between(0.1, 1.0), Moment::Loop, main);
         c.say(at, format!("{} is nearly over: loops {size} beats", self.song_name(main)));
         c.wait_until(at + 1.0);
         c
@@ -553,7 +559,7 @@ impl Dj {
         let free = deck.looping.is_none();
         let left = deck.left();
         let beats = (limit - 0.5) / real;
-        let mut all = vec![(8.0, Fun::Listen)];
+        let mut all = vec![(12.0 / self.mood, Fun::Listen)];
         let mut may = |fits: bool, weight: f64, fun: Fun| {
             if fits {
                 all.push((weight, fun));
@@ -567,11 +573,13 @@ impl Dj {
         may(beats > 14.0 && free, 1.0, Fun::Scratch);
         may(beats > 26.0, 1.5, Fun::Bass);
         may(limit > 6.0, 2.0, Fun::Knobs);
-        may(limit > 32.0, 2.0, Fun::Tempo);
+        may(limit > 32.0, 1.0, Fun::Tempo);
         may(limit > 6.0, 1.5, Fun::Volumes);
         may(beats > 22.0, 1.0, Fun::Echo);
         may(beats > 22.0, 0.7, Fun::Reverb);
-        may(limit > 3.0, 0.4, Fun::KeyLock);
+        may(limit > 3.0, 0.2, Fun::KeyLock);
+        // Nobody does the same thing again and again.
+        all.retain(|(_, fun)| *fun == Fun::Listen || !self.last_fun.contains(&Some(*fun)));
         for (weight, fun) in &mut all {
             let moment = match fun {
                 Fun::Roll => Moment::TinyLoop,
@@ -589,15 +597,18 @@ impl Dj {
             at < 0.0
         });
         let fun = fun.map_or(Fun::Listen, |fun| fun.1);
+        if fun != Fun::Listen {
+            self.last_fun = [self.last_fun[1], Some(fun)];
+        }
         let mut c = Chunk::new(&self.world);
-        // The first beat of the next bar.
-        let bar = deck.next(4.0, now + 0.6);
+        // The first beat of the next phrase, or of the next bar when there isn't time for more.
+        let bar = deck.next(if beats > 56.0 { 16.0 } else { 4.0 }, now + 0.6);
         let beat = |number: f64| bar + number * real;
         let word = self.song_name(main);
         let hand = |dice: &mut crate::dice::Dice| real * dice.between(-0.08, 0.2);
         match fun {
             Fun::Listen => {
-                let lasts = self.dice.between(3.0, 20.0).min(limit).max(0.3);
+                let lasts = self.dice.between(5.0, 30.0).min(limit).max(0.3);
                 return self.wait(lasts);
             }
             Fun::Sweep => {
@@ -626,9 +637,9 @@ impl Dj {
                 c.moment(beat(then) + real * self.dice.between(0.0, 0.8), Moment::TinyLoop, main);
                 let mut out = 16.0;
                 if self.dice.chance(0.3) {
-                    // And bigger again.
+                    // And bigger again. Never close to the end of a lap, where some milliseconds decide which half comes next.
                     for double in 0..4 {
-                        c.press(beat(10.0 + f64::from(double)), main, Do::LoopDouble, &self.songs);
+                        c.press(beat(10.0 + f64::from(double) + 1.0 / 128.0), main, Do::LoopDouble, &self.songs);
                     }
                 } else if self.dice.chance(0.5) {
                     out = 12.0;
@@ -643,6 +654,7 @@ impl Dj {
                 c.press(bar + hand(&mut self.dice), main, Do::LoopIn, &self.songs);
                 let out = beat(long) + hand(&mut self.dice);
                 c.press(out, main, Do::LoopOut, &self.songs);
+                c.moment(out + long * real * self.dice.between(0.1, 1.5), Moment::Loop, main);
                 c.press(beat(long * 3.0) + real * 0.5, main, Do::LoopExit, &self.songs);
                 c.say(out, format!("Sets a loop of {long} beats in {word} by hand"));
             }
@@ -681,7 +693,7 @@ impl Dj {
             }
             Fun::Tempo => {
                 // The whole set gets a little faster or slower.
-                let want = (self.bpm * (1.0 + self.dice.between(-0.008, 0.014))).clamp(self.range.0, self.range.1);
+                let want = (self.bpm * (1.0 + self.dice.between(-0.006, 0.01))).clamp(self.range.0, self.range.1);
                 let to = percent(want, deck.bpm).clamp(-7.5, 7.5);
                 // The next song must be able to follow.
                 let next = self.world.deck(other(main)).map_or(0.0, |d| percent(deck.bpm * (1.0 + to / 100.0), d.bpm));

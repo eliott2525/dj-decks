@@ -17,11 +17,11 @@ ANSWERS = 20
 
 
 class Hands(threading.Thread):
-    def __init__(self, path, turns, log):
+    def __init__(self, path, turns, log, answered=lambda: None):
         """`turns` are (moment, control, value) in the order of time. `log(what, **more)` writes down what happens, and
-        `log.now()` is the moment in the set."""
+        `log.now()` is the moment in the set. `answered()` is called for each answer of the mixer, before it is looked at."""
         super().__init__(daemon=True)
-        self.path, self.turns, self.log = path, turns, log
+        self.path, self.turns, self.log, self.answered = path, turns, log, answered
         self.next = 0
         self.places = {}
         self.card = "in"
@@ -154,6 +154,7 @@ class Hands(threading.Thread):
                 self._answer(json.loads(line))
 
     def _answer(self, view):
+        self.answered()
         now = self.log.now()
         if "error" in view:
             self.problem = f"the mixer didn't understand the hands: {view['error']}"
