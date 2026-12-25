@@ -118,6 +118,10 @@ impl Deck {
         1.0 + (self.tempo + self.bend) / 100.0
     }
 
+    pub fn now(&self) -> f64 {
+        self.now
+    }
+
     /// Beats per minute, as one hears them.
     pub fn heard_bpm(&self) -> f64 {
         self.bpm * (1.0 + self.tempo / 100.0)
@@ -155,6 +159,13 @@ impl Deck {
         let next = self.since + ((from - self.since) / PIECE).ceil() * PIECE;
         let missed = ((to - next) / PIECE).floor().max(0.0) * PIECE;
         self.still = Some((next, next + missed));
+    }
+
+    /// Whoever turns the wheel or its edge stops at `at`.
+    pub fn let_go_at(&mut self, at: f64) {
+        for hand in [&mut self.hand, &mut self.edge].into_iter().flatten() {
+            hand.lasts = (at - hand.from).max(0.001);
+        }
     }
 
     pub fn go_to(&mut self, now: f64) {
@@ -484,6 +495,18 @@ impl World {
     /// Whether something like this is broken at `now`.
     pub fn is_broken(&self, now: f64, like: impl Fn(What) -> bool) -> bool {
         self.broken.iter().any(|f| f.at <= now && now < f.at + f.lasts && like(f.what))
+    }
+
+    /// Until when the mixer makes no sound, when something that is broken since `at` or before keeps it silent. A mixer
+    /// that stood still or began again also waits for its knobs (rule 117 of `mixer/SPEC.md`).
+    pub fn mixer_silent_until(&self, at: f64) -> Option<f64> {
+        let end = |f: &Failure| f.at + f.lasts;
+        let of_the_mixer = |f: &&Failure| {
+            matches!(f.what, What::Crash(Who::Mixer) | What::Freeze(Who::Mixer) | What::Card | What::CardStalls)
+        };
+        let mixer = self.broken.iter().filter(of_the_mixer).filter(|f| end(f) > at).map(end).reduce(f64::max)?;
+        let hands = self.broken.iter().filter(|f| f.what == What::Hands && f.at <= mixer && end(f) > mixer).map(end);
+        Some(hands.fold(mixer, f64::max))
     }
 
     /// The slider of this channel is open, further than a worn one that shakes at the bottom (rule 2 of `mixer/SPEC.md`).
