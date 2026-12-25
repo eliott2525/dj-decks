@@ -385,7 +385,8 @@ pub fn story(program: &Path, folder: &Path) -> Result<()> {
     b.say("load Long")?;
     until(&mut b, soon, "the song is on the deck", |state| state["deck"]["state"] == "paused")?;
     b.say("tap play")?;
-    let state = until(&mut b, soon, "the screen says that the stick is gone", |state| state["source"]["is"] == "gone")?;
+    let state =
+        until(&mut b, soon, "the screen says that A doesn't answer", |state| state["source"]["is"] == "silent")?;
     println!(
         "The cable was pulled out. B plays at {} s, and has {} s of the song.",
         state["deck"]["place"], state["deck"]["read"]

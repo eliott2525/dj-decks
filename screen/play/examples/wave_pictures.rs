@@ -152,7 +152,7 @@ fn main() -> Any<()> {
     loading.deck.coming = Some(late.song.clone());
     c.photo("x-loading", &mut new(), &mut loading, &[])?;
     let mut refused = start.clone();
-    refused.deck.refused = Some(late.song.clone());
+    refused.deck.refused = Some((late.song.clone(), "This file can’t be played: there is no sound in it".into()));
     c.photo("x-refused", &mut new(), &mut refused, &[])?;
 
     let place = start.deck.place;

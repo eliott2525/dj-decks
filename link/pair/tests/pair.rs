@@ -227,7 +227,7 @@ fn lost_before_loading(name: &str, how: Cut) -> Result<()> {
     stand.list()?;
     cable.cut(how);
     let cut = Instant::now();
-    let state = stand.b("B says that it is gone", |state| state["source"]["is"] == "gone")?;
+    let state = stand.b("B says that A doesn't answer", |state| state["source"]["is"] == "silent")?;
     stand.keep("noticed_after_ms", json!(cut.elapsed().as_millis() as u64));
     assert_eq!(state["source"]["songs"], 3);
     // The list can still be read, and nothing can be loaded from it (rule N3).
@@ -235,8 +235,9 @@ fn lost_before_loading(name: &str, how: Cut) -> Result<()> {
     let state = stand.b.state()?;
     assert!(!noted(&state, "chosen 1") && state["deck"]["state"] == "empty", "{error:?} {state}");
     assert_eq!(state["list"]["many"], 3);
-    stand.keep("the_screen_says", json!(says(&state, "The stick was pulled out")));
-    stand.picture("gone")?;
+    // Nobody has pulled out a stick, as far as B can know.
+    assert!(says(&state, "Player 1 doesn’t answer") && !says(&state, "pulled out"), "{state}");
+    stand.picture("silent")?;
     drop(cable);
 
     let plugged = Instant::now();
@@ -271,7 +272,12 @@ fn lost_before_the_first_second(name: &str, how: Cut) -> Result<()> {
     assert!(cable.is_cut());
     assert_eq!((&state["deck"]["track"]["title"], &state["deck"]["state"]), (&json!("Short"), &json!("playing")));
     stand.keep("refused_after_ms", json!(between(&state, "chosen 2", "refused 2")));
+    // The file isn't to blame, from the first moment on.
+    let state = stand.b("B says why", |state| says(state, "Not loaded: "))?;
+    assert!(says(&state, "Not loaded: Player 1 doesn’t answer") && !says(&state, "This file"), "{state}");
     stand.picture("refused")?;
+    let state = stand.b("B knows that A is away", |state| state["source"]["is"] == "silent")?;
+    assert!(says(&state, "Not loaded: Player 1 doesn’t answer"), "{state}");
     stand.b("it plays to its end", |state| state["deck"]["state"] == "paused")?;
     let heard = stand.b.say("heard")?;
     let (laps, from, to) = goes_on(&pieces(&heard, SHORT)?, 0)?;
@@ -301,7 +307,9 @@ fn cut_in_the_middle(stand: &mut Stand, how: Cut) -> Result<Cable> {
     stand.list()?;
     cable.cut_after(10 * SECOND, how);
     stand.play(LONG)?;
-    let state = stand.b("B says that it is gone", |state| state["source"]["is"] == "gone")?;
+    let state = stand.b("B says that A doesn't answer", |state| state["source"]["is"] == "silent")?;
+    stand.b("it says so over the track", |state| says(state, "Player 1 doesn’t answer"))?;
+    stand.picture("a-part-of-the-song")?;
     let read = state["deck"]["read"].as_f64().unwrap_or(0.0);
     assert!(cable.is_cut() && (5.0..11.0).contains(&read) && state["deck"]["state"] == "playing", "{state}");
     stand.keep("seconds_there_after_the_cut", json!(read));
@@ -428,7 +436,12 @@ fn lost_after_loading(name: &str, how: After) -> Result<()> {
         }
         After::Stick => fs::rename(&stand.stick, &out)?,
     }
-    let state = stand.b("B says that it is gone", |state| state["source"]["is"] == "gone")?;
+    let (is, words) = match how {
+        After::Stick => ("gone", "No stick in player 1"),
+        After::Cable(_) | After::Power => ("silent", "Player 1 doesn’t answer"),
+    };
+    let state = stand.b("B says why it is away", |state| state["source"]["is"] == is)?;
+    stand.b("it says so over the track", |state| says(state, words))?;
     let place = state["deck"]["place"].as_f64().unwrap_or(99.0);
     assert!(place < 14.0, "it was gone before the end, and not after {place} seconds");
     stand.keep("gone_at_second", json!(place));
@@ -479,7 +492,7 @@ fn the_player_with_the_stick_loses_its_power_while_loading() -> Result<()> {
     stand.b("some of it came", |state| state["deck"]["read"].as_f64().is_some_and(|read| read > 7.0))?;
     stand.a_played_on()?;
     std::mem::replace(&mut stand.a, lender(&stand.stick)?).kill()?;
-    stand.b("B says that it is gone", |state| state["source"]["is"] == "gone")?;
+    stand.b("B says that A doesn't answer", |state| state["source"]["is"] == "silent")?;
     stand.b("the loop is on", |state| !state["deck"]["loop"].is_null())?;
     stand.a_begins_again()?;
     let _cable = stand.cable(SPEED)?;

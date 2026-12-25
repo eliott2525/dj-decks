@@ -76,28 +76,61 @@ pub fn range_text(tempo: f64) -> &'static str {
 
 /// What the screen says when the source has nothing to choose from (rules N1 to N6): one line, and a second one that can be
 /// empty. `None` when there are songs.
-pub fn source_says(source: &Source, songs: usize) -> Option<(&'static str, String)> {
-    let folder = |kind: &SourceKind| *kind == SourceKind::Folder;
+pub fn source_says(source: &Source, songs: usize) -> Option<(String, String)> {
+    let nothing = String::new;
     match source {
-        Source::None => Some(("No USB stick", String::new())),
+        Source::None => Some(("No USB stick".into(), nothing())),
         Source::Reading { kind, songs: found, .. } if songs == 0 => {
             let found = match found {
                 0 => String::new(),
                 1 => "1 song".into(),
                 many => format!("{} songs", thousands(*many)),
             };
-            Some((if folder(kind) { "Reading the folder" } else { "Reading the stick" }, found))
+            Some((format!("Reading {}", what_it_is(*kind)), found))
         }
         Source::Ready { kind, .. } if songs == 0 => {
-            Some((if folder(kind) { "No music in this folder" } else { "No music on this stick" }, String::new()))
+            let words = match kind {
+                SourceKind::Prepared => "No music on this stick".into(),
+                SourceKind::Folder => "No music in this folder".into(),
+                SourceKind::Player(_) => format!("No music on {}", what_it_is(*kind)),
+            };
+            Some((words, nothing()))
         }
         Source::Gone { kind, .. } => {
-            Some((if folder(kind) { "The folder is gone" } else { "The stick was pulled out" }, String::new()))
+            let words = match kind {
+                SourceKind::Prepared => "The stick was pulled out".into(),
+                SourceKind::Folder => "The folder is gone".into(),
+                // Also when there was none from the start: only that player knows.
+                SourceKind::Player(number) => format!("No stick in player {number}"),
+            };
+            Some((words, nothing()))
+        }
+        Source::Silent { kind, .. } => {
+            let words = match kind {
+                SourceKind::Player(number) => format!("Player {number} doesn’t answer"),
+                SourceKind::Prepared => "The stick doesn’t answer".into(),
+                SourceKind::Folder => "The folder doesn’t answer".into(),
+            };
+            Some((words, nothing()))
         }
         Source::Unreadable { kind, why, .. } => {
-            Some((if folder(kind) { "This folder can’t be read" } else { "This stick can’t be read" }, why.clone()))
+            let words = match kind {
+                SourceKind::Prepared => "This stick can’t be read".into(),
+                SourceKind::Folder => "This folder can’t be read".into(),
+                SourceKind::Player(number) => format!("The stick in player {number} can’t be read"),
+            };
+            Some((words, why.clone()))
         }
         Source::Reading { .. } | Source::Ready { .. } => None,
+    }
+}
+
+/// `the stick`, as it stands after `Reading`.
+pub fn what_it_is(kind: SourceKind) -> String {
+    match kind {
+        SourceKind::Prepared => "the stick".into(),
+        SourceKind::Folder => "the folder".into(),
+        SourceKind::Player(number) => format!("the stick in player {number}"),
     }
 }
 
@@ -192,15 +225,16 @@ pub fn bpm_box(paint: &mut Paint, at: Area, size: Size, scene: &Scene) {
     paint.text(x, y, small, &part);
 }
 
-/// The tile at the top left: where the music comes from. Grey when nothing is there or it was pulled out (rule N3).
+/// The tile at the top left: where the music comes from. Grey when nothing is there or it was pulled out (rule N3). For the
+/// stick in the other player it has the number of that player in its corner, as on a CDJ.
 pub fn source_tile(paint: &mut Paint, at: Area, source: &Source) {
     let (kind, there) = match source {
         Source::None => (SourceKind::Prepared, false),
         Source::Reading { kind, .. } | Source::Ready { kind, .. } => (*kind, true),
-        Source::Gone { kind, .. } | Source::Unreadable { kind, .. } => (*kind, false),
+        Source::Gone { kind, .. } | Source::Silent { kind, .. } | Source::Unreadable { kind, .. } => (*kind, false),
     };
     let (icon, word) = match kind {
-        SourceKind::Prepared => (&icons::USB, "USB"),
+        SourceKind::Prepared | SourceKind::Player(_) => (&icons::USB, "USB"),
         SourceKind::Folder => (&icons::FOLDER, "Folder"),
     };
     let ink = if there { theme::INK } else { theme::FAINT };
@@ -208,11 +242,18 @@ pub fn source_tile(paint: &mut Paint, at: Area, source: &Source) {
     let top = at.y + (at.h - 61.0) / 2.0;
     paint.lines(icon, area(at.x + (at.w - 36.0) / 2.0, top, 36.0, 36.0), icons::STROKE, ink);
     paint.words(area(at.x, top + 42.0, at.w, 19.0), Align::Middle, Style::new(19.0, ink), word);
+    if let SourceKind::Player(number) = kind {
+        let corner = area(at.x, at.y, 26.0, 30.0);
+        paint.rect(corner, theme::GROUND);
+        paint.words(corner, Align::Middle, Style::new(24.0, ink).bold(), &number.to_string());
+    }
 }
 
 /// With less than this left, the time turns orange (rule W13).
 pub const SOON: f64 = 30.0;
 
+/// How much of the waveform is hidden where the sound of it isn't there yet (rule W18).
+pub const NOT_READ: f32 = 0.75;
 /// How high the low, middle and high notes stand against each other in the whole track.
 const TALL: [f32; 3] = [1.25, 1.2, 0.9];
 /// Below this, the loudest place doesn't fill the height: a track that is nearly silent looks silent.
@@ -267,9 +308,17 @@ impl Whole {
                 paint.rect(area(from, top, wide, room.h), theme::LOOP.cover(if zone.on { 0.55 } else { 0.3 }));
                 paint.shape([(from - 7.0, at.y + 2.0), (from + 7.0, at.y + 2.0), (from, at.y + 13.0)], theme::LOOP);
             }
+            // What wasn't read yet has a waveform when somebody prepared it. It is dark, and the line ends with the sound
+            // (rule W18).
+            let ends = on.ends().map_or(at.right(), |ends| x(ends as f64));
             paint.rect_smooth(area(at.x, top, now - at.x, room.h), theme::GROUND.cover(0.6));
             paint.rect_smooth(base(at.x, now), theme::FAINT);
-            paint.rect_smooth(base(now, at.right()), theme::INK);
+            paint.rect_smooth(base(now, ends.max(now)), theme::INK);
+            if ends < at.right() {
+                let from = ends.max(now);
+                paint.rect_smooth(area(from, top, at.right() - from, room.h), theme::GROUND.cover(NOT_READ));
+                paint.rect_smooth(area(ends - 1.0, top, 2.0, low + 6.0 - top), theme::INK);
+            }
             let cue = x(status.cue as f64);
             paint.shape([(cue - 8.0, at.y + 2.0), (cue + 8.0, at.y + 2.0), (cue, at.y + 14.0)], theme::CUE);
             if size == Size::Big {

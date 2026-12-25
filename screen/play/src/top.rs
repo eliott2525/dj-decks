@@ -77,18 +77,23 @@ impl Play {
         }
     }
 
-    /// The track on the deck, or the one that was chosen (rules D2 and D3). What is wrong with the buttons takes the place
-    /// of the line under the title (rule B11).
+    /// The track on the deck, or the one that was chosen (rules D2 and D3). What else is wrong takes the place of the facts
+    /// under the title (rule M1), and stands beside `Loading`.
     fn track(&mut self, scene: &Scene, paint: &mut Paint) {
         let line = |x: f32| area(x, 54.5, 776.0, 25.0);
         let style = Style::new(25.0, theme::QUIET);
-        if let Some(fault) = &scene.fault {
-            paint.words(line(230.0), Align::Left, style.colour(theme::MASTER), fault);
-        }
         let on = scene.deck.on.as_ref();
         let other = scene.deck.coming.as_ref().map(|song| (song, "Loading", theme::QUIET));
-        let refused = scene.deck.refused.as_ref().map(|song| (song, "This file can’t be played", theme::MASTER));
+        let refused = scene.deck.refused.as_ref().map(|(song, why)| (song, &**why, theme::MASTER));
         let instead = other.or(refused);
+        let mut x = 230.0;
+        if let Some((_, says, colour)) = instead {
+            x += paint.words(line(x), Align::Left, style.colour(colour), says).w + 32.0;
+        }
+        if let Some(fault) = &scene.fault {
+            let room = area(x, 54.5, 1006.0 - x, 25.0);
+            paint.words(room, Align::Left, style.colour(theme::MASTER), fault);
+        }
         let Some(song) = instead.map(|(song, ..)| song).or(on.map(|on| &on.song)) else { return };
         let cover = on.filter(|_| instead.is_none()).and_then(|on| on.cover.as_ref());
         let at = area(110.0, 12.0, 66.0, 66.0);
@@ -100,18 +105,13 @@ impl Play {
         paint.lines(&icons::NOTE, area(196.0, 12.0, 26.0, 26.0), icons::STROKE, theme::INK);
         paint.words(area(230.0, 9.0, 776.0, 32.0), Align::Left, Style::new(28.0, theme::INK), &song.title);
 
-        if scene.fault.is_some() {
-            return;
-        }
-        if let Some((_, says, colour)) = instead {
-            paint.words(line(230.0), Align::Left, style.colour(colour), says);
+        if scene.fault.is_some() || instead.is_some() {
             return;
         }
         let Some(on) = on else { return };
         let seconds = if on.seconds() > 0.0 { on.seconds() } else { song.seconds };
         let length = if seconds > 0.0 { clock(seconds, true) } else { "–".into() };
         let bpm = song.bpm.filter(|b| b.is_finite()).map_or("–".into(), |bpm| format!("{bpm:.1}"));
-        let mut x = 230.0;
         for fact in [&length, &bpm, &key_text(song.key)] {
             x += paint.words(line(x), Align::Left, style, fact).w + 32.0;
         }

@@ -232,10 +232,22 @@ fn a_song_that_comes_shows_its_title_and_the_old_track_stays() {
     h.draw(&scene);
     assert!(h.says("Another") && h.says("Loading") && !h.says("A Name") && h.says("02:20"));
     scene.deck.coming = None;
-    scene.deck.refused = Some(new);
+    scene.deck.refused = Some((new, "This file can’t be played".into()));
     h.draw(&scene);
-    assert!(h.paint.said().iter().any(|s| s.text.starts_with("This file can") && s.text.ends_with("t be played")));
-    assert!(h.says("02:20"));
+    assert!(h.says("Another") && h.says("This file can’t be played") && h.says("02:20"));
+}
+
+#[test]
+fn what_is_wrong_stands_beside_the_word_that_a_song_is_coming() {
+    let (mut h, mut scene) = (Hands::new(), at(&track(), 100.0));
+    scene.deck.coming = Some(deck_catalogue::Song { title: "Another".into(), ..Default::default() });
+    // The longest that there is.
+    let words = "Buttons and player don’t have the same version";
+    scene.fault = Some(words.into());
+    h.draw(&scene);
+    let (loading, wrong) = (h.find("Loading").unwrap(), h.find(words).unwrap());
+    assert!(loading.at.right() + 20.0 < wrong.at.x && wrong.at.right() < 1006.0, "{loading:?} {wrong:?}");
+    assert_eq!(wrong.style.colour, theme::MASTER);
 }
 
 #[test]
@@ -252,6 +264,8 @@ fn an_empty_deck_says_what_to_do() {
         (Source::Ready { name: name.clone(), kind }, "No music on this stick"),
         (Source::Ready { name: "Y".into(), kind: SourceKind::Folder }, "No music in this folder"),
         (Source::Gone { name: name.clone(), kind }, "The stick was pulled out"),
+        (Source::Silent { name: name.clone(), kind: SourceKind::Player(1) }, "Player 1 doesn’t answer"),
+        (Source::Gone { name: name.clone(), kind: SourceKind::Player(1) }, "No stick in player 1"),
         (Source::Unreadable { name, kind, why: "Because".into() }, "This stick can’t be read"),
     ] {
         let reading = matches!(source, Source::Reading { .. });

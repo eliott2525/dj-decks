@@ -8,22 +8,19 @@ use crate::{
 };
 use deck_catalogue::{Catalogue, News, Song, SongId, Source, SourceKind};
 use deck_core::Track;
-use deck_face::{BELOW, Bars, Body, Face, Finger, Input, OVER, OnDeck, Other, Scene, Seen, Wish};
+use deck_face::{BELOW, Bars, Body, Face, Finger, Input, OVER, OnDeck, Other, Scene, Screen, Seen, Wish};
 use deck_paint::{HIGH, MoreFonts, Paint, WIDE, area};
 use deck_shelf::{Opened, Place, Step, Ticket, Told};
+use says::{BROKE_OFF, Eyes, Says};
 use std::{
     panic::{AssertUnwindSafe, catch_unwind},
     sync::Arc,
 };
 
-/// How long the screen says that a file can't be played (D3), or that something went wrong with the buttons (B11).
-const REFUSED: Nanos = 4 * SECOND;
-/// While the button board is gone.
-const NO_BUTTONS: &str = "The buttons don’t answer";
+mod says;
+
 /// A stick that gives nothing for this long hangs.
 const HANGS: Nanos = SECOND;
-/// A stick that was pulled out breaks a reading off, and its news comes within this time.
-const BROKE_OFF: Nanos = 3 * SECOND;
 
 /// How this show is set up.
 #[derive(Debug, Clone, Copy)]
@@ -64,6 +61,7 @@ struct Chosen {
     ticket: Ticket,
     song: Song,
     id: SongId,
+    at: Nanos,
     /// The number of the load, once the deck was told.
     load: Option<u64>,
 }
@@ -109,11 +107,8 @@ pub struct Show {
     name: Option<(String, SourceKind)>,
     chosen: Option<Chosen>,
     landed: Vec<Landed>,
-    refused: Option<(Song, Nanos)>,
-    /// The button board was there, and is gone.
-    no_buttons: bool,
-    /// What went wrong with it, and until when that is on the screen.
-    fault: Option<(Arc<str>, Nanos)>,
+    /// What went wrong, for as long as the screen says it.
+    says: Says,
     other: Option<Other>,
     asks_for_folder: bool,
     /// A part of the screen broke this many times. The music never notices.
@@ -135,9 +130,7 @@ impl Show {
             name: None,
             chosen: None,
             landed: Vec::new(),
-            refused: None,
-            no_buttons: false,
-            fault: None,
+            says: Says::default(),
             other: None,
             asks_for_folder: false,
             panics: 0,
@@ -165,9 +158,9 @@ impl Show {
         self.face.seen()
     }
 
-    /// The song that is coming, and the one that was refused.
-    pub fn loading(&self) -> (Option<&Song>, Option<&Song>) {
-        (self.chosen.as_ref().map(|chosen| &chosen.song), self.refused.as_ref().map(|(song, _)| song))
+    /// The song that is coming, and the one that was refused, with the words about it.
+    pub fn loading(&self) -> (Option<&Song>, Option<(&Song, &Arc<str>)>) {
+        (self.chosen.as_ref().map(|chosen| &chosen.song), self.says.refused())
     }
 
     /// Another size of a step, in pixels.
@@ -187,25 +180,24 @@ impl Show {
     }
 
     /// News of the button board.
-    pub fn board(&mut self, said: Said, now: Nanos) {
+    pub fn board(&mut self, said: Said) {
         match said {
-            Said::Here => self.no_buttons = false,
-            Said::Gone => self.no_buttons = true,
-            Said::Fault(fault) => self.fault = Some((fault.to_string().replace('\'', "’").into(), now + REFUSED)),
+            Said::Here => self.says.buttons(true),
+            Said::Gone => self.says.buttons(false),
+            Said::Fault(fault) => self.says.fault(&fault.to_string()),
         }
     }
 
-    /// The words about the button board that are on the screen.
-    pub fn fault(&self) -> Option<Arc<str>> {
-        let words = self.fault.as_ref().map(|(words, _)| words.clone());
-        words.or_else(|| self.no_buttons.then(|| NO_BUTTONS.into()))
+    /// The words on the screen about what is wrong with the buttons or the source, and how many more wait for them.
+    pub fn fault(&self) -> (Option<&Arc<str>>, usize) {
+        (self.says.now(), self.says.waiting())
     }
 
     /// Another source of music.
     pub fn open(&mut self, place: Option<Place>) {
         self.music.open(place);
         // After it was pulled out, the same one can come back. Its name says whether it is.
-        if !matches!(self.source, Source::Gone { .. }) {
+        if !self.source.is_away() {
             self.name = None;
             self.forget_ids();
         }
@@ -213,8 +205,8 @@ impl Show {
 
     /// For a test: from here on the source counts as pulled out, as when the shelf says so.
     pub fn pull(&mut self, now: Nanos) {
-        if let Some((name, kind)) = name_of(&self.source) {
-            self.news(News::Source(Source::Gone { name, kind }), now);
+        if let Some((name, kind)) = self.source.named() {
+            self.news(News::Source(Source::Gone { name: name.into(), kind }), now);
         }
     }
 
@@ -256,6 +248,10 @@ impl Show {
     pub fn picture(&mut self, now: Nanos) -> bool {
         self.guarded(|show| {
             show.hear(now);
+            // On a deck without a track, and in the lists, the middle of the screen says what is wrong with the source.
+            let source_elsewhere =
+                show.face.screen() != Screen::Wave || show.landed.is_empty() && show.chosen.is_none();
+            show.says.picture(now, Eyes { source_elsewhere, asked: show.face.asks() });
             let scene = show.scene(now);
             show.paint.begin();
             if show.setup.body {
@@ -282,10 +278,6 @@ impl Show {
                 Told::Load { ticket, step } => self.step(ticket, step, now),
             }
         }
-        if self.refused.as_ref().is_some_and(|(_, until)| now >= *until) {
-            self.refused = None;
-        }
-        self.fault.take_if(|(_, until)| now >= *until);
         self.keep_up(now);
     }
 
@@ -294,11 +286,12 @@ impl Show {
             News::Songs(songs) => self.songs = songs.clone(),
             News::Source(source) => {
                 self.source = source.clone();
-                if matches!(source, Source::Gone { .. }) {
+                self.says.source(source, now);
+                if source.is_away() {
                     self.landed.iter_mut().for_each(|landed| landed.source_went(now));
                 }
                 // Another stick in place of the one that was there. The same one can go and come back (N4).
-                if let Some(new) = name_of(source)
+                if let Some(new) = source.named().map(|(name, kind)| (name.to_owned(), kind))
                     && self.name.as_ref() != Some(&new)
                     && self.name.replace(new).is_some()
                 {
@@ -325,7 +318,7 @@ impl Show {
             Step::Refused { why } => {
                 if let Some(chosen) = self.chosen.take_if(|chosen| chosen.ticket == ticket && chosen.load.is_none()) {
                     eprintln!("'{}' can't be played: {why}", chosen.song.title);
-                    self.refused = Some((chosen.song, now + REFUSED));
+                    self.says.refuse(chosen.song, &why, chosen.at, &self.source, now);
                     self.deck.coming(None);
                 }
             }
@@ -361,7 +354,7 @@ impl Show {
 
     /// Tells the deck how much of the newest track was read, as long as that grows.
     fn keep_up(&mut self, now: Nanos) {
-        let gone = matches!(self.source, Source::Gone { .. });
+        let gone = self.source.is_away();
         for landed in &mut self.landed {
             let read = landed.track.decoded();
             if read != landed.on.read {
@@ -395,7 +388,7 @@ impl Show {
         let heard = deck.on.as_ref().map(|on| on.load);
         self.chosen.take_if(|chosen| chosen.load.is_some() && chosen.load <= heard);
         deck.coming = self.chosen.as_ref().map(|chosen| chosen.song.clone());
-        deck.refused = self.refused.as_ref().map(|(song, _)| song.clone());
+        deck.refused = self.says.refused().map(|(song, words)| (song.clone(), words.clone()));
         Scene {
             now,
             today: self.setup.today,
@@ -403,7 +396,7 @@ impl Show {
             deck,
             other: self.other,
             can_open: self.setup.can_open,
-            fault: self.fault(),
+            fault: self.says.now().cloned(),
             silent: self.deck.silent(),
         }
     }
@@ -416,9 +409,9 @@ impl Show {
                     let Some(song) = self.songs.song(id).cloned() else {
                         continue;
                     };
-                    self.refused = None;
+                    self.says.chosen();
                     self.deck.coming(Some(when));
-                    self.chosen = Some(Chosen { ticket: self.music.load(id), song, id, load: None });
+                    self.chosen = Some(Chosen { ticket: self.music.load(id), song, id, at: when, load: None });
                 }
                 Wish::Cover(id) => self.music.cover(id),
                 Wish::Small(id) => self.music.small(id),
@@ -473,14 +466,4 @@ fn frames(track: &Track, song: &Song) -> u64 {
     let said = song.seconds * f64::from(track.rate());
     let said = if said.is_finite() && said > 0.0 { said.min(deck_core::MAX_FRAMES as f64) as u64 } else { 0 };
     track.expected_len().unwrap_or(said).max(track.decoded())
-}
-
-fn name_of(source: &Source) -> Option<(String, SourceKind)> {
-    match source {
-        Source::None => None,
-        Source::Reading { name, kind, .. }
-        | Source::Ready { name, kind }
-        | Source::Gone { name, kind }
-        | Source::Unreadable { name, kind, .. } => Some((name.clone(), *kind)),
-    }
 }
