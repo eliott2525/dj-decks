@@ -156,11 +156,12 @@ for name in exfat fat32; do
   mkdir mnt/FOLDER
   cp covers/* mnt/FOLDER
   # shelf VERSION SPEED KIND TOP SONG [OTHER]: one line of JSON.
-  export SHELF_COLD="sync; echo 3 | sudo tee /proc/sys/vm/drop_caches >/dev/null"
+  forget="sync; echo 3 | sudo tee /proc/sys/vm/drop_caches >/dev/null"
   shelf() {
     local program=$shelf_new
     [ "$1" = new ] || program=$shelf_old
-    at "$2" "$program" load "${@:3}" | jq -c --arg version "$1" --arg speed "$2" --arg kind "$3" --arg other "${6:-}" \
+    # `sudo` takes the variables of this script away.
+    at "$2" env SHELF_COLD="$forget" "$program" load "${@:3}" | jq -c --arg version "$1" --arg speed "$2" --arg kind "$3" --arg other "${6:-}" \
       '. + {version: $version, speed: ($speed | tonumber), kind: $kind, other: $other}' >>"shelf-$name.jsonl"
   }
   for speed in 10 20 35 100; do for song in $songs; do for version in old new; do
@@ -191,11 +192,20 @@ for name in exfat fat32; do
     say "|---|---|---|---|---|---|---|---|---|---|"
     table $what
   done
-  jq -e . "shelf-$name.jsonl" >/dev/null
+  # Otherwise the times are those of the memory of the computer. The smallest song has 12 MB.
+  jq -es 'length == 164 and all(.[]; .disk_mb > 12)' "shelf-$name.jsonl" >/dev/null || { cat "shelf-$name.jsonl"; exit 1; }
   # The goals of chapter 5, for each single try.
   jq -c 'select(.version == "new" and .kind == "stick") |
     select(.whole != true or .beats_ms == null or .wave_ms == null or .first_sound_ms > 500 or
       (.speed >= 35 and .other == "" and ([.whole_ms, .beats_ms] | max) > 2000))' "shelf-$name.jsonl" >"missed-$name.jsonl"
+
+  # The WAV needs 6 seconds at this speed.
+  (sleep 3; pull_out) & pulling=$!
+  at 10 env SHELF_COLD="$forget" "$shelf_new" load stick mnt wav >pulled.json
+  wait $pulling
+  say ""
+  say "Pulled out while it loaded a song: $(cat pulled.json)"
+  jq -e '.first_sound_ms < 500 and .whole == false and .beats_ms == null' pulled.json >/dev/null
   drop
 done
 if [ -s missed-exfat.jsonl ] || [ -s missed-fat32.jsonl ]; then

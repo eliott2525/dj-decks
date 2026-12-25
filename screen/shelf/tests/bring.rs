@@ -252,6 +252,12 @@ fn what_is_nearly_there_comes_with_the_sound_and_nobody_waits_for_the_rest() {
     assert!(with && wave);
     let (with, waited, wave, _) = after(200);
     assert!(!with && wave && waited < Duration::from_millis(80), "{waited:?}");
+    // There is nothing to wait for.
+    let mut coming = Arc::new(Stick::new(60.0, 10)).coming();
+    coming.grid = None;
+    let (ear, _) = bring(coming);
+    let waited = ear.at(|s| matches!(s, Step::Open(_))) - ear.begins.lock().unwrap().unwrap();
+    assert!(waited < Duration::from_millis(20), "{waited:?}");
     // It never comes. All of the song is there after 0.4 s, and its waveform can be drawn here a second later.
     let (with, waited, wave, took) = after(20_000);
     assert!(

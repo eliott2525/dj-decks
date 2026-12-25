@@ -214,7 +214,9 @@ impl Coming {
                 }
             }
 
-            let all_there = self.wave.done() && self.tags.done() && self.art.done() && (same || read);
+            // Without beats to give, nobody has to know yet whether it is the right file.
+            let sure = same || read || self.grid.is_none();
+            let all_there = self.wave.done() && self.tags.done() && self.art.done() && sure;
             if let Some(mut open) = teller.open.take_if(|_| all_there || Instant::now() >= until) {
                 if open.song.seconds <= 0.0 {
                     open.song.seconds = says;
