@@ -1,0 +1,39 @@
+[package]
+name = "deck-pair"
+description = "Two whole players, each a program of its own, and one of them has the stick"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+name = "deck_pair"
+path = "src/lib.rs"
+
+[[bin]]
+name = "deck-pair"
+path = "src/main.rs"
+
+[dependencies]
+deck-wire.workspace = true
+deck-core.workspace = true
+deck-load.workspace = true
+# Sounds in which each frame says its own place. They are no music.
+deck-bench.workspace = true
+decks-types.workspace = true
+decks-store.workspace = true
+decks-wave.workspace = true
+deck-catalogue.workspace = true
+deck-controls.workspace = true
+deck-face.workspace = true
+deck-shelf.workspace = true
+deck-screen.workspace = true
+# The checksum that the library keeps of each music file.
+blake3 = "1.8.9"
+serde_json = "1.0"
+# Hands an end of a new cable to a program that runs already.
+rustix = { version = "1.1.7", features = ["net"] }
+
+[lints]
+workspace = true
