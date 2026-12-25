@@ -29,6 +29,9 @@ const TAP_PAUSE: Micros = 2_000_000;
 const TAPS: usize = 8;
 /// A time between two taps that is this far from the average so far is a slip or a new tempo.
 const TAP_SLIP: f64 = 0.25;
+/// Two times one after the other that are both this far from the average, on the same side, are a new tempo. A finger that
+/// slips makes one time too long and the next one too short.
+const TAP_NEW: f64 = 0.1;
 
 const ECHO: u8 = 1;
 const REVERB: u8 = 2;
@@ -45,6 +48,8 @@ enum Time {
 #[derive(Debug, Clone, Default)]
 struct Taps {
     last: Option<Micros>,
+    /// How far the last time was from the average before it, as a part of it.
+    off: f64,
     gaps: [f64; TAPS],
     count: usize,
 }
@@ -58,10 +63,19 @@ impl Taps {
             return None;
         };
         let gap = gap as f64;
-        let so_far = self.average();
-        if self.count > 0 && (gap - so_far).abs() > TAP_SLIP * so_far {
+        let so_far = if self.count > 0 { self.average() } else { gap };
+        let off = (gap - so_far) / so_far;
+        let before = std::mem::replace(&mut self.off, off);
+        if off.abs() > TAP_SLIP {
             self.count = 0;
             return None;
+        }
+        if off.abs() > TAP_NEW && before.abs() > TAP_NEW && off * before > 0.0 {
+            // Only the last time and this one belong to the new tempo.
+            if let Some(last) = self.count.checked_sub(1) {
+                self.gaps.swap(0, last);
+                self.count = 1;
+            }
         }
         if let Some(slot) = self.gaps.get_mut(self.count.min(TAPS)) {
             *slot = gap;

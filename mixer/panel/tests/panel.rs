@@ -270,7 +270,7 @@ fn a_walk_is_the_same_at_every_rhythm() {
         desk.here(places);
         for _ in 0..600 / every {
             desk.now += every * MS;
-            desk.panel.tick(desk.now, &mut |c, v| drop(desk.told.insert(c, v)));
+            desk.panel.tick(desk.now, &mut |c, v| _ = desk.told.insert(c, v));
         }
         assert!((desk.at(Control::Main) - 0.6).abs() < 1e-6, "every {every} ms: {}", desk.at(Control::Main));
     }
@@ -329,7 +329,7 @@ fn when_nobody_hears_it_everything_is_there_at_once() {
     desk.panel.silent();
     assert!(!desk.panel.is_walking());
     desk.told.clear();
-    desk.panel.tick(desk.now, &mut |c, v| drop(desk.told.insert(c, v)));
+    desk.panel.tick(desk.now, &mut |c, v| _ = desk.told.insert(c, v));
     assert_eq!(desk.told.len(), Control::ALL.len() - 2, "the mixer is told everything again");
     assert_eq!((desk.at(Control::Main), desk.at(Control::Low(B))), (1.0, 1.0));
 }
