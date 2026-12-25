@@ -427,7 +427,9 @@ impl Dj {
         // Whether the other deck can become the next one at all.
         let helps = self.can_use(next) && (ready != Ready::Nothing || self.can_load(next));
         // So many seconds before the end of the song the next one should begin, and so many before it there must be a loop.
-        let (early, close) = if self.leave.is_finite() || ending { (64.0, 45.0) } else { (42.0, 26.0) };
+        // Whoever still has to look for the place, or to listen, needs more of them.
+        let late = !self.leave.is_finite() && !ending && ready == Ready::Checked;
+        let (early, close) = if late { (42.0, 26.0) } else { (64.0, 45.0) };
         let time = self.leave.min(now + left - early) - now;
         if left < close && !(helps && ready == Ready::Checked && !ending && left > close - 5.0) {
             return if left > 12.0 || !self.can_load(main) { self.hold(main) } else { self.next_on_one_deck(main) };

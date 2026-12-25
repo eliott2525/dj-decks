@@ -214,7 +214,14 @@ fn room(plan: &Plan, found: &mut Vec<String>) {
             // A deck that stood still is late, until the DJ has heard it and put it right. A player that crashed can be
             // back before anybody has seen it: then it gets a press or two that were meant for the song before.
             let reason = plan.failures.iter().filter(|f| f.at <= since + 0.05).any(|f| match f.what {
-                What::Freeze(Who::Player(_)) => now < end(f) + 25.0,
+                What::Freeze(Who::Player(_)) => {
+                    // While the mixer is silent too, nobody can hear it.
+                    let silent = plan
+                        .failures
+                        .iter()
+                        .filter(|m| m.at >= f.at && silences(m.what, Channel::A) && silences(m.what, Channel::B));
+                    now < silent.fold(end(f) + 25.0, |until, m| if m.at < until { until + m.lasts } else { until })
+                }
                 What::Crash(Who::Player(_)) => now < f.at + 5.0,
                 _ => false,
             });
