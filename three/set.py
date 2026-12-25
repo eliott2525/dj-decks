@@ -319,7 +319,9 @@ class Set:
         for who, problem in [("The hands", self.hands.problem), *self.watchers]:
             if problem:
                 return problem
-        if self.log.now() - self.repaired < STUCK or self.active.keys() - self._harmless():
+        # What fails now. A player that is away for an hour excuses nobody else.
+        failing = {one["who"] or one["what"] for one in self.active.values() if one["what"] not in ("stick", "disk")}
+        if self.log.now() - self.repaired < STUCK or failing - {"A", "B"}:
             return None
         view, at = self.hands.view, self.hands.view_at
         if view is None or self.log.now() - at > STUCK:
@@ -329,15 +331,11 @@ class Set:
         elif self.log.now() - self.moved[1] > STUCK:
             return "The mixer makes no sound any more"
         for who, player in zip("AB", view["players"]):
-            if player["state"] == "playing" or who not in self.running:
+            if player["state"] == "playing" or who not in self.running or who in failing:
                 self.heard[who] = self.log.now()
             elif self.log.now() - max(self.heard[who], self.repaired) > STUCK:
                 return f"Nothing comes from player {who} any more"
         return None
-
-    def _harmless(self):
-        """Failures that stop no program and no sound."""
-        return {number for number, one in self.active.items() if one["what"] in ("stick", "disk")}
 
     @staticmethod
     def name(who):
