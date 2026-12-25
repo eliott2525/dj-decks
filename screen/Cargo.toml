@@ -1,7 +1,7 @@
 # The screen of the player: a workspace of its own, beside the engine and the library. It reads `../engine`, `../library` and `../board`.
 [workspace]
 resolver = "3"
-members = ["paint", "catalogue", "controls", "look", "play", "browse", "face", "shelf", "board", "program"]
+members = ["paint", "catalogue", "controls", "look", "play", "browse", "face", "shelf", "board", "wheel", "program"]
 
 [workspace.package]
 version = "0.0.0"

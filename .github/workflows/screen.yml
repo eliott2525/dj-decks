@@ -95,6 +95,8 @@ jobs:
           fi
           test=$(cargo test --locked --release -p deck-screen --features card --test usb --no-run --message-format=json | jq -r 'select(.executable != null and .target.name == "usb") | .executable')
           sudo "$test" --ignored --nocapture
+          test=$(cargo test --locked --release -p wheel-check --test kernel --no-run --message-format=json | jq -r 'select(.executable != null and .target.name == "kernel") | .executable')
+          sudo "$test" --ignored --nocapture
       - uses: actions/upload-artifact@v4
         if: ${{ !cancelled() }}
         with:
