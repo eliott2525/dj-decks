@@ -8,9 +8,10 @@
 //! - **Which blocks it left out**, because it was frozen or got no processor. The sound goes on where it was, and everything
 //!   later is late by whole blocks. The moments at which the pieces came show it: from then on, all of them come later.
 //!
-//! With these two, the calculated deck has to make every number that the player has sent. Only when all processors are taken, a
-//! third thing happens: the thread that reads the hands sleeps for longer than the 6.3 ms that the player waits, and what the
-//! hand did on the wheel in that time counts with the next block. Nothing shows that, so it is found by trying too.
+//! With these two, the calculated deck has to make every number that the player has sent. Only with a hand on the wheel, a
+//! third thing can happen. It says every millisecond where it is, and a block is made 1 ms after the last of these moments
+//! that count in it. When the thread that reads the hand sleeps for longer than that, what the hand did since then counts
+//! with the next block. Nothing shows that, so it is found by trying too.
 //!
 //! What moves a press after a hole? **When blocks were left out, the player holds every press back until four blocks in a row
 //! agree about the new time, so a press right before or after a hole counts up to 15 ms after the end of the hole, and from
@@ -501,8 +502,8 @@ impl Comparing {
         };
         // The deck that has just made this piece.
         let after = |now_known: &Self| Some(now_known.play(&now_known.life, now, now, now + PIECE as u64, sticks)?.1);
-        // The thread that reads the hands got no processor for longer than the player waits. What the hand did since then comes
-        // with the next block. A hand on the wheel says every 48 frames where it is, so one guess between two of these moments
+        // The thread that reads the hands got no processor for more than 1 ms, just before a block was made. What the hand did
+        // since then comes with the next block. A hand on the wheel says every 48 frames where it is, so one guess between two of these moments
         // is enough. The block before is tried too, because its sound can be the same by chance. A thread that slept for many
         // blocks is found block by block: the best guess is the one after which the most is right, and what is different later
         // has to be explained then.
