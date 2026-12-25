@@ -166,6 +166,11 @@ impl Deck {
         self.still.is_some_and(|(from, to)| (from..to).contains(&self.now))
     }
 
+    /// How many beats the loop has that it is in.
+    pub fn loop_beats(&self) -> Option<f64> {
+        self.looping.map(|l| l.long / self.gap())
+    }
+
     /// Seconds until the end of the song, when nobody does anything. A loop has no end.
     pub fn left(&self) -> f64 {
         if self.looping.is_some() { f64::INFINITY } else { (self.seconds - self.place) / self.speed() }

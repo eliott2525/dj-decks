@@ -48,6 +48,7 @@ This plays a set of two hours in real time, while something fails about every te
 |---|---|
 | `--mount` | Puts the logs on a small disk of their own, which is really filled. It needs root, or `sudo` without a password. Without it, a program that lives while the disk should be full writes to `/dev/full` |
 | `--keep FOLDER` | Keeps everything: 5.5 GB for each hour. `sets replay` begins when the set is over then |
+| `--tapes FOLDER` | When something was wrong, what each player sent goes into a new folder, so that somebody can look for the reason. Until the end, the set needs as much room as with `--keep` |
 | `--json FILE` | Writes the results into a file |
 | `--events FOLDER` | Copies the plan, the events and the memory of each second into a new folder. That is some megabytes |
 | `--build`, `--no-build` | Only builds the programs, or takes the ones that are there |
@@ -60,15 +61,15 @@ Everything that happens is written into `events.jsonl`. The beginning of [`set.p
 
 `sets plan seed=7 minutes=120 trouble=random:6` prints the diary of a set. With `json` it prints all of it, and with `count=100` a table: how often each thing fails at each moment, in 100 sets.
 
-- **The songs:** 25 to 32 in two hours when nothing fails. Each one is calculated, lasts 5 to 7 minutes, and is on the stick of one player.
+- **The songs:** 24 to 31 in two hours when nothing fails, mostly 28 (counted in 2,400 sets). Each one is calculated, lasts 5 to 7 minutes, and is on the stick of one player.
 - **The DJ prepares the next song in the headphones:** loads it, finds the first beat, sets the cue point, plays it on the beat of the room, corrects it by up to 60 ms with a nudge or the edge of the wheel, and goes back to the cue point. Sometimes it is the wrong song, or the wrong button.
 - **Then both songs play together** for 16 to 64 beats: the bass goes over, or the old song ends in the filter, an echo, the reverb, a loop that gets shorter, or cuts.
-- **In between** there are loops down to 1/32 of a beat, jumps, scratches, slip, effects and small changes of the speed, about one a minute. A hand on a slider sends up to 100 places a second.
+- **In between** there are loops down to 1/32 of a beat, jumps, scratches, slip, effects and small changes of the speed, five in four minutes. A hand on a slider sends up to 100 places a second.
 - **When something fails,** the DJ needs 1 to 3 s to notice it. A short standstill is only put back on the beat. After a longer one, the other song comes in, or the same player loads the next one. While a stick is gone, its player can only play what it has.
-- **What fails:** `random:6` breaks anything six times an hour, at any moment. `worst` breaks 40 to 100 things in two hours, mostly about 85, at the moments that hurt most: while a song loads, exactly when the bass goes over, in the smallest loop, during a scratch, or just when another program comes back. In 40 of 100 of these sets one player is away for more than 36 minutes, and in 18 for more than 71.6, which is when a clock of 32 bits that counts microseconds has gone round once.
+- **What fails:** `random:6` breaks anything six times an hour, at any moment. `worst` breaks 37 to 102 things in two hours, mostly 85 (counted in 2,400 sets), at the moments that hurt most: while a song loads, exactly when the bass goes over, in the smallest loop, during a scratch, or just when another program comes back. In 46 of 100 of these sets one player is away for more than 36 minutes, and in 24 for more than 71.6, which is when a clock of 32 bits that counts microseconds has gone round once.
 - **The clocks** of the two players and of the card run apart like cheap crystals: up to 50 millionths too fast or too slow. In one set of 16 they are 300 apart, the most that [rule 102 of the mixer](../mixer/SPEC.md) promises to bear.
 
-**How we know that a plan is right.** A test makes more than 2,000 sets of two hours, and all of them keep these rules: no button reaches a program that is gone, nothing is loaded while the room hears that deck, the room is never silent without a reason, and the beats of two songs are at most 3 ms apart, unless a player has just failed. The real engine gets the same buttons in sets of ten minutes, and is where the plan says, within 1.5 ms (3.5 ms after a scratch without slip).
+**How we know that a plan is right.** A test makes more than 2,000 sets of two hours, and all of them keep these rules: no button reaches a program that is gone, nothing is loaded while the room hears that deck, the room is never silent without a reason, and the beats of two songs are at most 3 ms apart, unless a player has just failed. Each failure comes at the moment that the diary says. The real engine gets the same buttons in sets of ten minutes, and is where the plan says, within 1.5 ms (3.5 ms after a scratch without slip).
 
 ## What `run.py` breaks
 
@@ -107,18 +108,42 @@ On GitHub's shared computers, on Linux and on Linux ARM, three times each. All 3
 | Does anything get out behind closed sliders? | Exactly 0 on all four outputs, after 24 short standstills of 150 ms and 6 of 3 s |
 | How long does a player need for a block, while the mixer breaks? | At most 0.05 ms of the 5.3 ms that it has, and never late |
 
-**Whole sets of ten minutes,** played with `set.py` on GitHub, three on Linux and three on Linux ARM: two in which nothing fails, two with a failure every minute, and two with the worst moments, 33 and 34 failures each.
+**Six whole sets of two hours,** played in real time with `set.py` on GitHub, three on Linux and three on Linux ARM. In two of them nothing failed, in two something at any moment, and in two at the worst moments. All six were played to their end, and no program ended or stood still by itself. After each failure we looked at two times: how soon the mixer said what was missing, and how soon everything was there again once it was repaired.
+
+| What failed | How often | The mixer said it after: middle, longest | Everything was there again after: middle, longest |
+|---|---|---|---|
+| A player crashes | 46 | 0.03 s, 0.05 s | 0.09 s, 0.10 s |
+| A player freezes | 25 | 0.11 s, 0.12 s | 0.02 s, 0.04 s |
+| The cable of a player | 33 | 0.03 s, 0.04 s | 0.06 s, 0.08 s |
+| The card is gone, and its driver says so | 9 | 0.01 s, 0.02 s | 0.04 s, 0.08 s |
+| The card only stops asking | 10 | 0.20 s, 0.22 s | 0.03 s, 0.08 s |
+| The mixer crashes | 11 | nobody is there to say it | 0.06 s, 0.09 s |
+| The mixer freezes | 10 | nobody is there to say it | 0.04 s, 0.08 s |
+| Nobody hears the hands | 8 | the music plays on | 0.03 s, 0.03 s |
+| A stick 9, the full disk 6, a busy computer 6 | 21 | nothing is lost. A busy computer makes gaps | |
 
 | Question | Measured |
 |---|---|
-| Is every number of the card the same when it is calculated again? | Yes, in every bit: 1,337,000 blocks, one hour |
-| And every number that a player sent? | Yes, in every bit: 338 million frames in 28 lives |
-| How soon does the mixer say what is missing? | After 0.02 to 0.22 s. A card that only stops asking takes longest |
-| How soon is everything there again after a repair? | After 0.10 s at most |
-| How much of a processor do they need? | A player 1.2 to 2.5%, the mixer 5 to 8% |
-| How much memory does the mixer need? | 4.7 MB, from the first minute to the last |
-| How often did the shared computer cost the card a block? | 27 times in another hour of the same six sets. Each time a thread of the mixer had waited at least 2.5 ms for a processor, or one of our small processes 2.9 ms. A block lasts 2.7 ms |
+| Does the other player lose anything? | Nothing in all six sets |
+| Does anything get out behind closed sliders? | Exactly 0, in 344 minutes for A and 314 for B |
+| Is every number of the card the same when it is calculated again? | Yes, in every bit: 16.2 million blocks, 12 hours |
+| How much of a processor do they need? | A player 1.0 to 2.5%, the mixer 5 to 8% |
+| How much memory does the mixer need? | 5.0 MB at most, and no more at the end than after a quarter of an hour |
+| How often did the shared computer cost the card a block, when nothing was planned? | 18 times in two sets of two hours. Each time a thread of the mixer had waited for a processor, or one of our small processes was woken up late. A block lasts 2.7 ms |
 | What if the disk is full? | The mixer plays on. An older version ended at its next line. A player plays to its end and then says that its report is lost. Only one that is started when there is no room for a new file refuses to start |
+
+**In calculated time, 56 more sets of two hours** were right too: 111 hours with 2,186 failures, seven kinds of plans, eight numbers each. The other player never lost anything. The room was silent for 44 minutes of the 111 hours, and each of those silences follows a failure of the plan.
+
+**What a DJ hears:**
+
+| What fails | In the room | After the repair |
+|---|---|---|
+| A player crashes | Its song stops. The other song plays on | It is paused at the beginning of its track. Somebody has to press Play |
+| A player freezes | The same | It goes on where it stopped, so it isn't on the beat any more |
+| The cable of a player | The same | It comes back at the place where it would be by now, still on the beat |
+| The mixer crashes or freezes, or its card is gone | Silence. Both decks run on | Both come back where they are by then, as loud as the sliders say |
+| Nobody hears the hands | The music plays on, and no knob does anything | The sound follows the knobs again |
+| A stick, or the disk with the logs | Nothing. No new song can be loaded without the stick | |
 
 **How a real player is compared with the calculated one.** `sets replay` plays the life of each player again in calculated time, and compares every number that it sent. Which numbers those are depends on the script and on four things of real time:
 
@@ -134,7 +159,6 @@ Six faults were planted to see whether the demonstration finds them, and it foun
 ## Limits
 
 - **No real cable, card, stick or box.** All three programs share one computer. When that stops, everything stops. Two boxes each have their own clock, their own supply and a real cable, and nothing of that was tried.
-- **Two hours in real time are still to be played.** The longest sets that were played so far last ten minutes.
 - **What a calculated set can't show:** a real sound card and its driver, a processor that is too slow, and two threads that do something at the very same moment. Its cable, card and hands are written again, so it is wrong where those copies are wrong. How it sounds is judged by nobody.
 - **What a failure hides:** a mistake that only comes together with a planned failure and is over within a second can be taken for a part of that failure. The sound of the other player is compared all the time, also then.
 - **After a crash, a player starts at the beginning of its track,** paused. It doesn't know where it was.
@@ -143,3 +167,18 @@ Six faults were planted to see whether the demonstration finds them, and it foun
 - **When the whole computer sleeps,** the mixer doesn't notice it, and doesn't ask for its controls.
 - **A computer that is very busy can cause a `NO `.** Then a program really was late, but not because of another one of the three. The line says for how long.
 - **An input stays with its player.** Nothing here can swap A and B.
+
+## What chapter 11 still has to test
+
+| With real boxes | Because here |
+|---|---|
+| Two hours without a gap, with two players, the mixer and its sound card | the sound card is a pretend one, and everything runs on one computer |
+| Pull the plug of one player while the other one plays, and put it back | a crash only ends a program. A real box may share its supply and its ground with the others, and it needs time to start |
+| Pull each cable while it plays, and put it back with the slider up | a program knows that its cable is gone. An analogue audio cable says nothing: its input becomes silent, perhaps with a loud click |
+| Take the sound card out for a second, and for a minute | only our own idea of a driver was asked |
+| Measure how far the real clocks are apart, cold and after two hours | they are only calculated: 100 millionths apart, and 300 at most |
+| Watch the temperature and the speed of each processor for two hours | nothing gets hot, and a processor that gets slower was not tried |
+| Pull a real stick while a song loads, and while the next one is chosen | a folder only gets another name |
+| Cut the power while a player writes on its card | only a full disk was tried |
+| Freeze the whole computer of a box | only a program was frozen. When the computer stops, nothing here starts it again |
+| Listen | no check hears whether it sounds good |

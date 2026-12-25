@@ -3,8 +3,8 @@
 
 use deck_sets::dice::Dice;
 use deck_sets::evening::BLOCKS;
-use deck_sets::replay::alone;
 use deck_sets::replay::life::{Report, Setup};
+use deck_sets::replay::{Follow, alone};
 use deck_sets::{BLOCK, PIECE, RATE};
 use mixer_core::{Control, Frame};
 use mixer_live::{LiveMixer, Nanos, Source, input};
@@ -65,7 +65,7 @@ impl Tapes {
     fn replay(&self) -> Report {
         let folder = Folder::new();
         self.write(&folder.0);
-        alone(&folder.0, Setup::default(), false).unwrap()
+        alone(&folder.0, Setup::default(), Follow::No).unwrap()
     }
 }
 

@@ -158,8 +158,8 @@ impl Dj {
         c.hand(&mut self.dice, start + 0.2, 0.2, Control::Low(to), 0.0);
         c.moment(start + 0.3, Moment::BassSwap, from);
         let end = start + 8.0 * real;
-        c.hand(&mut self.dice, start + 4.0 * real, 4.0 * real, Control::Slider(from), 0.0);
-        c.moment(end + 0.01, Moment::SliderClosed, from);
+        let closed = c.hand(&mut self.dice, start + 4.0 * real, 4.0 * real, Control::Slider(from), 0.0);
+        c.moment(closed + 0.01, Moment::SliderClosed, from);
         c.note(end, Act::Main(to));
         c.note(end, Act::Blend(None));
         let at = self.tap(&mut c, end, (0.4, 1.5), from);

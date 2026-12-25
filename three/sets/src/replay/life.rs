@@ -339,9 +339,9 @@ pub struct Life {
 }
 
 impl Life {
-    /// `None` when the files aren't there yet. With `follow`, what was read is given back to the disk.
-    pub fn open(folder: &Path, setup: Setup, follow: bool) -> Result<Option<Life>, String> {
-        let file = |name: &str, width| Entries::open(&folder.join(name), width, follow);
+    /// `None` when the files aren't there yet. With `give`, what was read is given back to the disk.
+    pub fn open(folder: &Path, setup: Setup, give: bool) -> Result<Option<Life>, String> {
+        let file = |name: &str, width| Entries::open(&folder.join(name), width, give);
         let (a, b) = (file("a", 8)?, file("b", 8)?);
         let (out, desk, turns) = (file("out", 4 * OUTS)?, file("desk", 8)?, file("turns", 0)?);
         let (Some(a), Some(b), Some(out), Some(desk), Some(turns)) = (a, b, out, desk, turns) else {

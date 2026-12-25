@@ -188,7 +188,7 @@ jobs:
       - name: Play it
         run: |
           code=0
-          python3 three/set.py --no-build --mount --json real.json --events events seed=${{ matrix.set.seed }} minutes=${{ matrix.set.minutes }} trouble=${{ matrix.set.trouble }} 2>&1 | tee real.txt || code=$?
+          python3 three/set.py --no-build --mount --json real.json --events events --tapes tapes seed=${{ matrix.set.seed }} minutes=${{ matrix.set.minutes }} trouble=${{ matrix.set.trouble }} 2>&1 | tee real.txt || code=$?
           { echo '```'; cut -c1-1500 real.txt; echo '```'; } >>"$GITHUB_STEP_SUMMARY"
           if [ $code = 3 ]; then grep '^?' real.txt | cut -c1-600 | sed 's/^? */::warning::Not judged: /'; exit 0; fi
           exit $code
@@ -201,3 +201,12 @@ jobs:
             real.json
             events
           retention-days: 14
+      # Only when something was wrong: what each player sent, so that somebody can look for the reason.
+      - uses: actions/upload-artifact@v4
+        if: ${{ failure() }}
+        with:
+          name: tapes-${{ runner.arch }}-${{ matrix.set.seed }}
+          path: tapes
+          compression-level: 1
+          if-no-files-found: ignore
+          retention-days: 3

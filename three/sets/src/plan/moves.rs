@@ -224,7 +224,6 @@ impl Dj {
         let late = self.dice.between(-0.06, 0.06);
         let mut at = beat - START + late;
         c.press(at, on, Do::Play, &self.songs);
-        c.moment(at + self.dice.between(0.0, 4.0), Moment::InTheHeadphones, on);
         if self.dice.chance(0.08) {
             // The wrong button. Nobody but the DJ hears it.
             let wrong = at + self.dice.between(1.0, 4.0);
@@ -233,6 +232,7 @@ impl Dj {
             at = self.deck(main).next(4.0, up + 0.5) - START;
             c.press(at, on, Do::Play, &self.songs);
         }
+        c.moment(at + self.dice.between(0.0, 3.0), Moment::InTheHeadphones, on);
         // A scratch at the first beat, as DJs do to find the kick.
         if self.dice.chance(0.12) || self.fate.wants(Moment::Scratch) && self.dice.chance(0.3) {
             at += self.dice.between(0.6, 1.5);
@@ -360,8 +360,9 @@ impl Dj {
         // Sometimes Play comes a little early or late, and the next beats put it right while nobody else hears it.
         let quiet = matches!(way, Way::Cut | Way::HotCuts);
         let late = if long >= 32.0 && self.dice.chance(0.3) { self.dice.between(-0.025, 0.025) } else { 0.0 };
-        c.press(start - START + late, to, Do::Play, &self.songs);
-        c.moment(start + self.dice.between(0.0, 0.9), Moment::FirstSecond, to);
+        let play = start - START + late;
+        c.press(play, to, Do::Play, &self.songs);
+        c.moment(play + self.dice.between(0.0, 0.9), Moment::FirstSecond, to);
         c.note(start, Act::Blend(Some((from, to))));
         let mut up = 0.0;
         if late != 0.0 {
@@ -421,7 +422,6 @@ impl Dj {
             Way::Cut => {
                 down = end - self.dice.between(0.03, 0.08);
                 c.hand(&mut self.dice, down, end - down, Control::Slider(to), 1.0);
-                c.moment(end + self.dice.between(0.0, 0.5), Moment::Blend, to);
             }
             Way::Loop => {
                 // Begins before the bass goes, and gets shorter until the slider is down.
@@ -431,26 +431,32 @@ impl Dj {
                 } else {
                     c.press(press, from, Do::LoopHalve, &self.songs);
                 }
+                let mut last = press;
                 for step in 0..self.dice.below(8) {
-                    let at = end - (8.0 - step as f64) * real + real * self.dice.between(-0.1, 0.1);
-                    c.press(at, from, Do::LoopHalve, &self.songs);
+                    last = end - (8.0 - step as f64) * real + real * self.dice.between(-0.1, 0.1);
+                    c.press(last, from, Do::LoopHalve, &self.songs);
                 }
                 down = end - 4.0 * real;
-                c.moment(end - self.dice.between(0.1, 1.5) * real, Moment::TinyLoop, from);
+                let tiny = c.then.deck(from).is_some_and(|d| d.loop_beats().is_some_and(|beats| beats < 0.124));
+                let moment = if tiny { Moment::TinyLoop } else { Moment::Loop };
+                c.moment((end - self.dice.between(0.1, 1.5) * real).max(last), moment, from);
             }
             Way::HotCuts => {
                 let every = *self.dice.one_of(&[1.0, 2.0, 4.0]);
                 let first = beat(long / 2.0);
                 let cuts = ((long / 2.0 / every) as usize).min(12) | 1;
+                let hurts = self.dice.below(cuts);
                 for cut in 0..cuts {
                     let at = first + cut as f64 * every * real;
                     let (opens, closes) = if cut % 2 == 0 { (to, from) } else { (from, to) };
                     let lasts = self.dice.between(0.02, 0.06);
                     c.hand(&mut self.dice, at - lasts, lasts, Control::Slider(opens), 1.0);
                     c.hand(&mut self.dice, at - lasts, lasts, Control::Slider(closes), 0.0);
+                    if cut == hurts {
+                        c.moment(at + self.dice.between(0.0, 0.03), Moment::SliderClosed, closes);
+                    }
                     end = at;
                 }
-                c.moment(first + self.dice.between(0.0, end - first + 0.1), Moment::SliderClosed, from);
                 down = end;
             }
         }
@@ -464,13 +470,13 @@ impl Dj {
         if way != Way::HotCuts {
             // A worn slider shakes a little at the bottom.
             let bottom = if self.dice.chance(0.2) { self.dice.between(0.001, 0.009) as f32 } else { 0.0 };
-            c.hand(&mut self.dice, down, end - down, Control::Slider(from), bottom);
-            c.moment(end + self.dice.between(0.0, 0.03), Moment::SliderClosed, from);
+            let closed = c.hand(&mut self.dice, down, end - down, Control::Slider(from), bottom);
+            c.moment(closed + self.dice.between(0.0, 0.03), Moment::SliderClosed, from);
             c.moment(down + (end - down) * self.dice.between(0.3, 0.9), Moment::SliderMoves, from);
         }
-        // The old song may be nearly over by now.
+        // The old song may be nearly over by now. In a loop it never is.
         let over = now + deck.left() - self.dice.between(2.0, 28.0);
-        if (start..end).contains(&over) {
+        if way != Way::Loop && (start..down).contains(&over) {
             c.moment(over, Moment::LastOfSong, from);
         }
         c.note(end, Act::Main(to));
@@ -644,7 +650,6 @@ impl Dj {
                 }
                 let press = bar + hand(&mut self.dice);
                 c.press(press, main, Do::Loop(4.0), &self.songs);
-                c.say(press, format!("Loops {word}, from 4 beats down to 1/32"));
                 // Halves it seven times, always a little after a beat.
                 let mut then = 4.0;
                 for _ in 0..7 {
@@ -653,6 +658,9 @@ impl Dj {
                     then += if then < 7.0 { 1.0 } else { 0.5 };
                 }
                 c.moment(beat(then) + real * self.dice.between(0.0, 0.8), Moment::TinyLoop, main);
+                // 1/32, or 1/16 in a fast song: no loop is shorter than 10 ms.
+                let beats = c.then.deck(main).and_then(|d| d.loop_beats()).unwrap_or(4.0);
+                c.say(press, format!("Loops {word}, from 4 beats down to 1/{:.0}", 1.0 / beats));
                 let mut out = 16.0;
                 if self.dice.chance(0.3) {
                     // And bigger again. Never close to the end of a lap, where some milliseconds decide which half comes next.

@@ -26,7 +26,7 @@ pub enum Moment {
     OnlySong,
     EchoTail,
     InTheHeadphones,
-    /// Nothing special.
+    /// Nobody chose it, so it can be any of the others too.
     Any,
 }
 
@@ -43,12 +43,34 @@ impl Moment {
             Moment::FirstSecond => "in the first second of a song",
             Moment::Loop => "in a loop",
             Moment::LastOfSong => "when a song is nearly over",
-            Moment::TinyLoop => "in a loop of 1/32",
+            Moment::TinyLoop => "in a loop below 1/8 of a beat",
             Moment::Scratch => "during a scratch",
             Moment::OnlySong => "while it is the only song in the room",
             Moment::EchoTail => "during the tail of the echo",
             Moment::InTheHeadphones => "while a song is only in the headphones",
-            Moment::Any => "while nothing special happens",
+            Moment::Any => "at any moment",
+        }
+    }
+
+    /// The same, for a failure that came by chance in the second after it.
+    pub fn near(self) -> &'static str {
+        match self {
+            Moment::FirstSeconds => Moment::FirstSeconds.words(),
+            Moment::LastSeconds => Moment::LastSeconds.words(),
+            Moment::Blend => "less than 1 s after the middle of a blend",
+            Moment::BassSwap => "less than 1 s after a bass swap",
+            Moment::SliderClosed => "less than 1 s after a slider has reached 0",
+            Moment::SliderMoves => "less than 1 s after a slider has moved",
+            Moment::Loading => "less than 1 s after a song began to load",
+            Moment::FirstSecond => "less than 1 s after a moment in the first second of a song",
+            Moment::Loop => "less than 1 s after a loop",
+            Moment::LastOfSong => "less than 1 s after a moment near the end of a song",
+            Moment::TinyLoop => "less than 1 s after a loop below 1/8 of a beat",
+            Moment::Scratch => "less than 1 s after a scratch",
+            Moment::OnlySong => "less than 1 s after a moment with only one song in the room",
+            Moment::EchoTail => "less than 1 s after the tail of an echo",
+            Moment::InTheHeadphones => "less than 1 s after a moment with a song only in the headphones",
+            Moment::Any => Moment::Any.words(),
         }
     }
 }
@@ -115,30 +137,40 @@ impl Chunk {
         }
     }
 
-    pub fn turn(&mut self, at: f64, control: Control, value: f32) {
-        if self.then.knob(control) != value {
+    /// Says whether that was a new place.
+    pub fn turn(&mut self, at: f64, control: Control, value: f32) -> bool {
+        let new = self.then.knob(control) != value;
+        if new {
             self.add(at, Act::Turn(control, value));
             self.then.turn(control, value);
         }
+        new
     }
 
     /// A hand moves a knob or a slider for so long. It starts and ends softly and never goes quite evenly. The mixer gets
-    /// at most 100 places a second, and only new ones: a slider knows 1,024 of them.
-    pub fn hand(&mut self, dice: &mut Dice, at: f64, lasts: f64, control: Control, to: f32) {
+    /// at most 100 places a second, and only new ones: a slider knows 1,024 of them. Says when it came
+    /// to its last place, which can be a little before the hand is done.
+    pub fn hand(&mut self, dice: &mut Dice, at: f64, lasts: f64, control: Control, to: f32) -> f64 {
         let from = f64::from(self.then.knob(control));
         let (low, _, high) = control.range();
         let grain = f64::from(high - low) / 1023.0;
         let steps = (lasts * 100.0).floor().max(1.0) as usize;
+        let mut there = at;
         let (sway, turns) = (dice.between(-0.03, 0.03), dice.between(1.0, 3.0));
         for step in 1..steps {
             let x = step as f64 / steps as f64;
             let soft = x * x * (3.0 - 2.0 * x) + sway * (std::f64::consts::TAU * turns * x).sin() * x * (1.0 - x) * 4.0;
             let value = from + (f64::from(to) - from) * soft.clamp(0.0, 1.0);
             let value = (value / grain).round() * grain;
-            self.turn(at + lasts * x, control, (value as f32).clamp(low, high));
+            if self.turn(at + lasts * x, control, (value as f32).clamp(low, high)) {
+                there = at + lasts * x;
+            }
         }
-        self.turn(at + lasts, control, to);
+        if self.turn(at + lasts, control, to) {
+            there = at + lasts;
+        }
         self.until = self.until.max(at + lasts);
+        there
     }
 
     pub fn say(&mut self, at: f64, words: impl Into<String>) {

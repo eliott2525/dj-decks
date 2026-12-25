@@ -22,15 +22,24 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 pub const HELP: &str = "\
-sets replay FOLDER [--follow] [--json] [seed=7 minutes=120 trouble=random:6] [rate=48000] [block=128] [piece=256] [late=480]
+sets replay FOLDER [--follow] [--keep] [--json] [seed=7 minutes=120 trouble=random:6] [rate=48000] [block=128] [piece=256] [late=480]
   Plays again what `deck-mixer --save FOLDER` or `three/set.py` kept, and compares every number that the card got.
   --follow reads behind the programs while they still run, and gives the room on the disk back. The sound is gone then.
+  --keep leaves the sound there, also with --follow.
   With the words of its plan, a set is also compared with what the calculated decks play.
   The other numbers say how the mixer was started. A set knows them itself.";
 
 /// How long it waits when there is nothing to do, and how long nothing may come for a folder that no set belongs to.
 const NAP: Duration = Duration::from_millis(50);
 const QUIET: Duration = Duration::from_secs(30);
+
+/// Whether it reads behind programs that still run, and whether the room on the disk is given back then.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Follow {
+    No,
+    AndKeep,
+    AndGive,
+}
 
 /// Everything that was found.
 #[derive(Debug)]
@@ -106,17 +115,17 @@ impl Ear for Listens<'_> {
 }
 
 /// One folder of a mixer, without a set around it. While it is followed, it ends when nothing has come for 30 s.
-pub fn alone(folder: &Path, setup: Setup, follow: bool) -> Result<Report, String> {
+pub fn alone(folder: &Path, setup: Setup, follow: Follow) -> Result<Report, String> {
     let mut quiet = Instant::now();
     let mut life = loop {
-        match Life::open(folder, setup, follow)? {
+        match Life::open(folder, setup, follow == Follow::AndGive)? {
             Some(life) => break life,
-            None if follow && quiet.elapsed() < QUIET => std::thread::sleep(NAP),
+            None if follow != Follow::No && quiet.elapsed() < QUIET => std::thread::sleep(NAP),
             None => return Err(format!("'{}' has no files of a mixer", folder.display())),
         }
     };
     loop {
-        match life.step(!follow || quiet.elapsed() > QUIET, &mut ())? {
+        match life.step(follow == Follow::No || quiet.elapsed() > QUIET, &mut ())? {
             Step::Block => quiet = Instant::now(),
             Step::NotYet => std::thread::sleep(NAP),
             Step::End => return Ok(life.report),
@@ -124,7 +133,7 @@ pub fn alone(folder: &Path, setup: Setup, follow: bool) -> Result<Report, String
     }
 }
 
-fn set(folder: &Path, mut events: Events, words: &[String], follow: bool) -> Result<Found, String> {
+fn set(folder: &Path, mut events: Events, words: &[String], follow: Follow) -> Result<Found, String> {
     let begun = Instant::now();
     let whole = |name: &str| events.set[name].as_u64().ok_or_else(|| format!("the set doesn't say '{name}'"));
     let blocks =
@@ -140,7 +149,7 @@ fn set(folder: &Path, mut events: Events, words: &[String], follow: bool) -> Res
             events.read()?;
             // A mixer that ended before it said when its clock was at 0 was heard by nobody.
             let next = events.mixers.get(&number).cloned();
-            let ended = !follow || events.over || next.as_ref().is_some_and(|mixer| mixer.ends.is_some());
+            let ended = follow == Follow::No || events.over || next.as_ref().is_some_and(|mixer| mixer.ends.is_some());
             match next {
                 Some(mixer) if mixer.clock.is_some() || ended => {
                     let zero = moment(mixer.clock.unwrap_or(mixer.starts));
@@ -152,11 +161,11 @@ fn set(folder: &Path, mut events: Events, words: &[String], follow: bool) -> Res
         };
         let Some(mixer) = mixer else { break };
         let path = folder.join(&mixer.folder);
-        let life = Life::open(&path, setup, follow)?;
+        let life = Life::open(&path, setup, follow == Follow::AndGive)?;
         let mut life = life.ok_or_else(|| format!("'{}' has no files of a mixer", path.display()))?;
         events.tell(&mut judge, players.as_ref(), zero);
         judge.mixer_starts(zero);
-        let mut over = !follow;
+        let mut over = follow == Follow::No;
         loop {
             let mut bad = None;
             let step = life.step(
@@ -181,7 +190,7 @@ fn set(folder: &Path, mut events: Events, words: &[String], follow: bool) -> Res
         judge.mixer_ends(ends);
         lives.push((mixer.folder, setup, life.report));
     }
-    while !events.over && follow {
+    while !events.over && follow != Follow::No {
         std::thread::sleep(NAP);
         events.read()?;
     }
@@ -209,7 +218,7 @@ fn the_plan(words: &[String], kept: &Value) -> Result<Plan, String> {
 }
 
 /// Plays a folder again, whichever of the two kinds it is. `words` are the ones of the plan, or none.
-pub fn replay(folder: &Path, setup: Setup, words: &[String], follow: bool) -> Result<Found, String> {
+pub fn replay(folder: &Path, setup: Setup, words: &[String], follow: Follow) -> Result<Found, String> {
     let begun = Instant::now();
     loop {
         if let Some(events) = Events::open(folder)? {
@@ -227,7 +236,7 @@ pub fn replay(folder: &Path, setup: Setup, words: &[String], follow: bool) -> Re
                 took: begun.elapsed().as_secs_f64(),
             });
         }
-        if !follow || begun.elapsed() > QUIET {
+        if follow == Follow::No || begun.elapsed() > QUIET {
             return Err(format!("'{}' has neither 'events.jsonl' of a set nor 'desk' of a mixer", folder.display()));
         }
         std::thread::sleep(NAP);
@@ -329,12 +338,13 @@ impl Found {
 
 /// `sets replay ...`. Says whether everything was right, or `None` when nobody can say it.
 pub fn word(words: &[String]) -> Result<Option<bool>, String> {
-    let (mut folder, mut follow, mut as_json, mut setup) = (None, false, false, Setup::default());
+    let (mut folder, mut follow, mut keep, mut as_json, mut setup) = (None, false, false, false, Setup::default());
     let mut of_plan = Vec::new();
     for word in words {
         let bad = || format!("'replay' doesn't know '{word}'\n\n{HELP}");
         match word.split_once('=') {
             None if word == "--follow" => follow = true,
+            None if word == "--keep" => keep = true,
             None if word == "--json" => as_json = true,
             None if folder.is_none() && !word.starts_with("--") => folder = Some(PathBuf::from(word)),
             Some(("seed" | "minutes" | "trouble", _)) => of_plan.push(word.clone()),
@@ -351,6 +361,11 @@ pub fn word(words: &[String]) -> Result<Option<bool>, String> {
             _ => return Err(bad()),
         }
     }
+    let follow = match (follow, keep) {
+        (false, _) => Follow::No,
+        (true, true) => Follow::AndKeep,
+        (true, false) => Follow::AndGive,
+    };
     let found = replay(&folder.ok_or(HELP)?, setup, &of_plan, follow)?;
     if as_json {
         println!("{}", found.json());

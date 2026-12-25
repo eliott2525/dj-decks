@@ -194,6 +194,7 @@ impl Dj {
                     // Until then the DJ goes on, or waits when there was nothing more to do.
                     until = if struck { until.min(noticed) } else { noticed };
                     struck = true;
+                    self.fate.lost_its_moments();
                 }
             } else if let Some((at, act)) = acts.next() {
                 // What the DJ thinks is wrong from then on.
@@ -285,12 +286,13 @@ impl Dj {
         if let Some(deck) = &mut self.world.decks[place(on)] {
             deck.let_go_at(until);
         }
-        // It broke before the hand had moved at all.
+        // It broke before the hand had moved at all. A sum of two numbers can be off in its last digit.
         if at_once
-            && until > at
+            && until > at + 1e-6
             && let Some(life) = self.lives[place(on)].last_mut()
         {
-            life.steps.pop();
+            let never = life.steps.pop().map(|step| step.at);
+            self.diary.retain(|(when, words)| Some(*when) != never || !words.starts_with("Scratches"));
         }
         until
     }

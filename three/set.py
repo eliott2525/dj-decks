@@ -535,10 +535,11 @@ class Set:
 
 class Replay:
     """`sets replay`, which plays everything again that the mixer has kept, and compares every number that the card got. It
-    reads behind the programs while they run and gives the room on the disk back, or it begins when they have ended."""
+    reads behind the programs while they run and gives the room on the disk back, or it begins when they have ended.
+    With `keep` it reads behind them, and the sound stays."""
 
-    def __init__(self, folder, follow):
-        self.command = [SETS, "replay", folder, "--json"]
+    def __init__(self, folder, follow, keep=False):
+        self.command = [SETS, "replay", folder, "--json", *(["--keep"] if keep else [])]
         self.follow = follow
         self.program = self._start("--follow") if follow else None
 
@@ -573,6 +574,16 @@ def reports(one):
     return found
 
 
+def tapes(folder, to):
+    """Takes what every mixer got into a new folder. What the card got can be calculated again from it."""
+    os.makedirs(to)
+    for name in sorted(os.listdir(folder)):
+        if os.path.exists(os.path.join(folder, name, "desk")):
+            os.mkdir(os.path.join(to, name))
+            for file in ("a", "b", "desk", "turns"):
+                shutil.move(os.path.join(folder, name, file), os.path.join(to, name, file))
+
+
 def last_words(one):
     """The end of what the programs wrote into their logs, for a set that was stopped early."""
     for name in sorted(os.listdir(one.logs.folder)):
@@ -599,6 +610,7 @@ def main():
     parser.add_argument("--no-save", action="store_true", help="the mixer keeps nothing of what goes in and out")
     parser.add_argument("--no-replay", action="store_true", help="doesn't play again what the mixer has kept")
     parser.add_argument("--keep", help="keeps everything in a new folder. That is 5.4 GB for each hour")
+    parser.add_argument("--tapes", help="when something was wrong, the sound of the players goes into this new folder. Until then the set needs 5.4 GB for each hour")
     parser.add_argument("--json", help="writes the results as JSON")
     parser.add_argument("--events", help="copies plan.json, events.jsonl, samples.jsonl and reports.json into this new folder, also when something went wrong")
     options = parser.parse_args()
@@ -607,6 +619,8 @@ def main():
         return 0
     if bool(options.plan) != bool(options.sticks) or bool(options.plan) == bool(options.words):
         parser.error("it needs either the words of a plan, or --plan and --sticks")
+    if options.tapes and os.path.exists(options.tapes):
+        parser.error(f"'{options.tapes}' is there already")
     if not options.no_build:
         build()
     if options.keep:
@@ -633,7 +647,7 @@ def main():
             json.dump(plan, file)
         one = Set(plan, folder, sticks, options.mount, not options.no_save)
         print(f"The set begins. It lasts {verdict.clock(plan['seconds'])}, and {len(plan['failures'])} things fail in it.", flush=True)
-        replay = None if options.no_save or options.no_replay else Replay(folder, follow=not options.keep)
+        replay = None if options.no_save or options.no_replay else Replay(folder, follow=not options.keep, keep=bool(options.tapes))
         whole = one.play()
         if not whole:
             last_words(one)
@@ -648,6 +662,8 @@ def main():
         if replay:
             print("Now everything is played again.", flush=True)
             checks += replay.checks(verdict.Evening(plan, one.log.events))
+        if options.tapes and verdict.code(checks) == 1:
+            tapes(folder, options.tapes)
         print("\n" + verdict.table(failures) + "\n")
         for check in checks:
             word = "?" if check.right is None else "yes" if check.right else "NO"

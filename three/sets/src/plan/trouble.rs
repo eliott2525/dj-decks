@@ -304,15 +304,23 @@ impl Fate {
                     let what = real(kind, on);
                     // What fails on one player has to do only with the moments of its own deck.
                     let own = |deck: Channel| on_deck(what).is_none_or(|on| on == deck);
-                    let near = chunk.moments.iter().filter(|m| (m.0 - at).abs() < 1.0 && own(m.2));
-                    let near = near.min_by(|a, b| (a.0 - at).abs().total_cmp(&(b.0 - at).abs()));
+                    // What was still to come may never come now.
+                    let near = chunk.moments.iter().filter(|m| (0.0..1.0).contains(&(at - m.0)) && own(m.2));
+                    let near = near.max_by(|a, b| a.0.total_cmp(&b.0));
                     let moment = near.map_or(Moment::Any, |m| m.1);
-                    self.add(broken, at, lasts, what, moment.words());
+                    self.add(broken, at, lasts, what, moment.near());
                     self.random += pause(&mut self.dice, per_hour);
                 }
             }
             Trouble::Only(what) => self.look_for_one(now, chunk, broken, what),
             Trouble::Worst => self.look_for_worst(now, chunk, broken),
+        }
+    }
+
+    /// The DJ stops, so what comes by chance doesn't meet the moments any more that were planned.
+    pub fn lost_its_moments(&mut self) {
+        if matches!(self.trouble, Trouble::Random { .. }) {
+            self.queue.iter_mut().for_each(|f| f.moment = Moment::Any.words().into());
         }
     }
 
