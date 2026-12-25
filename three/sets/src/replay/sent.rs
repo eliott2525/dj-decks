@@ -711,18 +711,18 @@ impl Comparing {
         let after = |now_known: &Self| Some(now_known.play(&now_known.life, now, now, now + PIECE as u64, around)?.1);
         // The thread that reads the hands got no processor for more than 1 ms, just before a block was made. What the hand did
         // since then comes with the next block. A hand on the wheel says every 48 frames where it is, so one guess between two of these moments
-        // is enough. The block before is tried too, because its sound can be the same by chance, and then the one before that:
-        // with key lock, half of what the edge did is heard only two blocks later. A thread that slept for many
+        // is enough. The block before is tried too, because its sound can be the same by chance, and after the
+        // edge the one before that: with key lock, half of what it did is heard only two blocks later. A thread that slept for many
         // blocks is found block by block: the best guess is the one after which the most is right, and what is different later
         // has to be explained then.
         let seconds = begins + (frame + less) as f64 / f64::from(RATE);
-        let moves = self.life.steps.iter().any(|step| match step.what {
-            Do::Scratch(lasts, ..) | Do::Edge(lasts, ..) => (step.at..step.at + lasts + 0.05).contains(&seconds),
-            _ => false,
-        });
+        let lasts = |step: &Step, lasts: f64| (step.at..step.at + lasts + 0.05).contains(&seconds);
+        let edge = self.life.steps.iter().any(|step| matches!(step.what, Do::Edge(long, ..) if lasts(step, long)));
+        let moves =
+            edge || self.life.steps.iter().any(|step| matches!(step.what, Do::Scratch(long, ..) if lasts(step, long)));
         let mut best = (now - from + PIECE as u64 - 1, None);
         for (back, blocks) in [(0, 1), (1, 1), (1, 2), (2, 1), (2, 2), (2, 3)] {
-            if back == 2 && best.1.is_some() {
+            if back == 2 && (best.1.is_some() || !edge) {
                 break;
             }
             let number = now.saturating_sub(back * PIECE as u64);
