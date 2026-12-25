@@ -34,9 +34,11 @@ fn lie(folder: &Path) {
 fn only_new_and_changed_files_are_read_again() {
     let (folder, _, _) = filled("again", 6);
     let music = folder.join("music");
+    let mut home = Home::open(&folder.join("library")).unwrap();
+    // A file of a moment ago is read once more, and that is no news.
+    assert_eq!([(); 2].map(|()| home.look(&music).unwrap().changed), [true, false]);
     put(&folder, "music/text.mp3", b"no music");
     wait_until_old();
-    let mut home = Home::open(&folder.join("library")).unwrap();
     home.look(&music).unwrap();
     lie(&folder);
     let read = |home: &Home| -> Vec<usize> {

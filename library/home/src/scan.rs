@@ -173,7 +173,7 @@ impl Home {
         }
         // Files that are there, and the song in each. And the files that we didn't come to.
         let (mut seen, mut later): (HashMap<&Path, AudioId>, HashSet<&Path>) = Default::default();
-        let (mut fresh, mut saved) = (Vec::new(), Instant::now());
+        let (mut fresh, mut saved, mut same) = (Vec::new(), Instant::now(), 0);
         for (done, file) in music.iter().enumerate() {
             if stop.load(Ordering::Relaxed) {
                 later.extend(music[done..].iter().map(PathBuf::as_path));
@@ -200,11 +200,11 @@ impl Home {
             }
             fresh.push(Fresh { path: file.clone(), stamp: stamp.map(Stamp::when_old_enough), found });
             if saved.elapsed() > SAVE {
-                self.save_files(folder, &mut fresh, &mut scan.new)?;
+                same += self.save_files(folder, &mut fresh, &mut scan.new)?;
                 saved = Instant::now();
             }
         }
-        self.save_files(folder, &mut fresh, &mut scan.new)?;
+        same += self.save_files(folder, &mut fresh, &mut scan.new)?;
         if !scan.stopped {
             tell(music.len(), music.len());
         }
@@ -266,7 +266,7 @@ impl Home {
         }
         scan.gone = gone(&change)?;
         change.commit()?;
-        scan.changed = self.db.total_changes() != before;
+        scan.changed = self.db.total_changes() != before + same;
         Ok(scan)
     }
 
@@ -318,13 +318,14 @@ impl Home {
     }
 
     /// Saves what was read, and empties the list. Songs that nobody knew go into `new`.
+    /// Returns how many files say the same as before: only the time of the look is new there.
     fn save_files(
         &mut self,
         folder: Option<&Path>,
         fresh: &mut Vec<Fresh>,
         new: &mut Vec<AudioId>,
-    ) -> Result<(), Problem> {
-        let (decoder, today) = (self.decoder, today());
+    ) -> Result<u64, Problem> {
+        let (decoder, today, mut same) = (self.decoder, today(), 0);
         let change = self.write()?;
         if let Some(folder) = folder {
             let sql = "INSERT INTO folders (path, inode) VALUES (?, ?)
@@ -369,13 +370,15 @@ impl Home {
             }
             // It vanished while we looked. The next look decides.
             let Some(s) = stamp else { continue };
-            change
+            let written = change
                 .prepare_cached(
                     "INSERT INTO files (path, id, there, title, artist, album, genre, seconds, size, modified, entry,
                      inode) VALUES (?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                      ON CONFLICT (path) DO UPDATE SET there = 1, title = excluded.title, artist = excluded.artist,
                      album = excluded.album, genre = excluded.genre, seconds = excluded.seconds, size = excluded.size,
-                     modified = excluded.modified, entry = excluded.entry, inode = excluded.inode",
+                     modified = excluded.modified, entry = excluded.entry, inode = excluded.inode
+                     WHERE (there, title, artist, album, genre, seconds) IS NOT
+                     (1, excluded.title, excluded.artist, excluded.album, excluded.genre, excluded.seconds)",
                 )?
                 .execute(params![
                     name,
@@ -390,9 +393,15 @@ impl Home {
                     s.entry,
                     s.inode
                 ])?;
+            if written == 0 {
+                let sql = "UPDATE files SET size = ?, modified = ?, entry = ?, inode = ? WHERE path = ?";
+                let row = params![s.size, s.modified, s.entry, s.inode, name];
+                same += change.prepare_cached(sql)?.execute(row)? as u64;
+            }
             tags_of_the_first(&change, now.id)?;
         }
-        Ok(change.commit()?)
+        change.commit()?;
+        Ok(same)
     }
 }
 
@@ -407,7 +416,8 @@ fn tags_of_the_first(change: &Connection, id: AudioId) -> rusqlite::Result<()> {
     change
         .prepare_cached(&format!(
             "UPDATE songs SET (title, artist, album, genre, seconds) = (SELECT title, artist, album, genre, seconds {first})
-             WHERE id = ?1 AND EXISTS (SELECT 1 {first})"
+             WHERE id = ?1 AND EXISTS (SELECT 1 {first})
+             AND (title, artist, album, genre, seconds) IS NOT (SELECT title, artist, album, genre, seconds {first})"
         ))?
         .execute([id.0])
         .map(drop)
