@@ -67,9 +67,11 @@ A part makes its own elements, in its own place, and never touches those of anot
 
 **What changed: `app.on(what, fn)`**
 
-`songs`, `song` (id), `playlists`, `open`, `view`, `decks` (another song on a deck), `loading` (deck), `state` (30 times a second, with the time of the question), `stale`, `frame` (each picture), `wave` (id), `cover` (id), `hearing`, `progress`, `listening`, `ready` (once, after the first list), `closing`. A part that still has something to save calls `app.change` in `closing`, before it returns.
+`songs`, `song` (id), `playlists`, `open`, `view`, `decks` (another song on a deck), `state` (30 times a second, with the time of the question), `stale`, `frame` (each picture), `wave` (id), `cover` (id), `hearing`, `progress`, `listening`, `ready` (once, after the first list), `closing`. A part that still has something to save calls `app.change` in `closing`, before it returns.
 
 The core says by itself that the decks don't answer, that a song didn't load and that a change wasn't saved. No other part repeats it.
+
+`load` and `loaded`: a song was asked for, and it is on the deck or didn't come. Both give the same `{deck, id, error}`.
 
 ## Agreed, and not in the program yet
 
