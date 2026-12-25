@@ -25,7 +25,7 @@ fn steps(speed: f64) -> Vec<Step> {
         ("cue held", vec![press("cueDown", Value::Null)]),
         ("cue let go", vec![press("cueUp", Value::Null)]),
         ("play", vec![press("play", Value::Null)]),
-        ("play, pause, play", vec![press("play", Value::Null), press("play", Value::Null), press("play", Value::Null)]),
+        ("pause and play at once", vec![press("play", Value::Null), press("play", Value::Null)]),
         ("tempo to the other end", vec![press("tempo", json!(-speed))]),
         ("tempo back", vec![press("tempo", json!(speed))]),
         ("tempo to 0", vec![press("tempo", json!(0.0))]),
@@ -100,22 +100,25 @@ fn note(speed: f64, lock: bool) -> Trial {
     t
 }
 
-/// How loud a step is that nobody expects in a room full of people: about a hundredth of the music.
-const HEARD: f64 = -40.0;
+/// How loud a step is that nobody expects in a room full of people: a thousandth of the music.
+const HEARD: f64 = -60.0;
 
 #[test]
 fn c1_no_press_and_no_control_clicks_at_any_speed() {
     let speeds = [-0.16, -0.06, 0.0, 0.03, 0.06, 0.16];
     let rounds = seeds(2);
+    let silent = AtomicU64::new(0);
     let mut all: Vec<(f64, String)> = thread::scope(|scope| {
         let work = speeds.into_iter().flat_map(|speed| [false, true].map(|lock| (speed, lock)));
         let work = work.map(|(speed, lock)| {
+            let silent = &silent;
             scope.spawn(move || {
                 let mut found = Vec::new();
                 for round in 0..rounds {
                     let mut t = note(speed, lock);
-                    t.run(0.0041 * round as f64);
-                    let mut before = vec![0.0; 400];
+                    // The end of this is measured with the first step.
+                    let mut before = t.run(0.05 + 0.0041 * round as f64).swap_remove(0);
+                    before.drain(..before.len() - 400);
                     for (number, (name, presses)) in steps(speed).into_iter().enumerate() {
                         for (op, args) in presses {
                             t.ask(op, args).unwrap();
@@ -125,6 +128,9 @@ fn c1_no_press_and_no_control_clicks_at_any_speed() {
                         let ms = (at as f64 - 400.0) / 48.0;
                         let lock = if lock { ", key lock" } else { "" };
                         let line = format!("{name} (step {number}) at {:+.0}%{lock}, {ms:.1} ms later", speed * 100.0);
+                        if loudest(&before) < 0.01 {
+                            silent.fetch_add(1, Ordering::Relaxed);
+                        }
                         found.push((loud, line));
                         before.drain(..before.len() - 400);
                     }
@@ -141,6 +147,10 @@ fn c1_no_press_and_no_control_clicks_at_any_speed() {
     let wrong: Vec<_> =
         all.iter().filter(|(loud, _)| *loud > HEARD).map(|(loud, line)| format!("{loud:.1} {line}")).collect();
     assert!(wrong.is_empty(), "{} clicks:\n{}", wrong.len(), wrong.join("\n"));
+    // A pause, a closed fader and the like. In silence nothing can click.
+    let silent = silent.into_inner();
+    println!("{silent} of them in silence");
+    assert!(silent * 4 < all.len() as u64, "{silent} of {} in silence", all.len());
 }
 
 /// Both decks, and hands that never wait for the end of anything.
@@ -167,7 +177,8 @@ fn hands(seed: u64) -> (f64, String) {
     t.turn("fader", 1, 0.5);
     let mut worst = (-200.0, String::new());
     let mut log: Vec<(usize, String)> = Vec::new();
-    let mut heard = vec![0.0; 400];
+    let mut heard = t.run(0.05).swap_remove(0);
+    heard.drain(..heard.len() - 400);
     let mut made = 0;
     for _ in 0..900 {
         if dice.next(4) == 0 {

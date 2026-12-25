@@ -157,6 +157,14 @@ impl Evening {
         self.answer(number).unwrap()["decks"][deck].clone()
     }
 
+    /// Waits for the part of the song that this test plays. A deck that stands still may be sent past what is ready, and
+    /// then it is silent until the file has caught up.
+    fn decoded(&mut self, deck: usize) {
+        while self.deck(deck)["decoded"].as_f64().is_some_and(|ready| ready < 40.0) {
+            thread::sleep(Duration::from_millis(2));
+        }
+    }
+
     /// Which song this deck's outputs play. `None` in silence. Half of a number leaves the mixer.
     fn heard(&self, deck: usize) -> Option<usize> {
         self.rack.pass(0.06);
@@ -224,6 +232,7 @@ fn b1_the_last_wish_is_on_the_screen_and_in_the_speaker() {
                 let number = evening.press(deck, "cueUp");
                 evening.answer(number).unwrap();
                 evening.rack.pass(0.06);
+                evening.decoded(deck);
                 let state = evening.deck(deck);
                 assert_eq!(state["id"].as_str().map(|id| id.parse().unwrap()), on, "seed {seed}, round {round}");
                 let playing = state["state"] == "playing";
