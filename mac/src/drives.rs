@@ -183,6 +183,14 @@ impl Sticks {
         Self(Arc::new(Shared { dir: dir.into(), known: Mutex::default(), there: Mutex::new(there) }))
     }
 
+    /// These, in this order, with the numbers from 0.
+    #[cfg(test)]
+    pub fn test(dir: &Path, drives: Vec<Drive>) -> Self {
+        let sticks = Self::new(dir);
+        *sticks.0.known.lock().unwrap() = drives;
+        sticks
+    }
+
     /// Those that are in now.
     pub fn look(&self) -> Result<Value, String> {
         let mut there = self.0.there.lock().unwrap();

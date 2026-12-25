@@ -95,7 +95,7 @@ impl Exports {
 
         tell(At { stage: "Getting ready", ..At::default() });
         let mut choices = Choices::read(&self.dir);
-        let id = before.stick;
+        let mut id = before.stick;
         let wish = Wish {
             playlists: tracks.playlists.clone(),
             repair_files: choices.doubt(id),
@@ -103,9 +103,6 @@ impl Exports {
             may_go: Some(seen.going.clone()),
             ..Wish::default()
         };
-        // Which songs the owner wants on it, also when this copy doesn't end.
-        choices.set(before.stick, &args["chosen"]);
-
         let ready = place.drive.ready().map_err(|why| if self.is_there(place) { why } else { gone(title, place) })?;
         if stop.load(Ordering::Relaxed) {
             return Ok(json!({"stopped": true}));
@@ -121,6 +118,7 @@ impl Exports {
                     let empty = Library { stick, number: 1, decoder: now.pack.library.decoder, ..Library::default() };
                     decks_store::publish(&ready, &empty)
                         .map_err(|why| self.trouble(place, in_parts, &why.to_string()))?;
+                    id = stick;
                 }
             }
             Ok(_) | Err(decks_store::Problem::Nothing | decks_store::Problem::Damaged(_)) => {
@@ -129,6 +127,8 @@ impl Exports {
             Err(why) => return Err(self.trouble(place, in_parts, &why.to_string())),
         }
 
+        // Also when this copy doesn't end, so that the next one goes on with the same playlists.
+        choices.set(id, &args["chosen"]);
         let mut heard = Heard { new: 0, lost: place.lost };
         let wrote = write_stick(&mut home, ready, &wish, stop, &mut |step| {
             if let Now::Took(took) = &step {
@@ -218,6 +218,9 @@ impl Exports {
             };
         }
         let why = why.replace("The stick", &format!("“{title}”"));
+        if why.contains("Nothing was written") {
+            return why;
+        }
         format!("{why} Take it out, put it in again, and copy again. If this comes back, use another stick.")
     }
 }
@@ -557,11 +560,13 @@ impl<'a> From<&Now<'a>> for At<'a> {
     }
 }
 
-/// At most ten in a second, and each stage at once.
+/// So long between two updates of one stage. A test sees each of them.
+const PAUSE: Duration = Duration::from_millis(if cfg!(test) { 0 } else { 100 });
+
 fn seldom(send: &mut dyn FnMut(Value)) -> impl FnMut(At) {
     let mut last: Option<(Instant, String)> = None;
     move |At { stage, done, total, name, bytes, of }| {
-        if last.as_ref().is_none_or(|(time, old)| old != stage || time.elapsed() >= Duration::from_millis(100)) {
+        if last.as_ref().is_none_or(|(time, old)| old != stage || time.elapsed() >= PAUSE) {
             send(json!({"stage": stage, "done": done, "total": total, "name": name, "bytes": bytes, "of": of}));
             last = Some((Instant::now(), stage.into()));
         }
