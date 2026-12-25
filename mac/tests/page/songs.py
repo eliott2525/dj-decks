@@ -611,11 +611,11 @@ def test_the_place_in_each_playlist_is_kept(page):
 
 # ---------- thousands ----------
 
-# The work for one picture while the list goes by: the rows, and what all parts draw. In milliseconds.
+# The work for one picture while the list goes by, in milliseconds: the rows with their layout, and what all parts draw.
 SCROLL = '''async ([step, pictures]) => {
   const list = document.querySelector('#list'), rows = list.onscroll, work = []
   let spent = 0
-  list.onscroll = event => { const start = performance.now(); rows(event); spent += performance.now() - start }
+  list.onscroll = event => { const start = performance.now(); rows(event); list.scrollHeight; spent += performance.now() - start }
   frameTimes.length = 0
   for (let n = 0; n < pictures; n++) {
     list.scrollTop += step
