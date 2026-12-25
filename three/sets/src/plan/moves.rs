@@ -507,6 +507,18 @@ impl Dj {
         let deck = self.deck(main);
         let real = 60.0 / deck.heard_bpm();
         let left = deck.left() / real;
+        if !self.can_load(main) && deck.looping.is_none() && deck.beat() > 100.0 {
+            // Its stick is gone, so nothing else can come on this deck for a long time. The song plays once more.
+            let mut at = now;
+            let many = ((deck.beat() / 64.0) as usize).min(5);
+            c.say(at + 0.1, format!("{} is nearly over, and there is no stick: jumps far back", self.song_name(main)));
+            for _ in 0..many {
+                at += self.dice.between(0.1, 0.3);
+                c.press(at, main, Do::Jump(-64.0), &self.songs);
+            }
+            c.wait_until(at + 2.0);
+            return c;
+        }
         if left < 9.0 || self.dice.chance(0.25) {
             let at = now + self.dice.between(0.05, 0.3);
             c.press(at, main, Do::Jump(-64.0), &self.songs);

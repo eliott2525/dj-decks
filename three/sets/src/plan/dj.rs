@@ -191,7 +191,8 @@ impl Dj {
             if failure <= act {
                 let failure = self.fate.queue.remove(0);
                 if let Some(noticed) = self.fail(failure, &loads) {
-                    until = until.min(noticed);
+                    // Until then the DJ goes on, or waits when there was nothing more to do.
+                    until = if struck { until.min(noticed) } else { noticed };
                     struck = true;
                 }
             } else if let Some((at, act)) = acts.next() {
