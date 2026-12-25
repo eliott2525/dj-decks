@@ -137,7 +137,7 @@ It speaks at each change of a button, a switch or `TIME`, at each new request, e
 
 It can't answer, so the board never knows whether it is there. Three things keep the picture right anyway:
 
-- A byte goes out in 6 µs between everything else, at 1.4 MHz. A look may come in the middle of it, and then the wires to the display stand still until the converters are done. The display could follow 10 MHz ([SSD1309](https://www.hpinfotech.ro/SSD1309.pdf), p. 55). Slower is safer over 20 cm of cable.
+- A byte goes out in 6 µs between everything else, at 1.4 MHz. A look may come in the middle of it, and then the wires to the display stand still until the converters are done. The display could follow 10 MHz ([SSD1309](https://www.hpinfotech.ro/SSD1309.pdf), p. 56). Slower is safer over 20 cm of cable.
 - After each message its select wire goes up, and it should begin to count bits from the first one again. So a spark on the clock can spoil one strip of the picture, but not what comes behind it. Its data sheet doesn't say this in words. To be tried with a real one: a clock too many must be gone within a second.
 - Every second it gets its settings, its brightness and the whole picture again. So a display that lost its power for a moment is right again within a second. The word that switches it off is only sent once, at the start, and it gets no new reset, because it would go dark each time.
 

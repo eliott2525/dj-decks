@@ -70,7 +70,7 @@ const HALF: u32 = MHZ / 2;
 const LIGHT_HALF: u32 = MHZ / 10;
 
 /// Half a clock of the display: at least 0.25 µs. With the steps in between, the clock is 1.4 MHz, and one byte takes 6 µs.
-/// Its chip can follow 10 MHz (SSD1309 data sheet p. 55), but there are 20 cm of cable and a level shifter in between.
+/// Its chip can follow 10 MHz (SSD1309 data sheet p. 56), but there are 20 cm of cable and a level shifter in between.
 const DISPLAY_HALF: u32 = MHZ.div_ceil(4);
 
 const SELECT: u32 = 1 << gp(Use::Select);

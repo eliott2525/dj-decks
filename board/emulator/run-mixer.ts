@@ -116,7 +116,7 @@ chip.gpio[LIGHTS_LATCH].addListener((now: number) => {
 /** What an eye sees. */
 const shine = () => (chip.gpio[LIGHTS_OFF].value === 0 ? lit : 0n)
 
-// The display: an SSD1309 with four wires (data sheet p. 17, 28 and 55). It takes a bit when the clock rises, and with the
+// The display: an SSD1309 with four wires (data sheet p. 17, 28 and 56). It takes a bit when the clock rises, and with the
 // eighth it looks whether they were dots or a word. Only when nobody selects it, it begins to count from the first bit again:
 // that is what we expect, the data sheet doesn't say it. It says so for a reset (p. 23), and this one leaves that out, because
 // then nothing here would show what the selecting is for.
@@ -386,7 +386,7 @@ await Bun.write(out, [
 ].join('\n'))
 await Bun.write(`${out}.display`, pictures.join('\n'))
 
-// The display could follow 10 MHz (data sheet p. 55), but over the cable each step gets 0.25 µs, also when a look comes in
+// The display could follow 10 MHz (data sheet p. 56), but over the cable each step gets 0.25 µs, also when a look comes in
 // between. The emulator is up to 10 ns off.
 if (fastest.clock < 490 || Object.values(fastest).some((ns) => ns < 240)) throw new Error(`too fast for the display: ${JSON.stringify(fastest)}`)
 // One was cut by the hang, and one has the bit of the spark.
