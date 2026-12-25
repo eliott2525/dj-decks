@@ -122,8 +122,8 @@ fn a_busy_computer_explains_what_it_did() {
     }
     println!("{holes} holes, {gave_up} lives that nobody can explain to their end");
     assert!(holes > 300);
-    // Where a hole was while the cable was out can't be seen.
-    assert!(gave_up <= 2, "{gave_up}");
+    // Where a hole was while the cable was out can't be seen in the pieces, but somebody has seen when the processor stood still.
+    assert_eq!(gave_up, 0);
     assert_eq!(wrong, 0);
 }
 
@@ -263,4 +263,29 @@ fn a_hand_that_was_read_too_late_is_found_out() {
         assert_eq!(first, Some(wrong * PIECE as u64 + 100), "seed {seed}");
     }
     assert!(late > 5, "{late}");
+}
+
+/// The mixer was started later than the player, so the first pieces never came.
+#[test]
+fn a_life_without_its_beginning_is_compared_when_that_can_be_done() {
+    for seed in 0..4 {
+        let mut plan = plan(seed, 20.0);
+        let life = &mut plan.lives[0][0];
+        let step = |at, what| Step { at: life.at + at, what };
+        life.steps = vec![step(0.5, Do::Play), step(5.0, Do::Scratch(6.0, 200.0, 2.0)), step(13.0, Do::Play)];
+        let mut pieces = player(&plan, &plan.lives[0][0], &mut Dice::new(seed), 0.0);
+        // Once before anything was heard, and once in the middle of the sound.
+        let missing = [50, 400][seed as usize % 2];
+        pieces.drain(..missing);
+        let sent = compare(&plan, &pieces);
+        println!("seed {seed}: {sent:?}");
+        assert_eq!((sent.right(), sent.lost.len()), (Some(true), 1), "seed {seed}");
+        assert_eq!((sent.same, sent.frames), (sent.arrived, sent.arrived), "seed {seed}");
+        let at = (pieces.len() / 2..).find(|at| pieces[*at].2[77][0].abs() > 0.01).unwrap();
+        pieces[at].2[77][0] = f32::from_bits(pieces[at].2[77][0].to_bits() ^ 1);
+        assert_eq!(compare(&plan, &pieces).first.map(|first| first.frame), Some(pieces[at].0 + 77), "seed {seed}");
+        // Whoever plays something else from the beginning on isn't right either.
+        pieces.iter_mut().for_each(|piece| piece.2.fill([0.5, -0.5]));
+        assert_ne!(compare(&plan, &pieces).right(), Some(true), "seed {seed}");
+    }
 }
