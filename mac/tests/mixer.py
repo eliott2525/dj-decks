@@ -187,6 +187,45 @@ async def hands(page, folder):
     await page.keyboard.press('Escape')
     print('Echo and reverb: the first press is heard, and a hand that turned the amount down is left alone')
 
+    # An output that is opened again while its question is on the screen. The old question must not count for it.
+    await page.locator('.goes').click()
+    await page.locator('.plays [data-to=split]').click()
+    await expect(page.locator('.sure')).to_be_visible()
+    await page.evaluate('pretend.desk.output.opened += 1')
+    await expect(page.locator('.sure')).to_be_hidden()
+    await expect(page.locator('.news')).to_have_text('The output has changed. Choose again what it plays.')
+    assert not await asked(page, 'mixListen')
+    # The same sheet closes with its own button, and with a press anywhere else. That press still counts.
+    await page.locator('.goes').click()
+    await expect(page.locator('.sheet.out')).to_be_hidden()
+    await page.locator('.goes').click()
+    await named(page, 'Headphones, deck A').click()
+    await expect(page.locator('.sheet.out')).to_be_visible()
+    assert await page.evaluate('pretend.desk.controls.cue') == [1, 1]
+    await page.keyboard.press('Escape')
+    await named(page, 'Headphones, deck A').click()
+    print('A question that belongs to an output from before goes away, and nothing is sent')
+
+    # In every window that is allowed, nothing in the top bar lies on something else.
+    await page.evaluate('pretend.desk.late = 1234')
+    for view in ['one', 'music', 'two']:
+        await page.evaluate('view => app.show(view)', view)
+        for width in range(960, 1800, 60):
+            await page.set_viewport_size({'width': width, 'height': 560})
+            await page.wait_for_timeout(40)
+            over = await page.evaluate("""() => {
+                const box = element => element.getBoundingClientRect()
+                const parts = [...document.querySelector('.sound').children, document.getElementById('screens')].filter(one => box(one).width)
+                return Math.max(...parts.slice(1).map((one, n) => box(parts[n]).right - box(one).left))
+            }""")
+            assert over <= 0, (view, width, over)
+            if view != 'music':
+                assert (await named(page, 'Volume, deck A').bounding_box())['height'] >= 80, (view, width)
+    await page.set_viewport_size({'width': 1440, 'height': 900})
+    await page.evaluate('pretend.desk.late = 0')
+    await asked(page)
+    print('From 960 to 1,780 pixels, in all three screens, the top bar has room for everything')
+
     # Another screen changes nothing of what goes out, also with a hand on a control.
     await drag(page, 'Main volume', 0, -30)
     before = await page.evaluate('JSON.stringify(pretend.desk.controls) + pretend.desk.listen')

@@ -362,7 +362,7 @@ app.part('mixer', () => {
     effect('echo', 'Echo', echoAmount, echoBeats, beats, box => {
       const row = app.element('<div class="seg beats" role="group" aria-label="Beats between two echoes"></div>', box)
       for (const value of [1 / 16, 1 / 8, 1 / 4, 1 / 2, 3 / 4, 1, 2, 4]) {
-        const one = app.element(`<button aria-label="An echo each ${beats(value)} beat">${beats(value)}</button>`, row)
+        const one = app.element(`<button aria-label="An echo each ${beats(value)} beat${value > 1 ? 's' : ''}">${beats(value)}</button>`, row)
         echoBeats.face(at => mark(one, 'aria-pressed', Math.abs(at - value) < .001))
         button(one, () => echoBeats.move(value))
       }
@@ -517,12 +517,13 @@ app.part('mixer', () => {
       if (keys) rows[0].row.focus()
     })
 
+    const opening = () => choosing && now() - since < 10000
     const cued = () => [0, 1].filter(deck => deckControls[deck].cue.at >= .5)
     const names = decks => decks.length > 1 ? 'Decks A and B are' : `Deck ${NAMES[decks[0]]} is`
 
     // What goes out, for the button and in one sentence. `loud` is for what must not be missed.
     function words() {
-      if (choosing && now() - since < 10000) return { title: choosing, small: 'Opening…', rule: '' }
+      if (opening()) return { title: choosing, small: 'Opening…', rule: '' }
       if (!state) return { title: 'Sound', small: 'Opening…', rule: '' }
       if (app.stale) return { title: 'No answer', small: 'This may be old', loud: true,
         rule: 'The decks don’t answer. What you see may be old. If it stays like this, quit Decks and open it again.' }
@@ -534,7 +535,7 @@ app.part('mixer', () => {
       const plug = ' Choose Room before you unplug or plug in anything.'
       const silent = !blend.at && !state.decks.some((deck, n) => deck?.busy && cued().includes(n))
       if (listen === 'phones') return { title, small: silent ? 'Headphones, silent now' : 'Headphones, no room', loud: true,
-        rule: (silent ? 'It is silent: no deck with the headphones button plays.' : 'Everyone on this output hears the headphones mix.') + plug }
+        rule: (silent ? 'It is silent: no deck that you cue is playing.' : 'Everyone on this output hears the headphones mix.') + plug }
       if (listen === 'split') return { title, small: 'Left cue, right room', loud: true,
         rule: 'Speakers on this output play both.' + plug }
       if (listen === 'separate') return { title, small: 'Room 1–2, phones 3–4', rule: '' }
@@ -545,8 +546,8 @@ app.part('mixer', () => {
     // Everything in the button and the sheet, only when something of it is new.
     function draw() {
       if (wanted && (wanted.on !== state?.output?.opened || state.output.alone)) {
-        // Another output plays, or the same one was opened again.
-        if (!state?.output?.alone) news ||= 'The output has changed. Choose again what it plays.'
+        // Another output plays, or the same one was opened again. A lost one has more to say.
+        if (state?.output && !state.output.alone) news ||= 'The output has changed. Choose again what it plays.'
         wanted = null
       }
       const { title, small, loud = false, rule: sentence } = words(), output = state?.output ?? null
@@ -619,7 +620,10 @@ app.part('mixer', () => {
       draw()
     })
     let stale = false
-    app.on('frame', () => { if (stale !== !!app.stale) { stale = !!app.stale; draw() } })
+    app.on('frame', () => {
+      const is = !!app.stale && !opening()
+      if (stale !== is) { stale = is; draw() }
+    })
 
     return {
       late: opener.children[1],
