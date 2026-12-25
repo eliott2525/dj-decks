@@ -17,7 +17,7 @@ const waves = (() => {
   // it is drawn taller.
   const MANY = 50
   // When a pixel stands for more columns than this, each one is a bar of its own. The shape would have only spikes then,
-  // and those take a browser ten times as long.
+  // and those took five times as long in WebKit, and ten times in Chromium.
   const SPIKES = 2
   const levels = new WeakMap()
 
