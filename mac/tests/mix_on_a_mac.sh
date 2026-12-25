@@ -73,9 +73,10 @@ measure() {
     sleep 20
     at end
     two=$(said mix)
-    # The page writes once a second.
-    sleep 1.5
-    said lates | tee -a "$round"
+    # The page writes once a second. gaps.py says no when its lines are older than the end.
+    sleep 2.5
+    cp "$library" "$work/copy.sqlite" && sqlite3 "$work/copy.sqlite" "SELECT name FROM own_lists WHERE gone = 0 AND
+        (name LIKE 'gaps% when=%' OR name LIKE 'recent now=%' OR name LIKE 'lates now=%')" | tee -a "$round"
 }
 
 "$work/control" > "$work/one.txt" &
@@ -139,7 +140,7 @@ tail -qn 1 "$work/one.txt" "$work/two.txt"
 # How much the pictures cost, so that a late block can be told from one of the app.
 for _ in 1 2 3; do screencapture -x "$to/mix.png"; sleep 2; done
 three=$(said mix)
-echo "MEASURED: three pictures of the screen made $(($(of gaps "$three") - $(of gaps "$two"))) blocks late. $(said lates)"
+echo "MEASURED: three pictures of the screen made $(($(of gaps "$three") - $(of gaps "$two"))) blocks late."
 
 osascript -e 'tell application "Decks" to quit'
 for _ in $(seq 20); do alive || break; sleep 0.5; done

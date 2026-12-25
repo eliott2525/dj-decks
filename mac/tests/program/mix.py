@@ -1,5 +1,10 @@
 """The new window plays two songs through the real program, and what comes out is measured."""
+import sys
+
 from session import MAC, expect, near, run
+
+sys.path.append(str(MAC / 'tests'))
+from gaps import page
 
 
 async def test_transition(s):
@@ -28,7 +33,7 @@ async def test_transition(s):
 
 async def test_the_hands_and_words_of_the_mac(s):
     """A Mac can't run Playwright, so mix_on_a_mac.sh asks this page where its controls are, and pulls at them."""
-    await s.page.evaluate('() => { ' + (MAC / 'tests/mix_on_a_mac.js').read_text() + ' }')
+    await s.page.evaluate('() => { window.reportEvery = 250; ' + (MAC / 'tests/mix_on_a_mac.js').read_text() + ' }')
 
     async def said(first):
         names = await s.page.evaluate('app.playlists.map(one => one.name)')
@@ -46,17 +51,27 @@ async def test_the_hands_and_words_of_the_mac(s):
     await s.page.wait_for_timeout(2500)
     told = await said('mix')
     print('       ', told)
-    lates = await said('lates')
-    print('       ', lates)
-    # gaps.py reads this line. Each gap has to stand in it.
-    gaps = [] if lates['when'] == 'never' else [gap.split(',') for gap in lates['when'].split(';')]
-    assert sum(int(count) for _, _, count, _ in gaps) == int(lates['all'])
-    assert all(0 < float(share) for share in lates['recent'].split(',')[-2:])
-    assert lates['slowest'].count(',') == 5 and lates['slowest'].split(',')[1] == 'decks'
     # How many gaps there are says something only on a Mac.
     assert told['playing'] == '2' and told['ear'] == '1' and told['gaps'].isdigit() and int(told['blocks']) > 100
     assert float(told['volume']) > .2 and float(told['low']) < -.3 and float(told['filter']) > .3
     assert float(told['room']) > .05 and float(told['phones']) > .05
+
+    # The lines for gaps.py, after 20 looks and with more gaps than one name can hold. The library refuses a name with more
+    # than 200 letters, and then the page would be silent.
+    await s.page.evaluate('''() => {
+        const real = app.state.times
+        for (let n = 1; n <= 30; n++) {
+            app.state.times = { ...real, whilePlaying: real.whilePlaying + n * 10, last: { why: 'readyTooLate', ago: n, ms: 12.34 } }
+            app.tell('state', 0)
+        }
+        app.state.times = real
+    }''')
+    await s.until('app.playlists.some(one => one.name.startsWith("recent now=") && one.name.split(",").length === 20)')
+    now = await s.page.evaluate('Date.now() / 1000')
+    await s.page.wait_for_timeout(1500)
+    gaps, recent = page(await s.page.evaluate('app.playlists.map(one => one.name)'), since=now)
+    print(f'        {len(gaps)} gaps in the lines, and {len(recent)} looks')
+    assert len([gap for gap in gaps if gap['ms'] == 12.34]) == 30 and len(recent) == 20
     await s.quit()
 
 

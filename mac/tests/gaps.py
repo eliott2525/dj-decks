@@ -5,7 +5,7 @@
     python3 tests/gaps.py                                      tests the verdicts
 
 A round is a file with a line "at NAME TIME" for each action of the hand, for "quiet", when the hands rest, and for "end",
-and with the line "lates ..." that the page said last (mix_on_a_mac.js).
+and with the lines "gaps0 ...", "recent ..." and "lates ..." that the page said last (mix_on_a_mac.js).
 
 GitHub's Mac loses blocks in every program: in run 51725087698, two that only did a sum of 0.13 ms lost 9 and 5 of them in
 two minutes, and the app 7. So the app is measured beside two such programs (control.c). A round is red in two cases:
@@ -80,11 +80,23 @@ def control(path):
 def a_round(path, controls):
     lines = open(path).read().splitlines()
     times = [(name, float(at)) for line in lines if line.startswith('at ') for name, at in [line.split()[1:]]]
-    said = dict(word.split('=', 1) for line in lines if line.startswith('lates ') for word in line.split()[1:] if '=' in word)
-    gaps = [] if said.get('when', 'never') == 'never' else [lost(*gap.split(',')) for gap in said['when'].split(';')]
-    assert count(gaps) == int(said['all']), f'the page counted {said["all"]} gaps and named {count(gaps)}'
-    return {'start': times[0][1], 'end': dict(times)['end'], 'quiet': dict(times)['quiet'], 'actions': times[:-2],
-            'app': gaps, 'controls': controls, 'recent': [float(n) for n in said.get('recent', '').split(',') if n]}
+    end = dict(times)['end']
+    gaps, recent = page(lines, end)
+    return {'start': times[0][1], 'end': end, 'quiet': dict(times)['quiet'], 'actions': times[:-2],
+            'app': gaps, 'controls': controls, 'recent': recent}
+
+
+def page(lines, since=0):
+    """What the page said. In run 51729364181 its line had stopped 20 seconds before, and the verdict was green. So lines
+    from before the end of the round, or with a gap missing, are no answer."""
+    said = {line.split()[0]: dict(word.split('=', 1) for word in line.split()[1:]) for line in lines if '=' in line}
+    for name in ['lates', 'recent']:
+        assert name in said, f'the page never said "{name}"'
+        assert float(said[name]['now']) >= since, f'the line "{name}" stopped {since - float(said[name]["now"]):.1f} seconds before the end'
+    gaps = [lost(*gap.split(',')) for name in said if name.startswith('gaps') for gap in said[name]['when'].split(';')]
+    # A gap of the last moment can stand there before it is counted.
+    assert count(gaps) >= int(said['lates']['all']), f'the page counted {said["lates"]["all"]} gaps and named only {count(gaps)}'
+    return sorted(gaps, key=lambda gap: gap['at']), [float(n) for n in said['recent']['recent'].split(',')]
 
 
 def test():
@@ -123,12 +135,20 @@ def test():
         lost_by = control(write('control', 'gap 105.250 tookTooLong 1 6.21\nend 900 blocks\n'))
         assert lost_by == [{'at': 105.25, 'why': 'tookTooLong', 'count': 1, 'ms': 6.21}]
         told = a_round(write('round', 'at volume 101.0\nat low 104.5\nat quiet 110\nat end 130\n'
-                             'lates all=3 when=105.001,leftOut,2,0.61;99.5,readyTooLate,1,0.2 recent=0.1,0.32 slowest=2,decks,1,1,mixer,0\n'), [lost_by, []])
+                             'gaps0 when=99.5,readyTooLate,1,0.2;105.001,leftOut,2,0.61\nrecent now=131 recent=0.1,0.32\n'
+                             'lates now=131.2 all=3 slowest=2,decks,1,1,mixer,0\n'), [lost_by, []])
         assert (told['start'], told['quiet'], told['end'], told['recent']) == (101, 110, 130, [.1, .32])
-        assert told['actions'] == [('volume', 101), ('low', 104.5)] and [gap['count'] for gap in told['app']] == [2, 1]
+        assert told['actions'] == [('volume', 101), ('low', 104.5)] and [gap['count'] for gap in told['app']] == [1, 2]
         assert look(told)[1] == {'low'} and say(told) == 'again'
-        told = a_round(write('quiet', 'at volume 101.0\nat quiet 110\nat end 130\nlates all=0 when=never recent=0.1 slowest=none\n'), [[], []])
-        assert say(told) == ''
+        times, recents = 'at volume 101.0\nat quiet 110\nat end 130\n', 'recent now=131 recent=0.1\n'
+        assert say(a_round(write('quiet', times + recents + 'lates now=131 all=0 slowest=none\n'), [[], []])) == ''
+        # A page that stopped, or that names fewer gaps than it counts, gets no verdict.
+        for wrong in ['lates now=129 all=0', 'lates now=131 all=2', '']:
+            try:
+                a_round(write('wrong', times + recents + wrong + '\n'), [[], []])
+            except AssertionError:
+                continue
+            raise SystemExit(f'"{wrong}" got a verdict')
     print('The verdicts are right.')
 
 
