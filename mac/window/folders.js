@@ -230,7 +230,8 @@ app.part('folders', () => {
     if (answer) tell(answer, 'Decks has all of this music already.')
     return answer
   }
-  const choose = () => bring('choose')
+  // The panel lay between two clicks when it was dismissed, so the next one is no double-click.
+  const choose = async () => { if (!await bring('choose')) clicked.at = -SAME }
   press(add, choose)
   addEventListener('decks-open', choose)
 
