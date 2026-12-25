@@ -40,6 +40,16 @@ Never copy a fact into a second file. Link to it.
 - End with the decision and the test from the roadmap.
 - Put a picture as `name.svg` for GitHub. If `name.html` sits next to it, the website shows that interactive version instead.
 
+## Where builds and tests run
+
+Take the first that fits:
+
+1. **A rented machine**, for a build, a test or a browser test of files you are still changing. On the owner's server: `boat-run cargo test --locked`, from the folder you are in. Elsewhere, skip this one.
+2. **GitHub**, for committed code: every test before a merge, long runs, and all work that needs a Mac. Each part has a script (`engine/github-test.sh`, `library/github-test.sh`, `mixer/github-test.sh`, `screen/github-test.sh`). For the Mac app, push to a branch `export-check/...`, as explained at the top of [`decks-prep.yml`](.github/workflows/decks-prep.yml).
+3. **The owner's server**, for checks under a minute and for measuring time. Times from the other two mean nothing.
+
+If you lead a team, put these three lines in every brief before it starts.
+
 ## Rules
 
 - A test counts as passed after it was really run. Write down what was measured.
