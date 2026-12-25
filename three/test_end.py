@@ -77,7 +77,8 @@ subprocess.Popen(["sleep", "1000"]).send_signal(signal.SIGSTOP)
         run = subprocess.Popen(command, env=environment, stdout=subprocess.PIPE, text=True)
         self.addCleanup(run.stdout.close)
         self.assertEqual(run.stdout.readline(), "ready\n")
-        self.assertGreaterEqual(len(using(self.folder)), 5)
+        # While one becomes another program, it has no name for a moment.
+        self.assertTrue(until(lambda: len(using(self.folder)) >= 5, 5), using(self.folder))
         return run
 
     def test_a_run_that_ends(self):

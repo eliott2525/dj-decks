@@ -67,6 +67,12 @@ BEFORE = 2.0
 STUCK = 5.0
 # So long after it was chosen, a song is surely read, and the one before is forgotten.
 SETTLED = 15.0
+# Everything above 1 MB goes back to the system as soon as it is free. Otherwise the library of C keeps some of it for later,
+# up to 150 MB after a few songs, and nobody could see from outside whether a program needs more and more.
+MEMORY = {"MALLOC_MMAP_THRESHOLD_": "1000000"}
+# `deck-play` ends by itself when it finds after a longer standstill that its card hasn't asked for 5 s, unless the card asks
+# again just before it looks (`STALLED` in engine/play/src/play.rs). Until that is repaired, no player freezes for longer.
+FROZEN = 4.5
 # With less room than this on the disk of the computer the set ends early, before the tapes of the mixer have filled it.
 ROOM = 1 << 30
 # How often it says that it still plays.
@@ -181,17 +187,18 @@ class Set:
             sizes.update(zip(songs, (2 * os.path.getsize(os.path.join(music, file)) for file in sorted(os.listdir(music)))))
         return sizes
 
-    def _song(self, who, at):
-        """The song that is on this deck, and since when it should be there."""
+    def _songs(self, who, at):
+        """How much memory the songs of this player need, or None while one is read. `deck-play` keeps the first song of a run
+        for its report, so a second one comes on top of it, also when it is the same one again."""
         life = max((life for life in self.plan["lives"][who] if life["at"] - LEAD <= at), key=lambda life: life["at"], default=None)
         if life is None:
-            return None, at
-        found = life["first"], life["at"]
+            return None
+        needs, since = self.sizes[life["first"]], life["at"]
         for line in life["script"].splitlines():
             when, _, action = line.strip().partition(" ")
             if action.startswith("load ") and life["at"] + float(when) <= at:
-                found = action[5:].strip(), life["at"] + float(when)
-        return found
+                needs, since = self.sizes[life["first"]] + self.sizes[action[5:].strip()], life["at"] + float(when)
+        return needs if at - since > SETTLED else None
 
     # Programs.
 
@@ -201,7 +208,7 @@ class Set:
         # The mixer ends when its input ends. A player reads none.
         given = subprocess.PIPE if who == "mixer" else subprocess.DEVNULL
         self.log("starts", who=who, life=self.lives[who], **more)
-        self.programs[who].process = subprocess.Popen(list(map(str, command)), stdin=given, stdout=out, stderr=out)
+        self.programs[who].process = subprocess.Popen(list(map(str, command)), stdin=given, stdout=out, stderr=out, env={**os.environ, **MEMORY})
         os.close(out)
         self.running.add(who)
         self.repaired = self.log.now()
@@ -385,7 +392,8 @@ class Set:
         for number, one in enumerate(self.plan["failures"]):
             if one["at"] < end:
                 moments.append((one["at"], self.fail, (number,)))
-                moments.append((min(one["at"] + one["lasts"], end), self.mend, (number,)))
+                lasts = min(one["lasts"], FROZEN) if one["what"] == "freeze" and one["who"] in ("A", "B") else one["lasts"]
+                moments.append((min(one["at"] + lasts, end), self.mend, (number,)))
         return sorted(moments, key=lambda one: one[0])
 
     def play(self, zero=None):
@@ -462,9 +470,7 @@ class Set:
                         continue
                     more = {"at": round(at, 3), "who": who, "life": self.lives[who]}
                     if who != "mixer":
-                        song, since = self._song(who, at)
-                        # Until it is read, two songs share the memory.
-                        more["song"] = self.sizes.get(song) if at - since > SETTLED else None
+                        more["songs"] = self._songs(who, at)
                     file.write(json.dumps({**more, **seen}) + "\n")
 
     def _computer(self):

@@ -132,6 +132,15 @@ class Verdicts(unittest.TestCase):
             found = wrong(self.PLAN, events)
             self.assertIn(text, found["After each repair, everything is there again"].measured)
 
+    def test_a_mixer_that_wakes_up_while_nobody_hears_the_hands(self):
+        hands, freeze = small.failure(10, "hands", None, 8), small.failure(12, "freeze", "mixer")
+        for failures, until, right in [([hands, freeze], 18.2, True), ([hands, freeze], 20, False), ([hands], 18.2, False)]:
+            plan = small.plan(SONGS, 30, *failures)
+            events = evening(plan) + [{"at": 18.0, "what": "told", "number": 2}]
+            for event in self.seen(events, 13, until):
+                event["look"]["open"] = False
+            self.assertEqual(wrong(plan, sorted(events, key=lambda event: event["at"])) == {}, right, failures)
+
     def test_a_computer_that_was_busy(self):
         plan = small.plan(SONGS, 20, small.failure(10, "busy", None, 2))
         for used, right in [(20.0, True), (0.1, False)]:
@@ -196,10 +205,10 @@ class Growth(unittest.TestCase):
 
     def test_the_songs_dont_hide_it(self):
         plan = small.plan(SONGS, 1200)
-        for step, right in [(0, True), (700, False)]:
+        for step, right in [(0, True), (2500, True), (8000, False)]:
             # Another song every five minutes, and 20 s in which two of them are there.
             samples = [
-                {"who": "A", "life": 1, "threads": 7, "files": 12, "private": 9_000_000 + size + at * step, "song": None if at % 300 < 20 else size}
+                {"who": "A", "life": 1, "threads": 7, "files": 12, "private": 9_000_000 + size + at * step, "songs": None if at % 300 < 20 else size}
                 for at in range(1200) for size in [100_000_000 + at // 300 * 7_000_000]
             ]
             check = verdict.judge(plan, evening(plan), samples)[1][-1]

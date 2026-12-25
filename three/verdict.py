@@ -21,6 +21,8 @@ BACK, SAYS = 1.0, 0.5
 STOOD_PIECE, STOOD_BLOCK = 0.005, 0.0025
 # How far around such a moment its effect can be seen.
 AROUND = 0.3
+# So many bytes more or less can a player need with another song. Measured: 2.5 million at most.
+SONGS = 3_000_000
 # Shorter lives say nothing about growth: so many samples, one a second.
 ENOUGH = 240
 
@@ -38,6 +40,9 @@ KINDS = {
 
 
 def clock(at):
+    if at < 0:
+        # The mixer starts a little before the set.
+        return f"-{clock(-at)}"
     return f"{int(at // 60)}:{at % 60:04.1f}"
 
 
@@ -70,9 +75,13 @@ class Failure:
         # What the mixer said, and how long after the beginning. How long after the repair everything was there again.
         self.says = self.said_after = self.back_after = None
         self.is_back = None
+        # Whether the outputs stay closed for as long as nobody hears the hands.
+        self.closes = False
 
     def players(self):
         """Whose sound can be missing because of it."""
+        if self.closes:
+            return "AB"
         if self.kind in ("stick", "disk", "hands"):
             return ""
         return self.who if self.who in ("A", "B") else "AB"
@@ -106,6 +115,12 @@ class Evening:
                 self.lives[start["who"]].append((start["at"], next(over, self.end)))
         self.mixers = [one["at"] for one in of("starts") if one["who"] == "mixer"]
         self.failures = [Failure(number, one, events) for number, one in enumerate(plan["failures"])]
+        for one in self.failures:
+            # A mixer that starts or wakes up plays nothing and takes nothing until the hands have said where they are.
+            one.closes = one.kind == "hands" and one.begins is not None and any(
+                other.who == "mixer" and other.begins is not None and other.begins <= self._until(one) and self._until(other) >= one.begins
+                for other in self.failures
+            )
         for one in self.failures:
             if one.begins is not None:
                 self._proof(one)
@@ -321,14 +336,14 @@ def judge(plan, events, samples=(), reports=None):
     for one in samples:
         if one["who"] != "mixer":
             # A song needs a hundred times more memory than everything else, and each one has another length.
-            if one.get("song") is None:
+            if one.get("songs") is None:
                 continue
-            one = {**one, "private": one["private"] - one["song"]}
+            one = {**one, "private": one["private"] - one["songs"]}
         by_life.setdefault((one["who"], one["life"]), []).append(one)
     for (who, life), some in sorted(by_life.items()):
         if len(some) >= ENOUGH:
             judged += 1
-            grown += [f"{name(who)}, life {life}: {what} from {before:,.0f} to {after:,.0f}" for what, before, after in watch.grows(some)]
+            grown += [f"{name(who)}, life {life}: {what} from {before:,.0f} to {after:,.0f}" for what, before, after in watch.grows(some, SONGS if who != "mixer" else 0)]
     check("No program needs more and more memory, threads or files", not grown if judged else None if plan["seconds"] >= 2 * ENOUGH else True,
           "; ".join(grown) or (f"{judged} lives of at least {ENOUGH // 60} minutes" if judged else "every life was too short to say it"))
     return evening.failures, checks
