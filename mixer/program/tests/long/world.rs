@@ -5,7 +5,7 @@
 use crate::bench::Bench;
 use crate::judge::control;
 use crate::plan::{Failure, MS, Move, Plan, QUIET, SHUT, Touch, What};
-use board_message::mixer::{KNOBS, Knob, Orders, PLACES};
+use board_message::mixer::{KNOBS, Knob, Orders, PLACES, Reader};
 use board_message::{Flags, SIZE};
 use board_mixer_watch::pins::{CHANNEL, CHANNELS, EFFECT, EFFECTS};
 use board_mixer_watch::{Board, CUT, GROUND_WAY, LOOK, MIDDLE_WAY, nominal};
@@ -194,6 +194,9 @@ pub struct World {
     unseen: u64,
     /// A slider that went up just now, although the program had already read that it is closed, and to where.
     pub rose: Option<(usize, f32)>,
+    /// Reads the same messages as the program. What a board says that has just started doesn't count yet (rule R7 of the
+    /// board): until then a slider stays where the board had it before.
+    reader: Reader,
     fault: Option<Fault>,
     pub messages: u64,
 }
@@ -285,6 +288,7 @@ impl World {
             corners: Vec::new(),
             unseen: 0,
             rose: None,
+            reader: Reader::new(),
             fault,
             messages: 0,
             plan,
@@ -577,6 +581,7 @@ impl World {
                     self.linux.clear();
                     self.open = true;
                     self.link.opened(now);
+                    self.reader.opened(t, &mut |_| {});
                     return;
                 }
             }
@@ -586,9 +591,11 @@ impl World {
             // The controls don't move in here. They do right after it, in the next round.
             self.open = false;
             self.link.closed(now);
+            self.reader.closed(t, &mut |_| {});
         } else {
             while let Some((made, bytes)) = self.linux.pop_front() {
                 self.link.message(now, &bytes);
+                self.reader.take(t, &bytes, &mut |_| {});
                 if self.read != t && self.fault.as_ref().is_some_and(|f| f.wrong == Wrong::OldFirst) {
                     self.link.quiet(now);
                 }
@@ -608,7 +615,9 @@ impl World {
         while self.link.says().is_some() {}
         self.spoil();
         let now = Channel::ALL.map(|channel| self.shared.at(Control::Slider(channel)));
-        self.rose = (0..2).find(|&i| now[i] > had[i] && self.has_read_shut(i)).map(|i| (i, now[i]));
+        self.reader.quiet(t, &mut |_| {});
+        let counts = self.reader.is_here();
+        self.rose = (0..2).find(|&i| counts && now[i] > had[i] && self.has_read_shut(i)).map(|i| (i, now[i]));
     }
 
     /// The card asks for a block. It gets it at `after`, which is later when the program stops in the middle.
