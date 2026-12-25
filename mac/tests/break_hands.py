@@ -1445,7 +1445,7 @@ async def places(run):
             sent = await w.sent(since, 'takeOut')
             ids = [id for one in sent for id in one['args']['ids']]
             if len(ids) != len(set(ids)):
-                w.fault('doubled', f'a double-click on “Take out” sends it {len(sent)} times for the same song, so ⌘Z must be pressed as often', 'Music in')
+                w.fault('doubled', f'a double-click on “Take out” sends it {len(sent)} times for the same song. The real program refuses the second one, and its words take the place of “⌘Z brings it back”', 'Music in')
             await w.js("document.activeElement?.blur()")
             for _ in sent:
                 await w.keys.press('Control+z')
