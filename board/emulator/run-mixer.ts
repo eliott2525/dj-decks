@@ -30,12 +30,11 @@ const volts = Array.from({ length: 3 }, () => [2048, 2048, 2048, 2048, 2048, 204
 volts[2]![4] = 335
 volts[2]![5] = 1985
 let plugged = true
+// The interrupt that makes a look begins with an alarm, and each look sets the next one. When one alarm is lost, there are
+// no looks any more, while the rest of the program goes on. Only the watchdog can help then.
 let stuck = false
-// The program waits for this counter of the chip. When it is stuck, the program waits for ever, and only the watchdog can
-// help.
-const count = chip.ppb.cycleCounter.bind(chip.ppb)
-let frozen = 0
-chip.ppb.cycleCounter = (core: number) => (stuck ? frozen : (frozen = count(core)))
+const ring = chip.timer0.fireAlarm.bind(chip.timer0)
+chip.timer0.fireAlarm = (alarm: number) => { if (!stuck) ring(alarm) }
 
 const nanos = () => chip.clock.nanos
 const wrong = (what: string) => { throw new Error(`${what}, at ${(nanos() / MS).toFixed(3)} ms`) }
@@ -149,17 +148,20 @@ const look = (what: string, since: number) => () => {
 let began = 0
 const looks: number[] = []
 let gaps = { least: Infinity, most: 0 }
-// The look in which the program hangs is ended by the watchdog, and doesn't count.
-let spoiled = false
+// The pin also falls when the chip starts again, and that ends no look.
+let busy = false
 chip.gpio[BUSY].addListener((now: number) => {
   if (now === 1) {
-    spoiled = stuck
+    busy = true
     if (start && began && nanos() - began < MS) {
       gaps.least = Math.min(gaps.least, nanos() - began)
       gaps.most = Math.max(gaps.most, nanos() - began)
     }
     began = nanos()
-  } else if (start && !spoiled) looks.push(nanos() - began)
+  } else {
+    if (start && busy) looks.push(nanos() - began)
+    busy = false
+  }
 })
 chip.reset()
 
@@ -278,12 +280,12 @@ const script: [number, () => void][] = [
   [751, look('that the mixer is silent', 691)],
   // From now on the display doesn't answer. Nothing else may suffer from that.
   [770, () => { screen.there = false }],
-  // Cue A is held, and the program hangs. The chip has to start again by itself.
+  // Cue A is held, and the looks stop. The chip has to start again by itself.
   [780, orders(3, 0b001, [120, 120, 120, 120])],
   [800, press(CUE_A, true)],
   // The picture of 780 ms was refused once. The next try is a second later, and from the beginning.
   [849, () => { if (screen.refused !== 1) wrong(`a display that doesn't answer was asked ${screen.refused} times`) }],
-  [850, () => { stuck = spoiled = true }], [900, () => { stuck = false }],
+  [850, () => { stuck = true }], [851, () => { stuck = false }],
   [1_200, press(CUE_A, false)],
   ...tap(CUE_A, 1_300, 100),
 ]

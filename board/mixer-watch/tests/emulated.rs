@@ -71,17 +71,28 @@ fn the_real_program_says_what_it_must() {
     assert!((230_000..234_000).contains(&top) && (280_000..284_000).contains(&bottom), "{top} {bottom}");
     assert!(slider.len() > 30, "a fast slider is told every millisecond: {}", slider.len());
     assert_eq!(slider.last().unwrap().1, 0);
-    // The other knobs go straight to their place. Nothing else moves, also while the converters are away.
+    // The other knobs go straight to their place.
     for (knob, code) in [(Knob::GainA, 1000), (Knob::LowB, 3000), (Knob::Blend, 500)] {
         let place = (u32::from(code - 61u16) * 4095 + 1986) / 3973;
         let last = moves(knob).last().unwrap().1;
         assert!(u32::from(last).abs_diff(place) <= 1, "{knob:?}: {last} and not {place}");
     }
-    for (_, one) in &news {
-        if let Moved { knob, .. } = one {
-            assert!([Knob::SliderA, Knob::GainA, Knob::LowB, Knob::Blend].contains(knob), "{knob:?} moved");
+    // Nothing else moves, also while the converters are away. When they are back, at 500 ms, each knob is told once more, at
+    // the place where it stood (K3).
+    let mut stood = [2048; KNOBS];
+    let mut again = Vec::new();
+    for (at, one) in &news {
+        let Moved { knob, place, .. } = one else { continue };
+        let stood = &mut stood[usize::from(knob.number())];
+        if (500_000..530_000).contains(at) {
+            assert!(place.abs_diff(*stood) <= 1, "{knob:?} went from {stood} to {place} while nobody saw it");
+            again.push(*knob);
+        } else {
+            assert!([Knob::SliderA, Knob::GainA, Knob::LowB, Knob::Blend].contains(knob), "{knob:?} moved at {at}");
+            *stood = *place;
         }
     }
+    assert_eq!(again, Knob::ALL);
 
     let rest: Vec<(u64, News)> =
         news.iter().filter(|(_, n)| !matches!(n, Moved { .. } | Fault(NoLights))).copied().collect();
