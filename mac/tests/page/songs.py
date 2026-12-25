@@ -215,9 +215,10 @@ def test_the_search_finds_and_forgets(page):
 
 def test_typing_goes_into_the_search_and_return_takes_the_song(page):
     row(page, 3).click(position={'x': 200, 'y': 20})
-    page.keyboard.type('granite')
-    expect(page.locator('#search')).to_have_value('granite')
-    until(page, "document.querySelector('#song-0')?.textContent.includes('Granite')")
+    # A word that begins with a key of the decks needs ⌘F first.
+    page.keyboard.type('velvet')
+    expect(page.locator('#search')).to_have_value('velvet')
+    until(page, "document.querySelector('#song-0')?.textContent.includes('Velvet')")
     first = page.evaluate('document.querySelector("#song-0").cell.id')
     page.keyboard.press('Enter')
     assert page.evaluate('document.activeElement.id') == 'list'
@@ -230,7 +231,7 @@ def test_typing_goes_into_the_search_and_return_takes_the_song(page):
     page.keyboard.type('v')
     expect(page.locator('#search')).to_have_value('v')
     page.keyboard.press('Meta+f')
-    page.keyboard.type('granite')
+    page.keyboard.type('velvet')
     until(page, f"document.querySelector('#song-1')?.cell.id === '{second}'")
     row(page, 1).click(position={'x': 200, 'y': 20})
     page.keyboard.press('Meta+f')
@@ -433,7 +434,7 @@ def test_the_plus_shows_where_a_song_already_is(page):
     assert '12' in playlist(page, 'Closing') and menu.is_hidden()
     # The tick goes away with a click.
     before = playlist(page, 'Warm-up')
-    page.keyboard.press('+')
+    page.keyboard.press('Shift+Enter')
     expect(menu).to_be_visible()
     menu.get_by_text('Warm-up').click()
     quiet(page)
@@ -445,7 +446,7 @@ def test_the_plus_shows_where_a_song_already_is(page):
     plus.click()
     expect(menu).to_be_hidden()
     # A new one, only with the keyboard.
-    page.keyboard.press('+')
+    page.keyboard.press('Shift+Enter')
     page.keyboard.press('End')
     page.keyboard.press('Enter')
     page.keyboard.type('Late <b>hours</b>')
@@ -455,7 +456,7 @@ def test_the_plus_shows_where_a_song_already_is(page):
     assert page.evaluate('document.activeElement.id') == 'list'
     # Escape and a click beside it change nothing.
     sent = len(asked(page))
-    page.keyboard.press('+')
+    page.keyboard.press('Shift+Enter')
     page.keyboard.press('Escape')
     expect(menu).to_be_hidden()
     assert [op for op, _ in asked(page)[sent:] if op.startswith('playlist')] == []
@@ -592,7 +593,7 @@ def test_the_list_stays_under_the_hand_when_songs_arrive(page):
 def test_a_library_without_songs(page):
     assert page.locator('.row').count() == 0
     expect(page.locator('#listNone')).to_be_visible()
-    for key in ('ArrowDown', 'End', 'Enter', 'Shift+Space', '+', 'Backspace', 'Meta+a'):
+    for key in ('ArrowDown', 'End', 'Enter', 'Shift+Space', 'Shift+Enter', 'Backspace', 'Meta+a'):
         page.keyboard.press(key)
     page.get_by_role('button', name='Covers', exact=True).click()
     page.keyboard.press('PageDown')

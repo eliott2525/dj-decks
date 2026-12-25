@@ -197,7 +197,7 @@ app.part('list', () => {
       <div class="pic"><img class="cover" alt="" draggable="false" decoding="async"><button class="listen" tabindex="-1">${PLAY}</button>${covers ? '<em></em>' : ''}</div>
       <div class="who"><b class="cut"></b><span class="cut"></span></div>
       ${covers ? '' : '<div class="strip"><canvas></canvas><u hidden></u></div><span class="speed"></span><span class="tone"></span><span class="long"></span>'}
-      <div class="to"><button tabindex="-1" data-deck="0">A</button><button tabindex="-1" data-deck="1">B</button><button tabindex="-1" data-add aria-haspopup="menu" title="Add to a playlist (+)">+</button></div></div>`)
+      <div class="to"><button tabindex="-1" data-deck="0">A</button><button tabindex="-1" data-deck="1">B</button><button tabindex="-1" data-add aria-haspopup="menu" title="Add to a playlist (Shift Return)">+</button></div></div>`)
     const part = name => element.querySelector(name)
     const cell = {
       element, look, image: part('img'), listen: part('.listen'), hint: part('em'), title: part('b'), who: part('.who span'),
@@ -839,11 +839,12 @@ app.part('list', () => {
       return true
     }
     if (!here) return false
-    if (key === 'Enter') { if (!event.repeat) afterAnswer(id => load(free(), id)) }
+    // + and some letters belong to the decks, and the other letters to the search.
+    if (key === 'Enter' && shift) {
+      if (!event.repeat && ids.length && !reveal()) choice(cells.get(lead)?.add ?? list, hand())
+    } else if (key === 'Enter') { if (!event.repeat) afterAnswer(id => load(free(), id)) }
     else if (key === ' ' && shift) { if (!event.repeat) afterAnswer(id => listen(id)) }
-    else if (key === '+' && ids.length) {
-      if (!reveal()) choice(cells.get(lead)?.add ?? list, hand())
-    } else if (['Backspace', 'Delete'].includes(key) && own() && items && ids.length) {
+    else if (['Backspace', 'Delete'].includes(key) && own() && items && ids.length) {
       if (!event.repeat && !reveal()) remove(hand())
     } else if (key === 'Escape') {
       if (heard()) quiet()
