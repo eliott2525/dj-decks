@@ -190,7 +190,11 @@ def test_jump_and_loop(page):
 
 @hands
 def test_a_little_faster_as_long_as_it_is_held(page):
+    # A nudge goes against the other deck, so it needs one.
     put(page, 0, 20)
+    expect(on(page, 0, 'faster')).to_be_hidden()
+    put(page, 1, 21)
+    page.evaluate('() => { app.active = 0 }')
     on(page, 0, 'play').click()
     finger(page, on(page, 0, 'faster'))
     near(deck(page, 0)['speed'], 1.04)
@@ -354,9 +358,17 @@ def test_a_song_that_does_not_come(page):
     expect(line(page, 0)).to_have_text('or press A next to a song')
     expect(page.locator('.tools.a')).to_be_hidden()
     expect(page.locator('.facts.a')).to_be_hidden()
+    # A key that was pressed too early is no mistake.
+    page.keyboard.press(' ')
+    page.keyboard.press('c')
+    rest(page, 60)
+    expect(line(page, 0)).to_have_text('or press A next to a song')
+    assert presses(page) == []
+    small = page.locator('#decks').bounding_box()
     load(page, 0, 27)
     expect(line(page, 0)).to_contain_text('The file of this track is missing.')
     expect(page.locator('.name.a b')).to_have_text('Drop a song here')
+    assert page.locator('#decks').bounding_box() == small
     put(page, 0, 20)
     load(page, 0, 27)
     expect(line(page, 0)).to_contain_text('The file of this track is missing.')
@@ -379,14 +391,16 @@ def test_songs_are_dropped_on_decks(page):
     assert deck(page, 0)['id'] == '20' and asked(page, 'mixLoad')[1:] == []
     on(page, 0, 'play').click()
     until(page, '!app.decks[0].busy')
-    # Onto the deck, and onto its big waveform.
-    for n, place in [(0, '.back.a'), (1, '.big.b')]:
+    # Onto the deck, onto an empty one, and onto the big waveform.
+    for n, place in [(0, '.back.a'), (1, '.back.b'), (1, '.big.b')]:
+        if place == '.big.b':
+            put(page, 1, 21)
         page.mouse.move(*middle(row))
         page.mouse.down()
         page.mouse.move(*middle(page.locator(place)), steps=5)
         # The whole deck, or only its waveform when that part takes songs by itself.
         expect(page.locator('#decks .over')).to_have_count(1)
-        picture(page, f'drop{n}')
+        picture(page, 'drop' + place)
         page.mouse.up()
         until(page, f'app.decks[{n}]?.id === "2"')
         expect(page.locator('#decks .over')).to_have_count(0)
@@ -401,11 +415,14 @@ def test_songs_are_dropped_on_decks(page):
 @hands
 def test_a_song_without_beats_says_why(page):
     put(page, 0, 25)
-    expect(line(page, 0)).to_have_text('No beats, so no jump, loop or match. Set them with Grid.')
+    put(page, 1, 21)
+    # Only a hand that wants something hears about it.
+    expect(line(page, 0)).to_have_text(deck(page, 0)['artist'])
     presses(page)
     for what in ['back', 'on', 'loop', 'match']:
         dim(page, 0, what)
         expect(line(page, 0)).to_have_text('This song has no beats. Set them with Grid.')
+    page.evaluate('() => { app.active = 0 }')
     page.keyboard.press('l')
     assert presses(page) == []
     on(page, 0, 'play').click()
@@ -415,7 +432,9 @@ def test_a_song_without_beats_says_why(page):
 @hands
 def test_beats_that_come_later_move_nothing(page):
     put(page, 0, 26)
-    expect(line(page, 0)).to_have_text('Its beats are on the way. You can play it already.')
+    expect(line(page, 0)).to_have_text(deck(page, 0)['artist'])
+    dim(page, 0, 'loop')
+    expect(line(page, 0)).to_have_text('Its beats are on the way.')
     on(page, 0, 'play').click()
     until(page, 'app.moving(0)')
     rest(page)
@@ -431,7 +450,6 @@ def test_beats_that_come_later_move_nothing(page):
     assert abs(jump) < .03, jump
     expect(on(page, 0, 'loop')).to_have_attribute('aria-disabled', 'false')
     expect(page.locator('.facts.a .bpm b')).to_have_text('120.0')
-    expect(line(page, 0)).to_have_text(deck(page, 0)['artist'])
 
 
 def grid(page, n=20):
@@ -507,17 +525,15 @@ def test_the_bpm_is_typed_halved_and_doubled(page):
 
 
 @hands
-def test_beats_are_confirmed_undone_and_found_again(page):
+def test_beats_are_undone_and_found_again(page):
     put(page, 0, 20)
     page.evaluate("""() => {
         Object.assign(pretend.tracks[20], { grid: { first: .5, bpm: 120, bar: false }, issues: ['The first beat of the bar is unknown.'] })
         return app.refresh()
     }""")
     on(page, 0, 'grid').click()
-    expect(line(page, 0)).to_have_text('The first beat of the bar isn’t known yet.')
-    on(page, 0, 'right').click()
-    rest(page, 60)
-    assert grid(page)['bar'] is True and page.evaluate('pretend.tracks[20].gridEdited')
+    # No doubt of the program becomes a task.
+    expect(line(page, 0)).to_have_text(deck(page, 0)['artist'])
     on(page, 0, 'ms10').click()
     on(page, 0, 'bpmTwice').click()
     rest(page, 60)
@@ -531,7 +547,7 @@ def test_beats_are_confirmed_undone_and_found_again(page):
     # Undo takes back the last change of all. Here it must never be one of a playlist.
     page.evaluate('app.change("playlistMake", { name: "Other" })')
     dim(page, 0, 'undo')
-    expect(line(page, 0)).to_have_text('There is no repair to undo.')
+    expect(line(page, 0)).to_have_text('There is nothing to undo.')
     assert len(asked(page, 'undo')) == 1
 
 
@@ -730,11 +746,57 @@ def test_the_decks_cost_little_for_each_picture(page):
 
 
 @hands
+def test_an_empty_deck_is_one_line_and_the_second_song_moves_nothing(page):
+    box = lambda what: page.locator(what).bounding_box()
+    for size in SIZES:
+        page.set_viewport_size({'width': size[0], 'height': size[1]})
+        for view in ['one', 'two', 'music']:
+            page.evaluate('view => app.show(view)', view)
+            assert box('#decks')['height'] < 80, (size, view)
+            expect(page.locator('#decks :is(button, [role=slider]):visible')).to_have_count(0)
+    page.evaluate('() => app.show("two")')
+    for first, size in [(0, SIZES[0]), (1, SIZES[0]), (0, SMALLEST), (1, SMALLEST)]:
+        page.set_viewport_size({'width': size[0], 'height': size[1]})
+        if first or size == SMALLEST:
+            page.reload()
+            until(page, 'app.ready && app.state')
+        name, places = 'ab'[first], []
+        parts = [f'.{part}.{name}' for part in ['hands', 'art', 'name', 'whole']] + ['#music']
+        for n in [first, 1 - first]:
+            put(page, n, 20 + n)
+            expect(page.locator('.chan:visible')).to_have_count(len(places) + 1)
+            places.append([(box(part)['x'], box(part)['y']) for part in parts])
+        # Heights are rounded to a 64th of a pixel.
+        assert all(abs(p - q) < .1 for one, two in zip(*places) for p, q in zip(one, two)), (first, size, places)
+
+
+@hands
+def test_a_deck_that_nobody_hears_says_so(page):
+    """The volume of deck B is down at the start, as on a mixer."""
+    put(page, 1, 21)
+    on(page, 1, 'play').click()
+    expect(line(page, 1)).to_have_text('The volume of deck B is down.')
+    page.evaluate('() => app.turn("fader", 1, .5)')
+    expect(line(page, 1)).to_have_text(deck(page, 1)['artist'])
+    # Before a mix, the next song is meant to be silent in the room.
+    page.evaluate('() => app.turn("fader", 1, 0)')
+    put(page, 0, 20)
+    on(page, 0, 'play').click()
+    expect(line(page, 1)).to_have_text(deck(page, 1)['artist'])
+
+
+@hands
 def test_pictures_of_all_states(page):
     names = ['one', 'two', 'music', 'one grid', 'music', 'two grid', 'music']
-    put(page, 0, 20)
-    put(page, 1, 25)
     page.evaluate('() => { pretend.tracks[21].title = "A song with a very long title that never ends".repeat(4) }')
+    all_states(page, ['one', 'two', 'music'], 'empty')
+    put(page, 1, 25)
+    all_states(page, ['one', 'two', 'music'], 'b')
+    put(page, 0, 20)
+    all_states(page, names, 'both')
+
+
+def all_states(page, names, songs):
     for size in SIZES:
         page.set_viewport_size({'width': size[0], 'height': size[1]})
         for view in names:
@@ -742,23 +804,23 @@ def test_pictures_of_all_states(page):
             if view.endswith('grid'):
                 on(page, 0, 'grid').click()
             rest(page, 80)
-            picture(page, f'{view}-{size[0]}')
+            picture(page, f'{songs}-{view}-{size[0]}')
             # Nothing of a deck lies on something else of it, or outside of the window.
             wrong = page.evaluate("""() => {
-                const boxes = [...document.querySelectorAll('.name, .kit, .facts, .hands, .art, .whole')].filter(one => one.offsetWidth)
+                const boxes = [...document.querySelectorAll('.name, .kit, .facts, .hands, .art, .whole, .big')].filter(one => one.offsetWidth)
                     .map(one => [one.className, one.getBoundingClientRect(), one])
                 const wrong = []
                 for (const [name, box, element] of boxes) {
                     if (box.right > innerWidth + 1 || box.bottom > innerHeight + 1) wrong.push(name + ' is outside')
                     if (name.startsWith('name') && box.width < 90) wrong.push(name + ' has only ' + box.width)
-                    if (element.scrollWidth > element.clientWidth + 13) wrong.push(name + ' is too wide by ' + (element.scrollWidth - element.clientWidth))
+                    if (!name.startsWith('big') && element.scrollWidth > element.clientWidth + 13) wrong.push(name + ' is too wide by ' + (element.scrollWidth - element.clientWidth))
                     for (const [other, it] of boxes) {
                         if (name < other && box.left < it.right - 13 && it.left < box.right - 13 && box.top < it.bottom - 1 && it.top < box.bottom - 1) wrong.push(name + ' on ' + other)
                     }
                 }
                 return wrong
             }""")
-            assert not wrong, (size, view, wrong)
+            assert not wrong, (songs, size, view, wrong)
 
 
 if __name__ == '__main__':

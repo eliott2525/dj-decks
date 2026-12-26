@@ -121,24 +121,24 @@ app.part('deck', () => {
     const hands = piece('hands', `
       ${button('cue', 'Cue', 'Hold: plays from the cue point. On a paused deck that stands elsewhere, the cue point comes here. (C)', 'CUE', 'class="round cue"')}
       ${button('play', 'Play', 'Play and pause (Space)', '<svg class="go" viewBox="0 0 22 22" aria-hidden="true"><path d="M6 4l13 7-13 7z"/></svg><svg class="rest" viewBox="0 0 22 22" aria-hidden="true"><path d="M5 4h4v14H5zM13 4h4v14h-4z"/></svg>', 'class="round play"')}`)
-    const art = piece('art', `<svg class="icon" viewBox="0 0 22 22" aria-hidden="true"><path d="M8 16V5l10-2v11M8 16a2.6 2.6 0 1 1-5 0 2.6 2.6 0 0 1 5 0ZM18 14a2.6 2.6 0 1 1-5 0 2.6 2.6 0 0 1 5 0Z"/></svg><img class="cover" alt="" hidden>`)
+    const art = piece('art', `<b aria-hidden="true">${name}</b><svg class="icon" viewBox="0 0 22 22" aria-hidden="true"><path d="M8 16V5l10-2v11M8 16a2.6 2.6 0 1 1-5 0 2.6 2.6 0 0 1 5 0ZM18 14a2.6 2.6 0 1 1-5 0 2.6 2.6 0 0 1 5 0Z"/></svg><img class="cover" alt="" hidden>`)
     const who = piece('name', '<b class="cut"></b><span role="status"></span>')
     const tools = piece('tools', `
       <div class="kit usual" role="group" aria-label="Jump, loop and tempo, deck ${name}">
+        <span class="set pair">${button('slower', 'A little slower', 'Slower while you hold it (−)', '−')}<em>Nudge</em>${button('faster', 'A little faster', 'Faster while you hold it (+)', '+')}</span>
+        ${button('match', 'Match tempo', '', 'Match<span class="wide"> tempo</span>', 'class="pair"')}
         <span class="set">${button('back', '4 beats back', '4 beats back (B)', '◂ 4')}${button('on', '4 beats on', '4 beats on (N)', '4 ▸')}</span>
         <span class="set">${button('halve', 'Half the loop', 'Half the loop (H)', '½')}${button('loop', 'Loop 4 beats', '', 'Loop 4')}${button('double', 'Double the loop', 'Double the loop (D)', '×2')}</span>
-        <span class="set pair">${button('slower', 'A little slower', 'A little slower while you hold it (−)', '−')}${button('match', 'Match tempo', '', 'Match<span class="wide"> tempo</span>')}${button('faster', 'A little faster', 'A little faster while you hold it (+)', '+')}</span>
-        ${button('grid', 'Grid', 'Repair the beat lines (G)', 'Grid', 'aria-pressed="false"')}
+        ${button('grid', 'Grid', 'Move the beat lines (G)', 'Grid', 'aria-pressed="false"')}
       </div>
       <div class="kit repair" role="group" aria-label="Beat lines, deck ${name}" hidden>
-        ${button('here', 'The first beat of a bar is here', 'The blue line stands on the first beat of a bar', 'First beat is here')}
-        <span class="set">${button('beatBack', 'First beat 1 beat earlier', 'The bar begins 1 beat earlier', '◂ beat')}${button('beatOn', 'First beat 1 beat later', 'The bar begins 1 beat later', 'beat ▸')}</span>
-        ${button('undo', 'Undo the last repair', 'Undo the last repair', 'Undo')}
+        ${button('here', 'A bar starts here', 'A bar starts at the blue line', 'Bar starts here')}
+        <span class="set">${button('beatBack', 'Bars 1 beat earlier', 'Bars start 1 beat earlier', '◂ beat')}${button('beatOn', 'Bars 1 beat later', 'Bars start 1 beat later', 'beat ▸')}</span>
+        ${button('undo', 'Undo', 'Undo the last change of the lines', 'Undo')}
         ${button('reset', 'Back to what Decks found', 'Back to what Decks found', 'Reset')}
         ${button('done', 'Close Grid', 'Back to jump, loop and tempo (G)', 'Grid', 'aria-pressed="true"')}
         <span class="set">${button('ms-10', 'Beat lines 10 milliseconds earlier', 'All lines 10 ms earlier', '−10')}${button('ms-1', 'Beat lines 1 millisecond earlier', 'All lines 1 ms earlier', '−1')}<em>ms</em>${button('ms1', 'Beat lines 1 millisecond later', 'All lines 1 ms later', '+1')}${button('ms10', 'Beat lines 10 milliseconds later', 'All lines 10 ms later', '+10')}</span>
         <span class="set">${button('bpmHalf', 'Half the BPM', 'Half as many lines', '½')}<input inputmode="decimal" maxlength="7" autocomplete="off" spellcheck="false" aria-label="BPM of the song, deck ${name}" title="Type the BPM and press Enter">${button('bpmTwice', 'Twice the BPM', 'Twice as many lines', '×2')}</span>
-        ${button('right', 'These beats are right', 'These beats are right', 'Right')}
       </div>`)
     const facts = piece('facts', `
       <button class="fact bpm" aria-haspopup="dialog" aria-expanded="false" title="Tempo (T)"><b></b><small>BPM</small></button>
@@ -220,7 +220,7 @@ app.part('deck', () => {
     function against(what) {
       const on = app.decks[deck]
       if (coming()) return 'The song is still loading.'
-      if (!on) return `Deck ${name} is empty. Drop a song here.`
+      if (!on) return `Deck ${name} is empty.`
       if (['play', 'cue', 'bend', 'tempo', 'lock', 'quantize'].includes(what)) return ''
       const song = app.songs.get(on.id)
       if (what === 'grid' || what === 'repair') return song ? '' : 'This song isn’t in your music any more.'
@@ -237,8 +237,10 @@ app.part('deck', () => {
       draw()
     }
     function can(what) {
-      complain(against(what))
-      return !wrong
+      const why = against(what)
+      // An empty deck says already how it gets a song. A key that was pressed too early is no mistake.
+      if (app.decks[deck] || coming()) complain(why)
+      return !why
     }
 
     const simple = (what, down) => ({ ready: () => can(what), down })
@@ -421,23 +423,22 @@ app.part('deck', () => {
           first = at
           return typed.focus()
         }
-        correct('The bar begins here now.', 'grid', ({ grid }) => {
+        correct('A bar starts here now.', 'grid', ({ grid }) => {
           if (!grid) return null
           return { ...grid, first: nearest(at, 240 / grid.bpm, home ??= grid.first), bar: true }
         })
       },
-      beatBack: () => move('The bar begins 1 beat earlier.', -1, true),
-      beatOn: () => move('The bar begins 1 beat later.', 1, true),
+      beatBack: () => move('Bars start 1 beat earlier.', -1, true),
+      beatOn: () => move('Bars start 1 beat later.', 1, true),
       'ms-10': () => move('All lines are 10 ms earlier.', -.01, false),
       'ms-1': () => move('All lines are 1 ms earlier.', -.001, false),
       ms1: () => move('All lines are 1 ms later.', .001, false),
       ms10: () => move('All lines are 10 ms later.', .01, false),
       bpmHalf: () => scale('Half as many lines now.', .5),
       bpmTwice: () => scale('Twice as many lines now.', 2),
-      right: () => correct('Saved. These beats are right.', 'grid', ({ grid }) => grid && { ...grid, bar: true }),
       reset() {
         home = null
-        correct('Back to the beats that Decks found.', 'resetGrid')
+        correct('Back to the lines from before.', 'resetGrid')
       },
       undo() {
         const mine = id
@@ -452,12 +453,11 @@ app.part('deck', () => {
     // Why a button of the repair does nothing now.
     function unfit(what) {
       const song = app.songs.get(id), grid = song?.grid
-      if (what === 'undo') return steps > 0 ? '' : 'There is no repair to undo.'
+      if (what === 'undo') return steps > 0 ? '' : 'There is nothing to undo.'
       if (!song) return 'This song isn’t in your music any more.'
-      if (what === 'reset') return song.gridEdited ? '' : 'These are the beats that Decks found.'
+      if (what === 'reset') return song.gridEdited ? '' : 'The lines are as they were.'
       if (what === 'here') return ''
       if (!grid) return 'Type the BPM first.'
-      if (what === 'right' && song.gridEdited && grid.bar) return 'You have corrected these beats already.'
       if (what === 'bpmHalf' && grid.bpm < 2 || what === 'bpmTwice' && grid.bpm > 500) return 'A tempo goes from 1 to 1000 BPM.'
       return ''
     }
@@ -489,17 +489,16 @@ app.part('deck', () => {
       typed.blur()
     }
 
-    // The line under the title while Grid is open: what to do next, or what is in doubt.
+    // The line under the title while Grid is open: what to do next, or what was done. Otherwise it is the artist, as always:
+    // nobody has to correct anything.
     function advice() {
       const song = app.songs.get(id), grid = song?.grid
       if (told && app.now() < until) return told
       if (!song) return 'This song isn’t in your music any more.'
-      if (first !== null) return 'The first beat is marked. Type the BPM and press Enter.'
+      if (first !== null) return 'Marked. Type the BPM and press Enter.'
       if (document.activeElement === typed && typed.value.trim() !== shownBpm()) return 'Enter saves it. Escape leaves it as it was.'
       if (!grid) return 'Pause on the first kick, type the BPM and press Enter.'
-      if (song.gridEdited) return 'Corrected by you.'
-      if (!grid.bar) return 'The first beat of the bar isn’t known yet.'
-      return song.issues.find(issue => /beat|timing/i.test(issue)) ?? 'Do the lines miss the kicks? Put a first beat under the blue line.'
+      return ''
     }
 
     /* ---------- loading ---------- */
@@ -529,15 +528,21 @@ app.part('deck', () => {
 
     /* ---------- the picture ---------- */
 
+    // It plays, and nobody can hear it: its slider is down, as it is at the start for deck B, nothing else plays, and it
+    // isn't in the headphones.
+    const silent = () => {
+      const { listen, controls } = app.state
+      return app.decks[deck].busy && controls.fader[deck] < .01 && !app.decks[1 - deck]?.busy && (listen === 'room' || controls.cue[deck] < .5)
+    }
+
     const words = () => {
-      const on = app.decks[deck], song = on && app.songs.get(on.id)
+      const on = app.decks[deck]
       if (coming()) return 'Loading…'
       if (wrong && app.now() < until) return wrong
       if (app.stale) return 'The decks don’t answer. This may be old. If it stays, quit Decks and open it again.'
       if (!on) return ''
       if (fixing) return advice()
-      // The Library has none of these buttons.
-      if (!on.grid && app.view !== 'music') return song?.waiting ? 'Its beats are on the way. You can play it already.' : 'No beats, so no jump, loop or match. Set them with Grid.'
+      if (silent()) return `The volume of deck ${name} is down.`
       if (on.damaged) return 'Damaged parts of this file are silent.'
       if (!on.busy && on.position > on.seconds - .05) return 'The end of the song. Cue goes back.'
       return ''
@@ -548,10 +553,10 @@ app.part('deck', () => {
       const said = words(), heading = (soon ? song?.title : on?.title) ?? 'Drop a song here', artist = soon ? '' : on ? on.artist : `or press ${name} next to a song`
       text(title, heading)
       text(line, said || artist)
-      for (const box of [tools, facts]) box.classList.toggle('away', !on && !soon)
-      art.firstElementChild.toggleAttribute('hidden', !on && !soon)
+      art.children[1].toggleAttribute('hidden', !on && !soon)
+      art.classList.toggle('comes', !on && !!soon)
       mark(who, 'title', on || soon ? [heading, artist, said].filter(Boolean).join('\n') : '')
-      for (const [style, is] of [['said', !!said], ['active', app.active === deck && app.view !== 'one']]) who.classList.toggle(style, is)
+      for (const [style, is] of [['said', !!said], ['active', app.active === deck && app.view !== 'one' && app.decks.every(Boolean)]]) who.classList.toggle(style, is)
       for (const box of [hands, usual, facts]) box.classList.toggle('waits', !!soon)
 
       const image = app.covers.get(soon ?? on?.id)?.data ?? ''
@@ -667,9 +672,11 @@ app.part('deck', () => {
   /* ---------- what changes ---------- */
 
   const drawAll = () => { for (const side of sides) side.draw() }
+  // An empty deck is only a line. It grows when its song is there, and not before: one that doesn't come moves nothing.
+  const room = () => app.decks.forEach((on, deck) => document.getElementById('decks').classList.toggle('no-' + 'ab'[deck], !on))
   app.on('loading', deck => sides[deck].loading())
   app.on('stale', drawAll)
-  app.on('decks', () => { for (const side of sides) side.change() })
+  app.on('decks', () => { room(); for (const side of sides) side.change() })
   app.on('state', asked => { for (const side of sides) side.state(asked) })
   for (const what of ['song', 'cover']) app.on(what, drawAll)
   app.on('songs', () => { fresh = true; drawAll() })
@@ -720,5 +727,6 @@ app.part('deck', () => {
     if (app.view === 'one' && what === 'match' || app.view === 'music' && what === 'grid') return
     if (!event.repeat) start('key ' + event.code, side.deeds[what], event)
   })
+  room()
   drawAll()
 })

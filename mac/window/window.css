@@ -56,4 +56,27 @@ body { display: grid; grid-template: 46px auto minmax(0, 1fr) / 218px minmax(0, 
 .music :is(.tools, .whole, .big, .zoom, .chan, button.cue) { display: none }
 .music .art { width: 50px; height: 50px; align-self: center; border-radius: 9px } .music .a, .music .b { grid-row: 1 } .music .hands.a { grid-column: 1 } .music .art.a { grid-column: 2 } .music .name.a { grid-column: 3 } .music .facts.a { grid-column: 4; margin-right: 20px } .music .hands.b { grid-column: 5 } .music .art.b { grid-column: 6 } .music .name.b { grid-column: 7 } .music .facts.b { grid-column: 8 } .music .back.a { grid-column: 1 / 5 } .music .back.b { grid-column: 5 / 9 }
 
+/* A deck without a song is one line that says how to get one. It has nothing to press, and the songs get the room.
+   deck.js says which decks are empty: .no-a and .no-b. */
+#decks.no-a .a:is(.hands, .tools, .facts, .whole, .big, .chan), #decks.no-b .b:is(.hands, .tools, .facts, .whole, .big, .chan) { display: none }
+.one #decks.no-a .zoom, #decks.no-a.no-b .zoom { display: none }
+:is(.one, .two, .music) .no-a .art.a, :is(.one, .two, .music) .no-b .art.b { display: grid; grid-column: 1; width: 44px; height: 44px; border-radius: 12px }
+.one #decks.no-a { grid-template: 72px / 44px minmax(0, 1fr); padding-bottom: 0 }
+.one .no-a :is(.art, .name).a { grid-row: 1 } .one .no-a .name.a { grid-column: 2 } .one .no-a .back.a { grid-area: 1 / 1 / 2 / 3 }
+.one .no-a .other { grid-area: 2 / 1 / 3 / 3; margin: 0 0 12px }
+:is(.two, .music) #decks.no-a.no-b { grid-template: 72px / 44px minmax(0, 1fr) 44px minmax(0, 1fr) }
+:is(.two, .music) .no-a.no-b :is(.art, .name, .back) { grid-row: 1 } :is(.two, .music) .no-a.no-b .name.a { grid-column: 2 } :is(.two, .music) .no-a.no-b .art.b { grid-column: 3 } :is(.two, .music) .no-a.no-b .name.b { grid-column: 4 }
+:is(.two, .music) .no-a.no-b .back.a { grid-area: 1 / 1 / 2 / 3 } :is(.two, .music) .no-a.no-b .back.b { grid-area: 1 / 3 / 2 / 5 }
+/* One of two is there: its waveform has the place of both. The heights add up to those of two songs, so when the second
+   one comes, neither the first deck nor the list moves under the hand. */
+.two #decks.no-b:not(.no-a) { grid-template: minmax(64px, auto) 46px calc(2 * var(--wave) + 38px) 72px / 44px 96px minmax(0, 1fr) auto auto 72px }
+.two .no-b:not(.no-a) :is(.art, .name).b { grid-row: 4 } .two .no-b:not(.no-a) .name.b { grid-column: 2 / 6 } .two .no-b:not(.no-a) .back.b { grid-area: 4 / 1 / 5 / 6 }
+.two #decks.no-a:not(.no-b) { grid-template: 72px calc(2 * var(--wave) + 38px) minmax(64px, auto) 46px / 44px 96px minmax(0, 1fr) auto auto 72px }
+.two .no-a:not(.no-b) :is(.art, .name).a { grid-row: 1 } .two .no-a:not(.no-b) .name.a { grid-column: 2 / 6 } .two .no-a:not(.no-b) .back.a { grid-area: 1 / 1 / 2 / 6 }
+.two .no-a:not(.no-b) :is(.name, .tools, .facts).b { grid-row: 3 } .two .no-a:not(.no-b) :is(.hands, .art).b { grid-row: 3 / 5 } .two .no-a:not(.no-b) .whole.b { grid-row: 4 } .two .no-a:not(.no-b) .back.b { grid-area: 3 / 1 / 5 / 6 }
+.two .no-b:not(.no-a) .big.a, .two .no-a:not(.no-b) .big.b { border: 0; border-radius: 14px } .two .no-a:not(.no-b) .big.b { grid-row: 2 }
+.two :is(.no-a, .no-b) .chan { grid-column: 6; grid-row: 1 / 5 } .two .no-b .zoom { grid-area: 3 / 5 } .two .no-a .zoom { grid-area: 2 / 5 }
+/* In the Library, an empty deck has no Play. */
+.music .no-a:not(.no-b) .name.a { grid-column: 2 / 5 } .music .no-b:not(.no-a) .art.b { grid-column: 5 } .music .no-b:not(.no-a) .name.b { grid-column: 6 / 9 }
+
 @media (max-width: 1280px) { body { grid-template-columns: 190px minmax(0, 1fr) } }
