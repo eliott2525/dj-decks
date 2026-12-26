@@ -570,6 +570,8 @@ def test_the_keyboard_does_all_of_it(page):
     page.keyboard.press('Escape')
     expect(dialog).to_be_hidden()
     expect(page.locator('#folders')).to_be_focused()
+    # The dialog has looked for new music, and that line has a button of its own for a moment.
+    expect(page.locator('#progress')).to_be_hidden()
     # The line about missing files goes with the last one, and the keys are on “Add music” then.
     page.keyboard.press('Tab')
     expect(page.locator('#missing')).to_be_focused()

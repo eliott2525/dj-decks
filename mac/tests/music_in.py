@@ -320,7 +320,8 @@ async def owner(browser, root):
         await picture('end')
 
     async def again(page, send):
-        await expect(page.locator('#count')).to_contain_text('5 songs')
+        # The five from before, and two that were bought since. Nobody presses anything for those.
+        await expect(page.locator('#count')).to_contain_text('7 songs', timeout=60000)
         await expect(page.locator('#first')).to_be_hidden()
         # A song that is bought into a folder that Decks knows is there at the next start, without a press.
         await expect(page.locator('#music')).to_contain_text('77', timeout=60000)

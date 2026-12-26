@@ -141,7 +141,9 @@ window.hands = (() => {
     if (!e) return null
     const box = seen(e)
     return { x: box.left + box.w / 2, y: box.top + box.h / 2, left: box.left, top: box.top, w: box.w, h: box.h, share: box.share,
-      off: !!e.disabled || e.getAttribute('aria-disabled') === 'true', value: value(e), name: name(e), covered: !!(box.w && covers(e, box)) }
+      off: !!e.disabled || e.getAttribute('aria-disabled') === 'true', value: value(e), name: name(e), covered: !!(box.w && covers(e, box)),
+      // It takes no click for a moment.
+      rests: getComputedStyle(e).pointerEvents === 'none' }
   }
   // A place to let go of a song: the name of the song on this deck. `app.piece` in core.js gives its pieces the class a or b.
   hands.deckPlace = deck => {

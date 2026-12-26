@@ -1393,7 +1393,8 @@ async def copying(run, case):
         for _ in range(60):
             if (at := await w.find('radio', '^gig 32', True)) and not await w.js("[...document.querySelectorAll('[role=radio][aria-checked=true], [type=radio]:checked')].some(e => /GIG 32/.test((e.closest('label') ?? e).textContent))"):
                 await w.mouse.click(at['x'], at['y'])
-            if (at := await w.find(*COPY)) and not at['off']:
+            # For a moment after its words change it takes no click, so that a double-click can't press it.
+            if (at := await w.find(*COPY)) and not at['off'] and not at['rests']:
                 return at
             await asyncio.sleep(.05)
         fault('lost press', 'Copy can’t be pressed 3 s after the stick was chosen')
@@ -1471,7 +1472,7 @@ async def copying(run, case):
                 for _ in range(40):
                     if await w.sent(since, 'exportStart'):
                         break
-                    if (at := await w.find(*COPY)) and not at['off']:
+                    if (at := await w.find(*COPY)) and not at['off'] and not at['rests']:
                         await w.mouse.click(at['x'], at['y'])
                     await asyncio.sleep(.05)
             elif at := await ready():

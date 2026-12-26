@@ -511,6 +511,17 @@ def test_the_space_bar_never_presses_what_is_out_of_sight(page):
     page.get_by_role('menuitem', name='Song info').click()
     page.keyboard.press('Escape')
     plays('Song info')
+    # A fast hand: the dialog is closed, and has not let go of the keys yet.
+    page.locator('#song-2 b').click(button='right')
+    page.get_by_role('menuitem', name='Song info').click()
+    count = "pretend.asks.filter(([op, args]) => op === 'mixPress' && args.press === 'play').length"
+    before = page.evaluate(count)
+    page.evaluate('''() => {
+      const info = document.querySelector('dialog[open]')
+      info.close()
+      for (const type of ['keydown', 'keyup']) info.dispatchEvent(new KeyboardEvent(type, { key: ' ', code: 'Space', bubbles: true, cancelable: true }))
+    }''')
+    until(page, f'{count} === {before + 1}')
     page.locator('#copy').click()
     page.keyboard.press('Escape')
     plays('Copy to a stick')

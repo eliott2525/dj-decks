@@ -510,6 +510,15 @@ const app = (() => {
     await app.refresh().catch(error => app.say(error.message))
   }
 
+  // Escape closes a dialog at once, but it lets go of the keys a few milliseconds later. A key that comes in between is meant
+  // for the window: Space plays.
+  addEventListener('keydown', event => {
+    if (!event.target.closest?.('dialog:not([open])')) return
+    event.stopImmediatePropagation()
+    event.target.blur()
+    if (!document.body.dispatchEvent(new KeyboardEvent('keydown', event))) event.preventDefault()
+  }, true)
+
   // The window waits for this before it closes. A part that still has something to save, such as a name that is being
   // typed, listens to 'closing' and calls `app.change` at once.
   let leaving = null, gaveUp = -Infinity
