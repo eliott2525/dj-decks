@@ -832,7 +832,7 @@ fn without_a_grid_a_click_still_works_and_a_loop_says_why_not() {
     }
     let why = t.ask("mixPress", json!({"deck": 0, "press": "loop", "value": 4.0})).unwrap_err();
     assert!(why.contains("no beat grid"));
-    assert!(t.ask("mixPress", json!({"deck": 1, "press": "play"})).unwrap_err().contains("no track"));
+    assert!(t.ask("mixPress", json!({"deck": 1, "press": "play"})).unwrap_err().contains("no song"));
 }
 
 #[test]

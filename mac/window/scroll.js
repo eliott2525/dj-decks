@@ -528,7 +528,7 @@ app.part('scroll', () => {
       app.receive(element, {
         over: () => { element.classList.add('over'); return true },
         leave: () => element.classList.remove('over'),
-        drop: load => app.load(deck, load.ids[0]),
+        drop: load => app.load(deck, load.id ?? load.ids[0]),
       })
     }
     whole.onkeydown = event => {

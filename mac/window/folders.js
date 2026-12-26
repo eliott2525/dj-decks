@@ -111,6 +111,7 @@ app.part('folders', () => {
   })
 
   // Songs on a disk that isn't connected come back with it.
+  app.away = id => music.missing.some(one => one.id === id && one.away)
   const lost = () => music.missing.filter(one => !one.away && app.songs.get(one.id)?.available === false)
 
   // Counts what there is to do, not more than four times in a second: while Decks prepares, songs change all the time.
@@ -154,7 +155,10 @@ app.part('folders', () => {
       return asking
     }
     return asking = app.call('music').then(answer => {
+      const before = JSON.stringify(music.missing)
       music = answer
+      // The list says of each one whether its disk is there.
+      if (JSON.stringify(music.missing) !== before) app.tell('missing')
       drawTrouble()
       drawFirst()
     }, error => { if (sheets.some(one => one.isOpen())) say(error.message) }).then(() => {
@@ -367,7 +371,7 @@ app.part('folders', () => {
     }
     function shut() { root.close() }
     // Its button can be gone, because nothing is missing any more.
-    root.addEventListener('close', () => { if (from && from !== document.body) (from.getClientRects().length ? from : add).focus({ preventScroll: true }) })
+    root.addEventListener('close', () => { if (from && from !== document.body) (from.getClientRects().length ? from : from.closest('#side') ? add : document.getElementById('list')).focus({ preventScroll: true }) })
 
     function note(words, back = false) {
       text(line.firstChild, words)

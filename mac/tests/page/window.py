@@ -250,14 +250,20 @@ def test_delete_and_back(page):
     expect(page.locator('#say')).to_contain_text('⌘Z')
     # An impatient hand deletes one, and not the next one too.
     row(page, 'Closing').click()
+    # The first song looks chosen too, so the key takes neither of them.
     page.keyboard.press('Backspace')
-    page.keyboard.press('Backspace')
+    expect(page.locator('#say')).to_contain_text('To delete “Closing”')
+    assert page.evaluate('app.deleted.length') == 1
+    row(page, 'Closing').hover()
+    page.get_by_role('button', name='More for Closing').click()
+    page.get_by_role('menuitem', name='Delete').click()
     until(page, 'app.deleted.length === 2')
     page.wait_for_timeout(50)
     assert own(page) == [OWN[0], OWN[3], OWN[4]]
     assert page.evaluate('app.open') == 'all'
     page.keyboard.press('Control+z')
     until(page, 'app.deleted.length === 1')
+    expect(page.locator('#say')).to_have_text('“Closing” is back.')
     page.get_by_role('button', name='Deleted playlists').click()
     expect(page.locator('#thrown em')).to_have_text('Restore')
     picture(page, 'deleted')
@@ -304,6 +310,8 @@ def test_sort_playlists_by_hand(page):
 
 def test_the_keys_go_through_the_sidebar(page):
     page.locator('#lists .item').first.click()
+    page.keyboard.press('ArrowDown')
+    expect(page.locator('#fresh')).to_be_focused()
     page.keyboard.press('ArrowDown')
     assert page.evaluate('app.open') == 'own0'
     page.keyboard.press('End')
@@ -484,6 +492,53 @@ def test_the_pictures_keep_up(page):
     for what, (pictures, mean, worst) in slowest.items():
         print(f'        {what}: {pictures:.0f} pictures a second, {mean:.1f} ms of work for each, {worst:.1f} ms at worst')
         assert mean < 8, what
+
+
+@opens(songs=60)
+def test_the_space_bar_never_presses_what_is_out_of_sight(page):
+    """A click on a button, a menu or a dialog that has closed leaves the space bar to the music."""
+    page.evaluate('app.load(0, "0"); app.load(1, "1")')
+    until(page, 'app.decks[0] && app.decks[1]')
+    page.locator('#song-2 b').click()
+
+    def plays(after):
+        before = page.evaluate("pretend.asks.filter(([op, args]) => op === 'mixPress' && args.press === 'play').length")
+        page.keyboard.press('Space')
+        until(page, f"pretend.asks.filter(([op, args]) => op === 'mixPress' && args.press === 'play').length === {before + 1}")
+        assert page.locator('dialog[open]').count() == 0 and page.locator('.names').count() == 0, after
+
+    page.locator('#song-2 b').click(button='right')
+    page.get_by_role('menuitem', name='Song info').click()
+    page.keyboard.press('Escape')
+    plays('Song info')
+    page.locator('#copy').click()
+    page.keyboard.press('Escape')
+    plays('Copy to a stick')
+    page.locator('#fresh').click()
+    page.keyboard.press('Escape')
+    plays('New playlist')
+    page.get_by_role('button', name='Zoom in').click()
+    plays('Zoom')
+    page.locator('#screens button').first.click()
+    page.locator('#screens button').nth(1).click()
+    plays('the screens')
+    page.locator('#folders').click()
+    page.keyboard.press('Escape')
+    plays('Folders')
+
+
+@opens(songs=60)
+def test_a_double_click_on_new_playlist_makes_one(page):
+    before = own(page)
+    page.locator('#fresh').dblclick()
+    page.keyboard.press('Escape')
+    page.wait_for_timeout(100)
+    assert own(page) == before
+    page.locator('#fresh').dblclick()
+    page.keyboard.type('Only one')
+    page.keyboard.press('Enter')
+    until(page, "app.playlists.some(one => one.name === 'Only one')")
+    assert len(own(page)) == len(before) + 1 and len(asked(page, 'playlistMake')) == 1
 
 
 @opens(size=(1180, 760))

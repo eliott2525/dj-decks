@@ -234,7 +234,7 @@ async def transition(s):
     print('Both in the room, then without the bass of A, then only B:', levels)
 
     await named(page, 'Load Gamma on deck A').click()
-    await expect(loc('.say').first).to_have_text('Deck A is playing. Pause it before loading another track.')
+    await expect(loc('.say').first).to_have_text('Deck A is playing. Pause it to load a song.')
     await named(page, 'Pause deck A').click()
     await expect(named(page, 'Play deck A')).to_be_visible()
     await named(page, 'Load Gamma on deck A').click()

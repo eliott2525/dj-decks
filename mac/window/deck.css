@@ -21,6 +21,10 @@
 
 .name { position: relative; min-width: 0; align-self: center }
 .name b { display: block; font-size: 17px; font-weight: 650; letter-spacing: -.015em }
+/* Beside the tools a long title gets a second line, unless a message needs it. */
+:is(.one, .two) .name:not(.said) b { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; white-space: normal; line-height: 19px; overflow-wrap: anywhere }
+/* From the top, so that a second line moves neither the first one nor anything else. */
+:is(.one, .two) #decks:not(.no-a) .name.a, :is(.one, .two) #decks:not(.no-b) .name.b { align-self: start; margin-top: 6px }
 .name span { color: var(--soft); overflow: hidden; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 1; word-break: break-word }
 /* A message takes the place of the artist, on two lines. */
 .no-a .name.a b, .no-b .name.b b { font-size: 14px; letter-spacing: 0 }

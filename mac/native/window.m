@@ -86,7 +86,7 @@ static double least(double a, double b) { return a < b ? a : b; }
         panel.canChooseFiles = NO;
         panel.allowsMultipleSelection = NO;
         panel.canCreateDirectories = export;
-        panel.prompt = export ? @"Choose" : @"Add Folder";
+        panel.prompt = export ? @"Choose" : @"Add Music";
         panel.message = export ? @"Choose where Decks may create a new folder, or choose an earlier export to bring it up to date."
                                : @"Choose a folder of music to analyse on this Mac.";
         [panel beginSheetModalForWindow:self.window completionHandler:^(NSModalResponse result) {
@@ -189,7 +189,7 @@ static double least(double a, double b) { return a < b ? a : b; }
     [main addItemWithTitle:@"Quit Decks" action:@selector(terminate:) keyEquivalent:@"q"];
     NSMenu *file = [self submenu:@"File"];
     if (self.whole) [self add:@"New Playlist" to:file key:@"n" event:@"decks-new"];
-    [self add:@"Add Folder…" to:file key:@"o" event:@"decks-open"];
+    [self add:@"Add Music…" to:file key:@"o" event:@"decks-open"];
     [file addItem:NSMenuItem.separatorItem];
     [file addItemWithTitle:@"Close" action:@selector(performClose:) keyEquivalent:@"w"];
     NSMenu *edit = [self submenu:@"Edit"];

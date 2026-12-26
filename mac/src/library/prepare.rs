@@ -143,7 +143,7 @@ pub fn quick(
             return Ok(told.answer(cancelled()));
         }
         if !quiet && !model {
-            told.warnings.push("The beat model is missing. New tracks won't have automatic bar starts.".into());
+            told.warnings.push("The beat model is missing. New songs won't have automatic bar starts.".into());
         }
     }
     let mut last = None;

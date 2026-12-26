@@ -77,7 +77,7 @@ class Session(mix.Session):
 
     async def plays_room(self, name):
         """What the button with the output says to a screen reader. For the eyes, only the name is there."""
-        await expect(self.goes).to_have_attribute('aria-label', f'Sound output: {name}, Room only')
+        await expect(self.goes).to_have_attribute('aria-label', f'Sound output: {name}, Master only')
 
     def place(self, name):
         return self.page.locator('.places button', has_text=name)

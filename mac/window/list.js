@@ -25,7 +25,7 @@ app.part('list', () => {
 
   const music = document.getElementById('music')
   music.innerHTML = `<div id="bar"><h1 class="cut"></h1><span id="count"></span>
-      <button id="listAdd" class="opens" aria-haspopup="menu" aria-expanded="false" title="Add to a playlist (⇧⏎)" hidden>Add to a playlist</button>
+      <button id="listAdd" class="opens" aria-haspopup="menu" aria-expanded="false" title="Add to playlist (⇧⏎)" hidden>Add to playlist</button>
       <i></i><button id="listStop" class="main cut" hidden></button>
       <button id="listSort" class="quiet opens" aria-haspopup="menu" aria-expanded="false"></button>
       <div id="listLook" class="seg" role="group" aria-label="Show as"><button data-look="list">List</button><button data-look="covers">Covers</button></div>
@@ -314,7 +314,7 @@ app.part('list', () => {
   // for the owner, so it says nothing here.
   function trouble(song) {
     if (!song) return 'Not in the library any more'
-    if (!song.available) return 'File is missing'
+    if (!song.available) return app.away?.(song.id) ? 'Disk not connected' : 'File is missing'
     if (song.waiting === 'analysis' || !FAULTS.includes(song.review)) return ''
     return { 'Analysis failed': 'Not prepared' }[song.review] ?? song.review
   }
@@ -472,7 +472,7 @@ app.part('list', () => {
     const songs = all.map(n => ids[n])
     return {
       // While another list is still on its way, the hand is on the one that is shown.
-      ids: songs, items: items ? all.map(n => items[n]) : null, from: shown?.open,
+      id: ids[n], ids: songs, items: items ? all.map(n => items[n]) : null, from: shown?.open,
       label: songs.length === 1 ? app.songs.get(songs[0])?.title ?? 'Unknown song' : amount(songs.length),
     }
   }
@@ -779,7 +779,7 @@ app.part('list', () => {
       const tick = n === wanted.size || (n ? 'mixed' : false)
       rows.push({ name, tick, ids, run() { tick === true ? takeOut(key, held) : put(key, held) } })
     }
-    rows.push({ name: 'Make a new playlist…', sign: 'plus', fresh: true, run: button => naming(button, held) })
+    rows.push({ name: 'New playlist…', sign: 'plus', fresh: true, run: button => naming(button, held) })
     const last = []
     if (held.items) last.push({ name: `Remove from “${app.playlist(held.from)?.name}”`, run() { remove(held) } })
     if (app.about && app.songs.has(one)) last.push({ name: 'Song info', run() { app.about(one) } })
@@ -797,8 +797,8 @@ app.part('list', () => {
     const list = app.playlist(key)
     if (!answer || !list) return
     const more = list.ids.length - before
-    app.say(!more ? `${held.label}: already in “${list.name}”`
-      : `${held.ids.length === 1 ? held.label : amount(more)} added to “${list.name}”`)
+    app.say(!more ? `${app.short(held.label)}: already in “${list.name}”`
+      : `${held.ids.length === 1 ? app.short(held.label) : amount(more)} added to “${list.name}”`)
   }
 
   // A tick goes away: all places of these songs leave the playlist.
@@ -812,7 +812,7 @@ app.part('list', () => {
     }).then(answer => { if (answer) left(held, name) }, () => {})
   }
 
-  const left = (held, name) => app.say(`${held.label} removed from “${name}”. ⌘Z brings ${held.ids.length === 1 ? 'it' : 'them'} back.`)
+  const left = (held, name) => app.say(`${app.short(held.label)} removed from “${name}”. ⌘Z brings ${held.ids.length === 1 ? 'it' : 'them'} back.`)
 
   function naming(button, held) {
     const row = app.element(`<div class="naming"><input aria-label="Name of the new playlist" placeholder="Name of the playlist" maxlength="200" spellcheck="false" autocomplete="off">
@@ -821,7 +821,7 @@ app.part('list', () => {
     typing = () => {
       const name = input.value.trim()
       if (name) app.change('playlistMake', { name, ids: held.ids }).then(({ made }) => {
-        app.say(`${held.label} added to “${app.playlist(made)?.name ?? name}”`)
+        app.say(`${app.short(held.label)} added to “${app.playlist(made)?.name ?? name}”`)
       }, () => {})
     }
     create.onclick = () => close()
@@ -1035,6 +1035,8 @@ app.part('list', () => {
     else if (key === ' ') { if (!event.repeat) afterAnswer(id => listen(id)) }
     else if (['Backspace', 'Delete'].includes(key) && items && ids.length) {
       if (!event.repeat && !reveal()) remove(hand())
+    } else if (['Backspace', 'Delete'].includes(key) && ids.length) {
+      if (!event.repeat) app.say(app.open === 'all' ? 'Songs can only be removed from a playlist.' : `“${app.playlist()?.name}” follows your files, so it can’t be changed here.`)
     } else if (key === 'Escape') {
       if (heard()) quiet()
       else if (chosen.size > 1) choose(lead)
@@ -1107,6 +1109,7 @@ app.part('list', () => {
   const waiting = () => { for (const cell of cells.values()) if (app.songs.get(cell.id)?.waiting) fill(cell, cell.n) }
   app.on('decks', () => { waiting(); marks() })
   app.on('loading', marks)
+  app.on('missing', () => { for (const cell of cells.values()) if (app.songs.get(cell.id)?.available === false) fill(cell, cell.n) })
   app.on('progress', news => {
     if (news.name === working) return
     working = news.name ?? ''

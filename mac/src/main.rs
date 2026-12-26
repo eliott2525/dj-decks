@@ -279,7 +279,7 @@ impl App {
                     request
                         .source
                         .as_ref()
-                        .ok_or_else(|| "Choose a track.".to_string())
+                        .ok_or_else(|| "Choose a song.".to_string())
                         .and_then(|path| audio.open(token, path))
                 } else {
                     audio.read(token, &active, &request.args)

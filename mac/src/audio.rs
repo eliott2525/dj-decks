@@ -42,7 +42,7 @@ impl Source {
         if Self::snapshot(&self.path).as_ref() == Some(self) {
             Ok(())
         } else {
-            Err("This track changed. Rescan its folder before playing.".into())
+            Err("This song changed. Rescan its folder before playing.".into())
         }
     }
 }

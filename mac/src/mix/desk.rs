@@ -214,7 +214,7 @@ fn tell_apart(list: &mut [Device]) {
 }
 
 fn playing(at: usize) -> String {
-    format!("Deck {} is playing. Pause it before loading another track.", NAMES[at])
+    format!("Deck {} is playing. Pause it to load a song.", NAMES[at])
 }
 
 fn number(args: &Value, name: &str) -> Result<f64, String> {
@@ -695,7 +695,7 @@ impl Desk {
         self.no_way()?;
         let rate = f64::from(sound.track.rate());
         if sound.track.len().is_some_and(|len| start * rate >= len as f64) {
-            return Err("Choose a place in the track.".into());
+            return Err("Choose a place in the song.".into());
         }
         // Count in seconds, and on a long way in minutes: the engine takes no more than 64 presses at once.
         let bpm = if start > 32.0 * FAR { 1.0 } else { 60.0 };
@@ -911,7 +911,7 @@ impl Desk {
                 _ => {}
             }
         }
-        let (song, sound) = deck.on.as_ref().ok_or_else(|| format!("Deck {} has no track.", NAMES[at]))?;
+        let (song, sound) = deck.on.as_ref().ok_or_else(|| format!("Deck {} has no song.", NAMES[at]))?;
         let playing = sounds(&deck.remote.report(now));
         let press = match name {
             "play" => Press::Play,
@@ -945,7 +945,7 @@ impl Desk {
                 let Some(way) = way else { return Ok(()) };
                 let target = from + way * rate;
                 if playing && target + rate > sound.track.decoded() as f64 && sound.track.len().is_none() {
-                    return Err("This part of the track is still loading.".into());
+                    return Err("This part of the song is still loading.".into());
                 }
                 let mut send = |press| deck.remote.press(press, when);
                 // A loop would come along.

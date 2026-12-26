@@ -520,7 +520,7 @@ app.part('deck', () => {
           under.delete(place)
           show()
         },
-        drop: load => app.load(deck, load.ids[0]),
+        drop: load => app.load(deck, load.id ?? load.ids[0]),
       })
     }
 

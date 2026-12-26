@@ -232,7 +232,7 @@ impl Exports {
             return Err(nothing(CHANGED.into()));
         }
         if now.ids.len() == now.too_long.len() {
-            return Err(nothing("There are no tracks to export.".into()));
+            return Err(nothing("There are no songs to export.".into()));
         }
         place.has_room(now.new_bytes, ROOM).map_err(nothing)?;
 
@@ -248,12 +248,12 @@ impl Exports {
         }
         let filled = &wrote.filled;
         if filled.missing > 0 {
-            return Err(nothing("There is no room for all of the tracks on this Mac.".into()));
+            return Err(nothing("There is no room for all of the songs on this Mac.".into()));
         }
         let failed = failed(&home, &wrote, &now)?;
         let count = filled.library.songs.len();
         if count == 0 {
-            return Err(nothing(format!("No track could be copied. {}", failed.join(" "))));
+            return Err(nothing(format!("No song could be copied. {}", failed.join(" "))));
         }
         // All of the music is read again and compared, and not only its length.
         let seen = decks_store::check(&work.0, true, stop, &mut |done, of| tell("Comparing", done, of, ""));
@@ -291,7 +291,7 @@ impl Exports {
             return Err(kept(CHANGED.into()));
         }
         if now.ids.len() == now.too_long.len() {
-            return Err(kept("There are no tracks to export.".into()));
+            return Err(kept("There are no songs to export.".into()));
         }
 
         let mut tell = seldom(progress);
@@ -326,7 +326,7 @@ impl Exports {
                 let missing = (filled.missing as f64 / 1e9).max(0.1);
                 format!("There isn't enough room on this Mac. Free {missing:.1} GB more.")
             } else {
-                format!("Not every track could be copied. {}", failed.join(" "))
+                format!("Not every song could be copied. {}", failed.join(" "))
             };
             // What it had can be damaged too.
             return Err(if wrote.all_there {
@@ -364,8 +364,8 @@ impl Exports {
     }
 }
 
-const LOOK_AGAIN: &str = "Look at the tracks and choose a folder again. Nothing was created.";
-const CHANGED: &str = "The tracks have changed since you looked at them. Look again.";
+const LOOK_AGAIN: &str = "Look at the songs and choose a folder again. Nothing was created.";
+const CHANGED: &str = "The songs have changed since you looked at them. Look again.";
 
 /// The playlists that were chosen, or `None` for all music. One name alone is the older way to ask.
 fn wanted(args: &Value) -> Result<Option<Vec<String>>, String> {

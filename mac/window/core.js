@@ -55,7 +55,10 @@ const app = (() => {
 
   let quiet = 0, held = false, later = ''
   // What the owner must read first is held. What comes meanwhile is said after it.
+  // A long title would hide what is said about it.
+  app.short = (title, most = 48) => title.length > most ? title.slice(0, most - 1).trimEnd() + '…' : title
   app.say = (words, hold = false) => {
+    words &&= words.replace(/“([^”]+)”/g, (_, title) => `“${app.short(title)}”`)
     if (held && !hold) { later = words; return }
     const box = document.getElementById('say')
     box.textContent = words
@@ -68,7 +71,7 @@ const app = (() => {
       box.hidden = true
       held = false
       if (later) app.say(later)
-    }, Math.max(4000, 70 * (words?.length ?? 0)))
+    }, app.clamp(70 * (words?.length ?? 0), 4000, hold ? Infinity : 7000))
   }
 
   app.element = (html, parent) => {
@@ -376,9 +379,10 @@ const app = (() => {
       if (newest()) await app.call('mixLoad', { deck, id })
     } catch (error) {
       // The hand has chosen another song meanwhile. A deck that plays says so by itself, about any song.
-      const title = app.songs.get(id)?.title ?? 'This song'
+      const title = app.short(app.songs.get(id)?.title ?? 'This song')
       if (newest()) app.refused[deck] = error.message
-      if (newest()) app.say(app.decks[deck]?.busy ? error.message : title + ': ' + error.message)
+      // The deck says it itself, when it can be seen.
+      if (newest() && deck === 1 && app.view === 'one') app.say(app.decks[deck]?.busy ? error.message : title + ': ' + error.message)
     }
     // Whoever hears that it is there finds it in `app.decks`.
     await app.ask()

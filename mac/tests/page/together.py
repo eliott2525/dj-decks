@@ -42,7 +42,7 @@ def test_two_songs_one_after_the_other(page):
     assert [deck(page, n)['id'] for n in (0, 1)] == ['0', '2']
     # A song that is put on a playing deck stays out, and the window says why.
     page.evaluate('app.load(0, "4")')
-    expect(page.locator('#say')).to_contain_text('Deck A is playing')
+    expect(page.locator('#decks .name.a')).to_contain_text('Deck A is playing')
     assert deck(page, 0)['id'] == '0'
     for name in ['Library', 'One deck', 'Two decks']:
         page.locator('#screens').get_by_role('button', name=name).click()

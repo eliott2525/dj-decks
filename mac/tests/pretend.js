@@ -112,7 +112,7 @@
   const plain = text => text.toLowerCase().normalize('NFD').replace(/\p{M}/gu, '').match(/[\p{L}\p{N}]+/gu) ?? []
   function search({ words = '', playlist, bpm, sort }) {
     const terms = plain(words), list = playlist && lists().playlists.find(one => one.key === playlist)
-    let found = (list ? list.ids : tracks.map(t => t.id)).map((id, n) => ({ song: tracks[id], item: list?.items?.[n] }))
+    let found = (list ? list.ids : tracks.filter(t => !window.pretend?.out.has(t.id)).map(t => t.id)).map((id, n) => ({ song: tracks[id], item: list?.items?.[n] }))
       .filter(({ song }) => song && terms.every(term => plain(song.title + ' ' + song.artist + ' ' + song.album).some(word => word.startsWith(term)))
         && (!bpm || (song.grid && song.grid.bpm >= bpm[0] && song.grid.bpm <= bpm[1])))
     const by = { artist: s => s.artist, title: s => s.title, bpm: s => s.grid?.bpm ?? 1e9 }[sort]
@@ -206,7 +206,7 @@
     mixTurn: ({ control, deck, value }) => { if (Array.isArray(desk.controls[control])) desk.controls[control][deck] = value; else desk.controls[control] = value; return null },
     async mixLoad({ deck, id }) {
       const song = tracks[id]
-      if (desk.decks[deck]?.busy) fail(`Deck ${'AB'[deck]} is playing. Pause it before loading another track.`)
+      if (desk.decks[deck]?.busy) fail(`Deck ${'AB'[deck]} is playing. Pause it to load a song.`)
       if (!song.available) fail('The file of this track is missing.')
       await new Promise(done => setTimeout(done, 60))
       const first = song.grid?.first ?? 0
@@ -296,7 +296,7 @@
 
   // What the page asks of the Mac window itself. On a real Mac, that window answers too.
   const shell = window.webkit?.messageHandlers?.window
-  window.pretend = { tracks, desk, answers, tell, asks: [], slow: 0, shell: [], music }
+  window.pretend = { tracks, desk, answers, tell, out, asks: [], slow: 0, shell: [], music }
   const transport = {
     async postMessage(raw) {
       const { session: from, number, op, args } = JSON.parse(raw)
@@ -375,7 +375,7 @@
       return seen
     },
     async exportStart(args) {
-      if (args.tracks !== tracked?.number || args.place !== place?.number || args.changes !== seen?.number) fail('Look at the tracks and choose a folder again. Nothing was created.')
+      if (args.tracks !== tracked?.number || args.place !== place?.number || args.changes !== seen?.number) fail('Look at the songs and choose a folder again. Nothing was created.')
       if (pretend.preparing) fail('Decks is still preparing or exporting. Wait or cancel it first.')
       const { stick } = place, { ids, lists: named } = tracked, more = seen.copy, name = stick?.name ?? 'Decks test'
       const progress = (stage, done, total) => tell({ [args.quiet ? 'copying' : 'progress']: { stage, done, total, name: 'A song', bytes: done * SONG, of: total * SONG } })

@@ -386,8 +386,8 @@ fn h9_every_message_gets_its_answer() {
     assert!((0.5..5.0).contains(&state["hear"]["position"].as_f64().unwrap()), "{state}");
 
     // The library doesn't have it, the file has changed since the library looked, or it is gone.
-    mix.song(request(8, "mixHear", json!({"id": "x"})), Err("This track isn't in the library.".into()));
-    assert_eq!(answer(8)["error"], "This track isn't in the library.");
+    mix.song(request(8, "mixHear", json!({"id": "x"})), Err("This song isn't in the library.".into()));
+    assert_eq!(answer(8)["error"], "This song isn't in the library.");
     let changed = found(&path, "x");
     fs::write(&path, b"something else").unwrap();
     mix.song(request(9, "mixHear", json!({"id": "x"})), changed);

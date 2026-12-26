@@ -99,7 +99,8 @@ async def run(browser):
         await loc('#screens button', has_text='Library').click()
         await w.until('() => [...app.songs.values()].every(song => song.waiting !== "analysis")', 60)
         await w.covers(192)
-        await expect(row('Dots').locator('.note')).to_have_text('No beats')
+        # What Decks isn't sure about, or didn't find, is no task for the owner.
+        await expect(row('Dots').locator('.note')).to_be_hidden()
         await w.shot('list')
 
         # The program and the page together, in each order and both ways.
@@ -120,7 +121,7 @@ async def run(browser):
         # A new playlist with the + of a row, then three songs together with the mouse.
         await row('Fjord').hover()
         await row('Fjord').locator('[data-add]').click()
-        await loc('#listMenu').get_by_text('New playlist').click()
+        await loc('#listMenu').get_by_text('New playlist…').click()
         await keys.type('Warm-up')
         await keys.press('Enter')
         warm = loc('#lists').get_by_text('Warm-up', exact=True)

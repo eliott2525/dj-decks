@@ -341,6 +341,8 @@ app.part('export', () => {
     let goesOn = null
     // Each look has a number, and an older one never shows its answer.
     let turn = 0, queue = Promise.resolve(), soon = 0
+    // Where the keys were. A click on the button leaves them there, so the space bar doesn't open this again.
+    let from = null
 
     const isOpen = () => root.open
     const theStick = id => ({ id, name: stick(id).name })
@@ -367,7 +369,7 @@ app.part('export', () => {
       buttons.at(-1).classList.add('main')
       foot.replaceChildren(note, ...buttons)
       if (isOpen()) calm(foot, 500)
-      else root.showModal()
+      else { from = document.activeElement; root.showModal() }
       if (had && what !== 'choice') buttons.filter(one => !one.disabled).at(-1)?.focus()
       return buttons
     }
@@ -391,7 +393,8 @@ app.part('export', () => {
       if (shows === 'end' && !copy) last = null
       shows = null
       drawSide()
-      ;(box.hidden ? open.disabled ? null : open : words)?.focus()
+      if (from && !out.contains(from) && from !== document.body && from.getClientRects().length) from.focus({ preventScroll: true })
+      else (box.hidden ? open.disabled ? null : open : words)?.focus()
     })
     root.addEventListener('keydown', event => {
       // Space ticks a box here, and starts no deck.

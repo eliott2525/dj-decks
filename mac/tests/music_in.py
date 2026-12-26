@@ -236,7 +236,7 @@ async def owner(browser, root):
         await page.wait_for_timeout(600)
         give(root, 'chosen', source)
         await page.get_by_role('button', name='Choose a folder…').click()
-        await said('4 songs added. 3 files can’t be used. “Folders” says why.')
+        await said('4 songs added. 3 files can’t be used.')
         await songs(4)
         await expect(page.locator('#first')).to_be_hidden()
         await page.locator('#folders').click()

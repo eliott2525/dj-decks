@@ -695,7 +695,7 @@ def test_the_plus_shows_where_a_song_already_is(page):
     menu = page.locator('#listMenu')
     lines = lambda: page.evaluate('() => [...document.querySelectorAll("#listMenu button")].map(one => [one.textContent, one.getAttribute("aria-checked")])')
     assert dict(lines()) == {'Friday at the Cellar': 'true', 'Warm-up': 'true', 'Closing': 'false',
-                             'Everything from the last three summers that still works': 'false', 'Empty': 'false', 'Make a new playlist…': None, 'Song info': None}
+                             'Everything from the last three summers that still works': 'false', 'Empty': 'false', 'New playlist…': None, 'Song info': None}
     picture(page, 'menu')
     menu.get_by_text('Closing').click()
     quiet(page)
@@ -733,8 +733,8 @@ def test_the_plus_shows_where_a_song_already_is(page):
     page.keyboard.press('e')
     assert line() == 'Empty'
     # A new one, only with the keyboard.
-    page.keyboard.press('m')
-    assert line() == 'Make a new playlist…'
+    page.keyboard.press('n')
+    assert line() == 'New playlist…'
     page.keyboard.press('Enter')
     # Without a name there is nothing to make.
     expect(menu.get_by_role('button', name='Create')).to_be_disabled()
@@ -762,7 +762,7 @@ def test_the_plus_shows_where_a_song_already_is(page):
 
 
 def name_a_new_one(page, name, n=12):
-    """+ beside a song, Make a new playlist, and the name. Nothing has saved it yet."""
+    """+ beside a song, New playlist, and the name. Nothing has saved it yet."""
     row(page, n).scroll_into_view_if_needed()
     row(page, n).hover()
     row(page, n).get_by_text('+', exact=True).click()
@@ -1115,6 +1115,34 @@ for name, test in list(globals().items()):
     if name.startswith('test_'):
         *more, begins = getattr(test, 'opens', STANDARD)
         test.opens = *more, begins if begins != STANDARD[3] else begins + " && document.querySelector('#song-0, #listNone:not([hidden])')"
+
+@opens(songs=60)
+def test_the_song_under_the_hand_goes_on_the_deck(page):
+    """Three are chosen and the third one is dragged. A deck takes one song: that one."""
+    page.locator('#song-0 b').click()
+    page.locator('#song-2 b').click(modifiers=['Shift'])
+    third = page.evaluate("document.querySelector('#song-2').cell.id")
+    page.locator('#song-2 b').hover()
+    page.mouse.down()
+    box = page.locator('#decks .name.b').bounding_box()
+    page.mouse.move(box['x'] + 40, box['y'] + 20, steps=6)
+    page.mouse.up()
+    until(page, f"app.decks[1]?.id === '{third}'")
+
+
+@opens(songs=60)
+def test_a_disk_that_is_out_and_delete_in_all_music(page):
+    note = page.locator('#sheet [role=option]', has_text='Silver Circle').locator('.note')
+    expect(note).to_have_text('File is missing')
+    page.evaluate('pretend.music.folders[0].there = false; app.refresh()')
+    page.evaluate("app.sources()")
+    expect(note).to_have_text('Disk not connected')
+    page.keyboard.press('Escape')
+    page.locator('#song-0 b').click()
+    page.keyboard.press('Backspace')
+    expect(page.locator('#say')).to_have_text('Songs can only be removed from a playlist.')
+    assert page.evaluate('app.songs.size') == 60
+
 
 if __name__ == '__main__':
     run(globals())

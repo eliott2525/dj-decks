@@ -339,7 +339,7 @@ impl Drives {
         }
         if !notes.all.is_empty() || !previous.corrections.is_empty() {
             warnings
-                .push("Corrections on the drive have not been imported. This compares track membership only.".into());
+                .push("Corrections on the drive have not been imported. This compares song membership only.".into());
         }
         Ok(compare(&pack, &previous, &now.format, now.free, warnings))
     }
@@ -372,7 +372,7 @@ fn compare(pack: &Pack, old: &Library, format: &Format, free: u64, mut warnings:
         warnings.push("Free space may not cover even the new music files.".into());
     }
     if !remove.is_empty() {
-        warnings.push("A whole-library export would drop the listed tracks. Check missing sources first.".into());
+        warnings.push("A whole-library export would drop the listed songs. Check missing sources first.".into());
     }
     json!({"add":add, "remove":remove, "keep":here.intersection(&there).count(), "warnings":warnings})
 }

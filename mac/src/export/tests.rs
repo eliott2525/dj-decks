@@ -501,7 +501,7 @@ fn tracks_that_are_gone_are_told_and_the_others_come() {
     // Back between the look and the yes: that isn't what the owner agreed to.
     let args = desk.ask(None);
     fs::rename(&hidden, &two).unwrap();
-    assert!(desk.start(&args).unwrap_err().contains("The tracks have changed since you looked"));
+    assert!(desk.start(&args).unwrap_err().contains("The songs have changed since you looked"));
 
     // Gone in the middle, or another sound under the same name: it is told, and the others are there.
     for (nr, other) in [None, Some(wav(22_050, 9))].into_iter().enumerate() {
@@ -537,12 +537,12 @@ fn an_export_without_any_track_makes_no_folder() {
         }
     });
     let why = why.unwrap_err();
-    assert!(why.contains("No track could be copied") && why.contains("Nothing was created"), "{why}");
+    assert!(why.contains("No song could be copied") && why.contains("Nothing was created"), "{why}");
     fs::rename(desk_elsewhere(&source), &source).unwrap();
     desk.untouched();
     fs::rename(&source, desk_elsewhere(&source)).unwrap();
     let args = desk.ask(Some("Set"));
-    assert!(desk.start(&args).unwrap_err().contains("There are no tracks to export"));
+    assert!(desk.start(&args).unwrap_err().contains("There are no songs to export"));
     fs::rename(desk_elsewhere(&source), &source).unwrap();
     desk.untouched();
 }

@@ -64,14 +64,25 @@ app.part('window', () => {
   }
   // A click on a screen leaves the keys where they were, such as in the list.
   screens.onmousedown = other.onmousedown = event => event.preventDefault()
+  // Neither does a click on any other button, so the space bar stays Play and never presses the last button again. A Mac
+  // does it like this by itself, and Tab still goes to them. A field that is open closes first.
+  addEventListener('mousedown', event => {
+    if (event.target.closest('button') && !event.target.closest('dialog, .menu') && !document.activeElement?.matches('input, textarea')) event.preventDefault()
+  })
   // The menu of a browser has Reload in it.
   addEventListener('contextmenu', event => { if (!event.target.matches('input, textarea')) event.preventDefault() })
 
   function undo() {
+    const before = new Set(app.playlists.map(one => one.key))
     app.change('undo', () => {
       if (app.canUndo) return {}
       app.say('Nothing to undo.')
-    }).then(answer => { if (answer?.track) app.say(`“${answer.track.title}” is as it was before.`) }, () => {})
+    }).then(answer => {
+      if (!answer) return
+      // What was said before isn't true any more.
+      const back = app.playlists.find(one => !before.has(one.key))
+      app.say(answer.track ? `“${answer.track.title}” is as it was before.` : back ? `“${back.name}” is back.` : 'Undone.')
+    }, () => {})
   }
   addEventListener('decks-undo', undo)
   addEventListener('keydown', event => {
@@ -92,8 +103,8 @@ app.part('side', () => {
   lists.innerHTML = `
     <div class="item" role="link" data-key="all">${note}<span class="cut">All music</span><em></em></div>
     <h2 id="ownTitle">Playlists</h2>
-    <div id="own" role="group" aria-labelledby="ownTitle"></div>
     <button class="item" id="fresh">${icon('M11 5v12M5 11h12')}<span class="cut">New playlist</span></button>
+    <div id="own" role="group" aria-labelledby="ownTitle"></div>
     <div class="head"><h2 id="foundTitle">Folders</h2><button id="folders" tabindex="0" aria-haspopup="dialog" aria-label="Edit folders">Edit</button></div>
     <div id="found" role="group" aria-labelledby="foundTitle"></div>
     <button class="item" id="gone" aria-expanded="false">${icon('M4 6h14M9 6V4h4v2M6 6l1 12h8l1-12')}<span class="cut">Deleted playlists</span><em></em></button>
@@ -195,6 +206,7 @@ app.part('side', () => {
     coming.delete(key)
     draw()
     // Meanwhile the hand can have gone on.
+    if (answer) app.say(`“${get(key)?.name}” is back.`)
     if (answer && app.open === open) { app.browse(key); look(key) }
   }
 
@@ -202,6 +214,7 @@ app.part('side', () => {
 
   const drafts = {}
   let naming = null
+  const NEW = 'New playlist'
 
   // Puts a field over the name of a playlist. `done` gets the new name, or nothing when it stays.
   function write(key, words, done) {
@@ -234,7 +247,7 @@ app.part('side', () => {
     row.classList.remove('names')
     field.remove()
     done(keep ? field.value.trim() : '', keep)
-    if (had) (row.isConnected ? row.firstElementChild : fresh).focus({ preventScroll: true })
+    if (had) (row.isConnected ? row.firstElementChild : document.getElementById('list')).focus({ preventScroll: true })
   }
 
   function rename(key) {
@@ -249,8 +262,10 @@ app.part('side', () => {
 
   // The program hears of a new playlist when it has its name. So one Undo takes it back.
   function make(ids = []) {
+    // The second click of a double-click.
+    if (naming?.empty && !ids.length && naming.field.value === NEW) return naming.field.focus()
     finish(true)
-    const open = app.open, key = 'new ' + ++serial, draft = drafts[key] = { key, name: 'New playlist', kind: 'own', ids, items: [] }
+    const open = app.open, key = 'new ' + ++serial, draft = drafts[key] = { key, name: NEW, kind: 'own', ids, items: [] }
     const show = all => [...all, draft]
     show.key = key
     pending.add(show)
@@ -265,6 +280,7 @@ app.part('side', () => {
       const answer = await change('playlistMake', () => ({ name: draft.name, ids }), show)
       if (answer && !ids.length && app.open === open) app.browse(answer.made)
     })
+    if (naming) naming.empty = !ids.length
   }
 
   /* ---------- rows ---------- */
@@ -456,7 +472,10 @@ app.part('side', () => {
       to?.focus()
       if (to?.dataset.key) app.browse(to.dataset.key)
     } else if (event.key === 'F2') { if (key) rename(key) }
-    else if (['Backspace', 'Delete'].includes(event.key)) { if (key && !event.repeat) remove(key) }
+    else if (['Backspace', 'Delete'].includes(event.key)) {
+      // A song of the open playlist looks chosen too, so nobody can know which of the two goes.
+      if (key && !event.repeat) app.say(`Click a song to remove it. To delete “${get(key).name}”, use its ··· button.`)
+    }
     else if (event.key === 'Enter' && !item.matches('button')) item.click()
     else return
     event.preventDefault()

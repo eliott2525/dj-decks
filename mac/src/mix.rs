@@ -220,7 +220,7 @@ fn hand_over(asks: &mpsc::Sender<Ask>, ready: Ask) {
 fn place(request: &Request, song: &Song) -> Result<f64, String> {
     match &request.args["start"] {
         Value::Null => Ok(song.grid.map_or(0.0, |grid| grid.first)),
-        start => start.as_f64().filter(|n| (0.0..1e6).contains(n)).ok_or_else(|| "Choose a place in the track.".into()),
+        start => start.as_f64().filter(|n| (0.0..1e6).contains(n)).ok_or_else(|| "Choose a place in the song.".into()),
     }
 }
 
