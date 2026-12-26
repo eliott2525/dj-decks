@@ -1597,6 +1597,8 @@ async def around(run):
     """Tab goes through the whole window. What it reaches, and whether each place can be seen."""
     w = await Window(run, 'Tab').open(songs=60)
     try:
+        # The line about a missing file comes a moment after the songs, and Tab would have passed its place already.
+        await w.until("() => !document.getElementById('missing')?.hidden", 3000)
         # Tab goes around once: what it reaches, and whether each place can be seen.
         reached, dark = [], set()
         for _ in range(170):

@@ -571,7 +571,8 @@ def test_the_keyboard_does_all_of_it(page):
     expect(dialog).to_be_hidden()
     expect(page.locator('#folders')).to_be_focused()
     # The line about missing files goes with the last one, and the keys are on “Add music” then.
-    page.locator('#missing').focus()
+    page.keyboard.press('Tab')
+    expect(page.locator('#missing')).to_be_focused()
     page.keyboard.press('Enter')
     expect(page.locator('#absentSongs')).to_be_focused()
     page.evaluate("pretend.tracks[6].available = true; app.refresh()")
