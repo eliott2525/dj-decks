@@ -2,15 +2,19 @@
 
 // The songs of the open playlist, as a list or as a wall of covers, and the search.
 app.part('list', () => {
-  const ROW = 58
-  // A cover on the wall is at least so wide. Around it is room for the title and the buttons.
-  const TILE = 168, BESIDE = 36, BELOW = 30, WORDS = 86, TOP = 6, LEFT = 8
+  const ROW = 48
+  // A cover on the wall is at least so wide. While the decks leave little room for the songs, it is smaller, down to
+  // SMALL: SHARE of the height, so a whole row fits. Around it is room for the title.
+  const TILE = 168, SMALL = 128, SHARE = .36, BESIDE = 28, BELOW = 24, WORDS = 50, TOP = 6, LEFT = 8
   // So many rows above and below the screen are ready before the hand gets there.
   const MORE = { list: 8, covers: 1 }
   // How long the bars may be drawn in one picture, in milliseconds, and in how many rows, because they can be drawn a
   // moment after they are asked for. The rest comes with the next one.
   const DRAW = 4, DRAWS = 8
-  const SORTS = { title: 'Title', artist: 'Artist', bpm: 'BPM', key: 'Key', added: 'Date added' }
+  const SORTS = { title: 'Title', artist: 'Artist', bpm: 'BPM', key: 'Key', time: 'Time', added: 'Date added' }
+  // What a head of the list says about its order, and the other way round.
+  const HEADS = { title: ['A to Z', 'Z to A'], artist: ['A to Z', 'Z to A'], bpm: ['slowest first', 'fastest first'],
+    key: ['keys that go together stand together', 'the other way round'], time: ['shortest first', 'longest first'], added: ['newest first', 'oldest first'] }
   // Only a fault in the file, which the owner can't repair here.
   const FAULTS = ['Cut short', 'Damaged audio', 'Analysis failed']
   const solid = path => `<svg viewBox="0 0 22 22" aria-hidden="true"><path d="${path}"/></svg>`
@@ -22,14 +26,17 @@ app.part('list', () => {
   const music = document.getElementById('music')
   music.innerHTML = `<div id="bar"><h1 class="cut"></h1><span id="count"></span>
       <button id="listAdd" class="opens" aria-haspopup="menu" aria-expanded="false" title="Add to a playlist (⇧⏎)" hidden>Add to a playlist</button>
-      <button id="listStop" class="main cut" hidden></button>
+      <i></i><button id="listStop" class="main cut" hidden></button>
       <button id="listSort" class="quiet opens" aria-haspopup="menu" aria-expanded="false"></button>
       <div id="listLook" class="seg" role="group" aria-label="Show as"><button data-look="list">List</button><button data-look="covers">Covers</button></div>
       <input id="search" type="search" placeholder="Search title or artist" aria-label="Search title or artist" autocomplete="off" spellcheck="false"></div>
+    <div id="listHeads" role="group" aria-label="Order" hidden><button data-by="">#</button><button data-by="added">Added</button>
+      <span><button data-by="title">Title</button><button data-by="artist">Artist</button></span><i></i>
+      <button data-by="bpm">BPM</button><button data-by="key">Key</button><button data-by="time">Time</button></div>
     <div id="list" tabindex="0" role="listbox" aria-multiselectable="true" aria-label="Songs"><div id="listNone" class="nothing" role="status" hidden>${icon(NOTE)}<h2></h2><p></p><button id="listAll" tabindex="0" hidden>Go to All music</button></div><div id="sheet"><i id="listInsert" hidden></i></div></div>
     <div id="listMenu" class="menu" role="menu" tabindex="-1" hidden></div>`
   const $ = id => document.getElementById(id)
-  const list = $('list'), sheet = $('sheet'), search = $('search'), menu = $('listMenu'), insert = $('listInsert')
+  const list = $('list'), sheet = $('sheet'), search = $('search'), menu = $('listMenu'), insert = $('listInsert'), heads = $('listHeads')
   const title = music.querySelector('h1')
   const amount = n => n.toLocaleString() + (n === 1 ? ' song' : ' songs')
   const text = (element, value) => { if (element.textContent !== value) element.textContent = value }
@@ -67,8 +74,8 @@ app.part('list', () => {
     while (wanted) {
       const want = wanted, mine = ++turn
       wanted = null
-      // The program doesn't know the order of the keys. It comes from the page, and songs in one key stay by artist.
-      const sort = want.by === 'key' ? 'artist' : want.by ?? undefined
+      // The order by key and by time comes from the page. Songs in one key stay by artist.
+      const sort = { key: 'artist', time: 'title' }[want.by] ?? want.by ?? undefined
       try {
         const found = await app.call('search', { words: want.words, playlist: want.open === 'all' ? undefined : want.open, sort })
         if (mine === turn && want.open === app.open) take(want, order(want, found))
@@ -80,23 +87,24 @@ app.part('list', () => {
 
   // Around the wheel: 8A stands beside 8B, and before 9A. So songs that go together stand together.
   const wheel = song => song?.wheel ? parseInt(song.wheel) * 2 + song.wheel.endsWith('B') : null
-  const FIELD = { title: song => song?.title, artist: song => song?.artist, bpm: song => song?.grid, key: wheel, added: () => true }
+  const FIELD = { title: song => song?.title, artist: song => song?.artist, bpm: song => song?.grid, key: wheel, time: song => song?.seconds, added: () => true }
 
   function order({ by, down }, found) {
-    if (by !== 'key' && !down) return found
+    const here = ['key', 'time'].includes(by)
+    if (!here && !down) return found
     const all = found.ids.map((id, n) => n), field = n => FIELD[by](app.songs.get(found.ids[n]))
     // Songs without a tempo or a key come last, in both directions.
     let some = all.filter(n => field(n))
     const none = all.filter(n => !field(n))
-    if (by === 'key') some = some.map(n => [field(n), n]).sort((a, b) => a[0] - b[0] || a[1] - b[1]).map(one => one[1])
+    if (here) some = some.map(n => [field(n), n]).sort((a, b) => a[0] - b[0] || a[1] - b[1]).map(one => one[1])
     if (down) some.reverse()
     const places = [...some, ...none]
     return { ids: places.map(n => found.ids[n]), items: found.items && places.map(n => found.items[n]) }
   }
 
-  // The number of a row in the playlist of the owner, in any order.
+  // The number of a row in its playlist, in any order.
   let numbers = null, numbered = 0
-  const rank = n => numbers ? numbers.get(items[n]) : n + 1
+  const rank = n => numbers ? numbers.get((items ?? ids)[n]) : n + 1
 
   function tellApart() {
     if (items) return items
@@ -131,11 +139,12 @@ app.part('list', () => {
     if (before && !before.words && !same) places.set(before.open, { name, top, touched })
     ids = answer.ids
     items = answer.items
-    numbers = own() && items && (want.words || want.by) ? new Map(withoutLeaving(want, app.playlist()).items.map((item, n) => [item, n + 1])) : null
+    const whole = app.playlist() && withoutLeaving(want, app.playlist())
+    numbers = whole && (want.words || want.by) ? new Map((items ? whole.items : whole.ids).map((one, n) => [one, n + 1])) : null
     // The numbers of the places take their width from the bars.
-    numbered = !own() || !items ? 0 : app.playlist().ids.length > 999 ? 2 : 1
-    list.classList.toggle('own', numbered > 0)
-    list.classList.toggle('thousands', numbered > 1)
+    numbered = !whole ? 0 : whole.ids.length > 999 ? 2 : 1
+    music.classList.toggle('numbered', numbered > 0)
+    music.classList.toggle('thousands', numbered > 1)
     names = tellApart()
     long = length()
     shown = want
@@ -189,18 +198,32 @@ app.part('list', () => {
     // New songs come first by themselves, so that arrow points down.
     text($('listSort'), by ? `${name} ${down !== (by === 'added') ? '↓' : '↑'}` : name)
     $('listSort').setAttribute('aria-label', `Order: ${name}`)
-    const none = $('listNone')
+    // The heads do it in the list. The wall of covers has none.
+    $('listSort').hidden = look === 'list'
+    heads.hidden = look !== 'list'
+    // Without songs they keep their place, so the list keeps its height.
+    heads.style.visibility = ids.length ? '' : 'hidden'
+    for (const head of heads.querySelectorAll('button')) {
+      const what = head.dataset.by || null, on = what === by
+      if (on) head.setAttribute('aria-current', true)
+      else head.removeAttribute('aria-current')
+      head.dataset.way = !on || !what ? '' : down !== (what === 'added') ? '↓' : '↑'
+      head.title = !what ? 'The order of the playlist' : `Sort by ${SORTS[what].toLowerCase().replace('bpm', 'BPM')}: ${HEADS[what][+(on && !down)]}`
+    }
+    search.placeholder = open ? `Search in “${open.name}”` : 'Search title or artist'
+    const none = $('listNone'), go = $('listAll')
     none.hidden = !!ids.length || !shown && !app.failed
-    const [head, more] = app.failed ? ['The library didn’t open', app.failed]
-      : shown?.words ? ['No song with these words', 'Press Escape to see all songs again.']
+    const [head, more, next = ''] = app.failed ? ['The library didn’t open', app.failed]
+      : shown?.words ? ['No song with these words', ...open ? [`This was only a search in “${open.name}”.`, 'Search in All music'] : ['', 'Clear the search']]
         : !open ? ['No songs yet', 'Your songs appear here when you add music.']
             : !own() ? ['No songs here', '']
               : !app.songs.size ? ['No songs yet', 'Add music first. Then drag songs onto this playlist.']
-                : ['No songs yet', `Drag songs from All music onto “${open.name}” on the left, or press + next to a song.`]
+                : ['No songs yet', `Drag songs from All music onto “${open.name}” on the left, or press + next to a song.`, 'Go to All music']
     text(none.querySelector('h2'), head)
     text(none.querySelector('p'), more)
-    // Here is no song that a hand could drag. This button goes to where they are.
-    $('listAll').hidden = !shown || !own() || !!shown.words || !app.songs.size || !!app.failed
+    // Here is no song that a hand could take. This button goes to where they are.
+    text(go, next)
+    go.hidden = !next
   }
 
   // How long all of them play.
@@ -221,11 +244,13 @@ app.part('list', () => {
 
   function measure() {
     if (look === 'covers') {
-      const room = Math.max(TILE, wide - 22)
-      const across = Math.floor((room + BESIDE) / (TILE + BESIDE)), side = Math.floor((room - BESIDE * (across - 1)) / across)
+      const room = Math.max(TILE, wide - 22), least = app.clamp(Math.round(tall * SHARE), SMALL, TILE)
+      const across = Math.floor((room + BESIDE) / (least + BESIDE)), side = Math.floor((room - BESIDE * (across - 1)) / across)
       grid = { across, wide: side, stepX: side + BESIDE, stepY: side + WORDS + BELOW }
     } else grid = { across: 1, wide: 0, stepX: 0, stepY: ROW }
     sheet.style.height = Math.ceil(ids.length / grid.across) * grid.stepY + (look === 'covers' ? TOP : 0) + 'px'
+    // A scroll bar takes its place from the rows only.
+    heads.style.width = wide + 'px'
   }
   const topOf = n => Math.floor(n / grid.across) * grid.stepY
 
@@ -233,7 +258,7 @@ app.part('list', () => {
     const covers = look === 'covers'
     const element = app.element(`<div class="${covers ? 'tile' : 'row'}" role="option">
       ${covers ? '' : '<span class="place"></span>'}
-      <div class="pic"><img class="cover" alt="" draggable="false" decoding="async"><button class="listen" tabindex="-1">${PLAY}</button>${covers ? '<em></em>' : ''}</div>
+      <div class="pic"><img class="cover" alt="" draggable="false" decoding="async"><button class="listen" tabindex="-1" title="Listen (⇧Space)">${PLAY}</button>${covers ? '<em></em>' : ''}</div>
       <div class="who"><b class="cut"></b><div class="under"><span class="cut"></span><button class="note" tabindex="-1"></button></div></div>
       ${covers ? '' : '<div class="strip"><canvas></canvas><small hidden></small><u hidden></u></div><span class="speed"></span><span class="tone"></span><span class="long"></span>'}
       <div class="to"><button tabindex="-1" data-deck="0">A</button><button tabindex="-1" data-deck="1">B</button><button tabindex="-1" data-add aria-haspopup="menu" title="Add to a playlist (⇧⏎)">+</button></div></div>`)
@@ -333,9 +358,8 @@ app.part('list', () => {
       text(cell.speed, bpm)
       text(cell.tone, key)
       text(cell.long, song ? app.clock(song.seconds) : '')
-      cell.speed.classList.toggle('open', song?.waiting === 'model')
-      cell.speed.title = !song?.grid ? (song && !wait ? 'No beats found' : '') : song.waiting === 'model' ? 'Still listening for the first beat of the bar'
-        : +song.grid.bpm.toFixed(2) + ' BPM'
+      cell.speed.title = !song?.grid ? (song && !wait ? 'No beats found' : '') : +song.grid.bpm.toFixed(2) + ' BPM'
+      cell.strip.title = song?.available && !wait ? 'Click to listen from here' : ''
       cell.tone.title = song?.wheel ?? (song && !wait ? 'No key found' : '')
       strips.add(cell)
     } else {
@@ -345,7 +369,6 @@ app.part('list', () => {
     cell.facts = [song?.grid && bpm + ' BPM', song?.key, song && app.clock(song.seconds)]
     cell.listen.disabled = cell.decks[0].disabled = cell.decks[1].disabled = !song?.available
     cell.decks.forEach((button, deck) => {
-      button.title = song?.available ? `Load on deck ${'AB'[deck]} (⇧${'←→'[deck]})` : 'The file of this song is missing'
       button.setAttribute('aria-label', `Load ${cell.words[0]} on deck ${'AB'[deck]}`)
     })
     cell.add.setAttribute('aria-label', `Add ${cell.words[0]} to a playlist`)
@@ -372,8 +395,10 @@ app.part('list', () => {
     // Chosen songs that touch are one block.
     element.classList.toggle('after', n > 0 && chosen.has(name) && chosen.has(names[n - 1]))
     element.classList.toggle('before', chosen.has(name) && chosen.has(names[n + 1]))
-    const there = ['A', 'B'].filter((_, deck) => app.decks[deck]?.id === id)
+    const there = ['A', 'B'].filter((_, deck) => app.decks[deck]?.id === id), next = free()
     cell.decks.forEach((button, deck) => {
+      button.title = button.disabled ? 'The file of this song is missing'
+        : `Load on deck ${'AB'[deck]} (${deck === next ? 'double-click the song, or ' : ''}⇧${'←→'[deck]})`
       button.classList.toggle('in', app.decks[deck]?.id === id)
       button.classList.toggle('coming', app.loading[deck] === id && app.decks[deck]?.id !== id)
     })
@@ -468,6 +493,8 @@ app.part('list', () => {
     const cell = cellAt(event)
     press = null
     if (event.target !== list) list.focus({ preventScroll: true })
+    // Beside the songs, but not on the scroll bar: only one stays chosen.
+    if (!cell && !event.button && chosen.size > 1 && event.clientX < list.getBoundingClientRect().left + wide) choose(lead)
     // Control and a click is the other button on a Mac, and its end never comes.
     if (!cell || event.button || event.ctrlKey) return
     press = { name: names[cell.n], x: event.clientX, y: event.clientY, alone: false }
@@ -498,13 +525,18 @@ app.part('list', () => {
     if (press?.alone || !event.detail) choose(cell.n)
     if (event.shiftKey || event.metaKey) return
     if (button?.dataset.deck) load(+button.dataset.deck, cell.id)
-    else if (button && 'add' in button.dataset) choice(button, hand(cell.n))
+    else if (button && 'add' in button.dataset) choice(button, hand(cell.n), false, event.detail > 0)
     else if (button === cell.note) app.about(cell.id)
     else if (button) listen(cell.id)
     else if (strip && event.detail < 2) {
       const box = strip.getBoundingClientRect(), song = app.songs.get(cell.id)
       if (song?.available) listen(cell.id, app.clamp((event.clientX - box.left) / box.width, 0, .999) * song.seconds)
     }
+  }
+  // A thin line under the hand says that a click in the bars listens from there.
+  list.onpointermove = event => {
+    const strip = event.target.closest?.('.strip')
+    strip?.style.setProperty('--at', event.clientX - strip.getBoundingClientRect().left + 'px')
   }
   list.ondblclick = event => {
     const cell = cellAt(event)
@@ -585,8 +617,15 @@ app.part('list', () => {
       $('listStop').setAttribute('aria-label', 'Stop ' + name)
     }
   }
-  $('listAdd').onclick = event => choice(event.currentTarget, hand())
-  $('listAll').onclick = () => { app.browse('all'); list.focus({ preventScroll: true }) }
+  $('listAdd').onclick = event => choice(event.currentTarget, hand(), false, event.detail > 0)
+  $('listAll').onclick = () => {
+    const words = search.value
+    if (app.open !== 'all') app.browse('all')
+    // From a search in a playlist, the same words go on in all music.
+    search.value = shown?.words && shown.open !== 'all' ? words : ''
+    find()
+    ;(search.value ? search : list).focus({ preventScroll: true })
+  }
   $('listStop').onclick = () => { quiet(); list.focus({ preventScroll: true }) }
 
   /* ---------- a small menu ---------- */
@@ -596,19 +635,31 @@ app.part('list', () => {
   // Makes the new playlist whose name is being typed in the menu.
   let typing = null
 
-  // `near` is a button, or a place {x, y}. Each row is {name, tick, run}, or null for a line. `tick` is true, false or
-  // 'mixed'. `run` returning true keeps the menu open.
-  function popup(near, label, rows) {
+  // `near` is a button, or a place {x, y}. Each row is {name, tick, run}, or {head}, or null for a line. `tick` is true,
+  // false or 'mixed'. A row with `ids` is a playlist with its cover. All of those scroll, so the rows below them stay.
+  // `run` returning true keeps the menu open. A mouse has no line chosen before it points at one.
+  function popup(near, label, rows, mouse = false) {
     menu.setAttribute('aria-label', label)
-    menu.replaceChildren(...rows.map(row => {
-      if (!row) return app.element('<hr>')
-      const button = app.element(`<button tabindex="-1">${icon(SIGNS[row.tick ?? row.sign ?? false])}<span class="cut"></span></button>`)
+    let lines = null
+    menu.replaceChildren()
+    for (const row of rows) {
+      if (!row) menu.append(app.element('<hr>'))
+      else if (row.head) menu.append(app.element(`<h2>${row.head}</h2>`))
+      if (!row?.name) continue
+      const sign = icon(SIGNS[row.tick ?? row.sign ?? false]), button = app.element(`<button tabindex="-1">${
+        row.ids ? '<span class="face"></span><span class="cut"></span>' + sign : sign + '<span class="cut"></span>'}</button>`)
       button.setAttribute('role', 'tick' in row ? 'menuitemcheckbox' : 'menuitem')
       if ('tick' in row) button.setAttribute('aria-checked', row.tick)
-      button.lastChild.textContent = row.name
+      if (row.fresh) button.dataset.fresh = ''
+      button.querySelector('.cut').textContent = row.name
       button.onclick = () => { if (row.run(button) !== true) close() }
-      return button
-    }))
+      if (row.ids) {
+        lines ??= app.element('<div class="lines"></div>', menu)
+        lines.append(button)
+        button.ids = row.ids.slice(0, FACES)
+      } else menu.append(button)
+    }
+    faces()
     opener = near instanceof Element ? near : null
     opener?.setAttribute('aria-expanded', true)
     came = document.activeElement
@@ -618,13 +669,28 @@ app.part('list', () => {
     const below = box.bottom + 6 + offsetHeight <= innerHeight - 8
     menu.style.left = Math.max(8, Math.min(box.left, innerWidth - offsetWidth - 10)) + 'px'
     menu.style.top = Math.max(8, below ? box.bottom + 6 : Math.min(box.top - 6 - offsetHeight, innerHeight - offsetHeight - 8)) + 'px'
-    const at = menu.querySelector('[aria-checked=true]') ?? menu.querySelector('button')
+    // The first key never takes a song out of a playlist.
+    const at = mouse ? menu : menu.querySelector(lines ? '.lines [aria-checked=false], [data-fresh]' : '[aria-checked=true], button')
     at?.focus({ preventScroll: true })
-    at?.scrollIntoView({ block: 'nearest' })
+    if (at !== menu) at?.scrollIntoView({ block: 'nearest' })
   }
+
+  // The covers of a playlist, as in the sidebar: four of them, or one.
+  const FACES = 12
+  function faces() {
+    const all = [...menu.querySelectorAll('.lines button')]
+    for (const button of all) {
+      const there = [...new Set(button.ids.map(id => app.covers.get(id)?.data).filter(Boolean))]
+      button.firstChild.replaceChildren(...there.slice(0, there.length > 3 ? 4 : 1).map(src => Object.assign(new Image(), { src, alt: '' })))
+    }
+    app.covers.want('listMenu', all.flatMap(button => button.ids))
+  }
+  app.on('cover', () => { if (!menu.hidden) faces() })
+
   function close(back = true) {
     if (menu.hidden) return
     menu.hidden = true
+    app.covers.want('listMenu', [])
     opener?.setAttribute('aria-expanded', false)
     opener = null
     if (back) (came?.closest('#bar button') ?? list).focus({ preventScroll: true })
@@ -663,7 +729,7 @@ app.part('list', () => {
     else if (to !== undefined) all[(to + all.length) % all.length]?.focus()
     else if (event.key.length === 1 && event.key !== ' ' && !event.metaKey) {
       // A letter goes to the next line that begins with it.
-      const begins = button => button.lastChild.textContent.toLowerCase().startsWith(event.key.toLowerCase())
+      const begins = button => button.textContent.toLowerCase().startsWith(event.key.toLowerCase())
       ;[...all.slice(at + 1), ...all.slice(0, at + 1)].find(begins)?.focus()
     } else return
     event.preventDefault()
@@ -675,35 +741,48 @@ app.part('list', () => {
     if (reopened(event.currentTarget)) return
     const now = sorted(), choices = Object.entries(SORTS)
     if (app.open !== 'all') choices.unshift([null, 'Playlist order'])
-    const change = next => { sorts.set(app.open, next); find(); label() }
     const rows = choices.map(([by, name]) => ({ name, tick: by === now.by, run: () => change({ by, down: false }) }))
-    if (now.by) rows.push(null, { name: 'Other way round', tick: now.down, run: () => change({ ...now, down: !now.down }) })
-    popup(event.currentTarget, 'Order', rows)
+    if (now.by) rows.push(null, { name: 'Reverse order', tick: now.down, run: () => change({ ...now, down: !now.down }) })
+    popup(event.currentTarget, 'Order', rows, event.detail > 0)
+  }
+  function change(next) {
+    sorts.set(app.open, next)
+    find()
+    label()
+  }
+  // A click on a head sorts by it, and the next one turns it round. The keys stay with the list.
+  heads.onmousedown = event => event.preventDefault()
+  heads.onclick = event => {
+    const head = event.target.closest('button'), by = head?.dataset.by || null, now = sorted()
+    if (head) change({ by, down: !!by && by === now.by && !now.down })
   }
 
   /* ---------- songs into playlists, and out of them ---------- */
 
   // `held` is what `hand` gives: {ids, items, from, label}.
-  function choice(near, held, all = false) {
+  // The + has the playlists, and the other mouse button also has what the buttons of the row do.
+  function choice(near, held, all = false, mouse = all) {
     if (reopened(near)) return
-    const wanted = new Set(held.ids), lists = app.playlists.filter(one => one.kind === 'own')
-    const rows = lists.map(({ key, name, ids }) => {
+    const wanted = new Set(held.ids), one = held.ids.length === 1 ? held.ids[0] : null, rows = []
+    if (all && app.songs.get(one)?.available) {
+      rows.push(heard() === one ? { name: 'Stop listening', run: quiet } : { name: 'Listen', run() { listen(one) } })
+      for (const deck of app.view === 'one' ? [0] : [0, 1]) rows.push({ name: 'Load on deck ' + 'AB'[deck], run() { load(deck, one) } })
+      rows.push(null)
+    }
+    rows.push({ head: 'Add to playlist' })
+    for (const { key, name, kind, ids } of app.playlists) {
+      // The songs are in the playlist that is open. The way out of it is below.
+      if (kind !== 'own' || held.items && key === held.from) continue
       const there = new Set(ids), n = [...wanted].filter(id => there.has(id)).length
       const tick = n === wanted.size || (n ? 'mixed' : false)
-      return { name, tick, run() { tick === true ? takeOut(key, held) : put(key, held) } }
-    })
-    if (rows.length) rows.push(null)
-    rows.push({ name: 'New playlist', sign: 'plus', run: button => naming(button, held) })
-    if (all) {
-      const only = held.ids.length === 1 && app.songs.get(held.ids[0])?.available ? held.ids[0] : null, first = []
-      for (const deck of only === null ? [] : app.view === 'one' ? [0] : [0, 1]) {
-        first.push({ name: 'Load on deck ' + 'AB'[deck], run() { load(deck, only) } })
-      }
-      if (held.items) first.push({ name: `Take out of “${app.playlist(held.from)?.name}”`, run() { remove(held) } })
-      if (held.ids.length === 1 && app.about && app.songs.has(held.ids[0])) first.push({ name: 'About this song', run() { app.about(held.ids[0]) } })
-      if (first.length) rows.unshift(...first, null)
+      rows.push({ name, tick, ids, run() { tick === true ? takeOut(key, held) : put(key, held) } })
     }
-    popup(near, `Add ${held.label} to a playlist`, rows)
+    rows.push({ name: 'Make a new playlist…', sign: 'plus', fresh: true, run: button => naming(button, held) })
+    const last = []
+    if (held.items) last.push({ name: `Take out of “${app.playlist(held.from)?.name}”`, run() { remove(held) } })
+    if (app.about && app.songs.has(one)) last.push({ name: 'About this song', run() { app.about(one) } })
+    if (last.length) rows.push(null, ...last)
+    popup(near, `Add ${held.label} to a playlist`, rows, mouse)
   }
 
   async function put(key, held) {
@@ -728,12 +807,14 @@ app.part('list', () => {
       const list = app.playlist(key), places = list?.items?.filter((_, n) => gone.has(list.ids[n])) ?? []
       name = list?.name
       return places.length && { id: key, items: places }
-    }).then(answer => { if (answer) app.say(`${held.label} taken out of “${name}”`) }, () => {})
+    }).then(answer => { if (answer) left(held, name) }, () => {})
   }
 
+  const left = (held, name) => app.say(`${held.label} taken out of “${name}”. ⌘Z brings ${held.ids.length === 1 ? 'it' : 'them'} back.`)
+
   function naming(button, held) {
-    const row = app.element(`<div class="naming"><input aria-label="Name of the new playlist" value="New playlist" maxlength="200" spellcheck="false" autocomplete="off">
-      <button class="main">Create</button></div>`), [input, create] = row.children
+    const row = app.element(`<div class="naming"><input aria-label="Name of the new playlist" placeholder="Name of the playlist" maxlength="200" spellcheck="false" autocomplete="off">
+      <button class="main" disabled>Create</button></div>`), [input, create] = row.children
     button.replaceWith(row)
     typing = () => {
       const name = input.value.trim()
@@ -742,26 +823,30 @@ app.part('list', () => {
       }, () => {})
     }
     create.onclick = () => close()
+    input.oninput = () => { create.disabled = !input.value.trim() }
     input.focus()
-    input.select()
     input.scrollIntoView({ block: 'nearest' })
     input.onkeydown = event => {
       if (event.key !== 'Enter' || event.isComposing) return
       event.preventDefault()
-      close()
+      // Without a name there is nothing to make yet.
+      if (input.value.trim()) close()
     }
     return true
   }
 
   function remove(held) {
-    const id = held.from, going = { open: id, items: held.items }
+    const id = held.from, going = { open: id, items: held.items }, { name } = app.playlist(id)
     leaving.add(going)
     take(shown, newest)
     // What another command took out meanwhile is no longer in the way.
     app.change('playlistRemove', () => {
       const there = new Set(app.playlist(id)?.items), left = held.items.filter(item => there.has(item))
       return left.length && { id, items: left }
-    }).then(() => leaving.delete(going), () => {
+    }).then(answer => {
+      leaving.delete(going)
+      if (answer) left(held, name)
+    }, () => {
       // They are still in the playlist, so they come back.
       leaving.delete(going)
       if (shown.open === id) take(shown, newest)
@@ -784,7 +869,8 @@ app.part('list', () => {
 
   // Why the hand can't move songs here now.
   const fixed = () => shown?.words ? 'Clear the search to move songs.'
-    : 'Choose “Playlist order” to move songs by hand.'
+    : look === 'list' ? 'Click # above the list first. Then you can move songs by hand.'
+      : 'Choose “Playlist order” to move songs by hand.'
 
   // One step with the keyboard. Rows that stand apart come together first.
   function step(by) {
@@ -866,6 +952,9 @@ app.part('list', () => {
     cells.clear()
     strips.clear()
     spare.length = 0
+    label()
+    // The heads come and go with the list.
+    tall = list.clientHeight
     measure()
     // The same songs stay on the screen.
     list.scrollTop = topOf(at)
@@ -941,7 +1030,7 @@ app.part('list', () => {
     if (key === 'Enter' && shift) {
       if (!event.repeat) afterAnswer(() => choice(cells.get(lead)?.add ?? list, hand()))
     } else if (key === 'Enter') { if (!event.repeat) afterAnswer(id => load(free(), id)) }
-    else if (key === ' ' && shift) { if (!event.repeat) afterAnswer(id => listen(id)) }
+    else if (key === ' ') { if (!event.repeat) afterAnswer(id => listen(id)) }
     else if (['Backspace', 'Delete'].includes(key) && items && ids.length) {
       if (!event.repeat && !reveal()) remove(hand())
     } else if (key === 'Escape') {
@@ -972,8 +1061,10 @@ app.part('list', () => {
     if (!target && key(event)) event.preventDefault()
   }
   // After all other parts, so that a key of the decks stays theirs. Only what nobody may mistake for Play comes before.
+  // While both decks are empty, the space bar has nothing to play there. Then it listens to the chosen song, as in Finder.
+  const nothing = () => !app.decks.some(Boolean) && app.loading.every(id => id === null)
   addEventListener('keydown', event => {
-    if (event.key === ' ' && event.shiftKey && [list, document.body].includes(event.target)) {
+    if (event.key === ' ' && (event.shiftKey || nothing()) && [list, document.body].includes(event.target)) {
       event.stopImmediatePropagation()
       typed(event)
     }
@@ -985,12 +1076,12 @@ app.part('list', () => {
   list.onscroll = () => draw()
   new ResizeObserver(() => {
     const at = Math.floor(first / grid.across) === Math.floor(list.scrollTop / grid.stepY) ? first : 0
-    const across = grid.across, before = wide, offset = list.scrollTop - topOf(at)
+    const across = grid.across, before = wide, side = grid.wide, offset = list.scrollTop - topOf(at)
     ;[wide, tall] = [list.clientWidth, list.clientHeight]
     measure()
     // Another number of covers beside each other: the same songs stay on the screen.
     if (across !== grid.across) list.scrollTop = topOf(at) + offset
-    draw(before !== wide)
+    draw(before !== wide || side !== grid.wide)
   }).observe(list)
 
   app.on('songs', () => {

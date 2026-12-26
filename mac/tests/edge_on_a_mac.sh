@@ -53,7 +53,7 @@ setInterval(() => {
     at.plus = middle(seen[0][0].querySelector('[data-add]'))
   }
   at.title = middle(document.getElementById('ownTitle'))
-  const fresh = document.querySelector('#listMenu:not([hidden]) > button:last-child'), create = document.querySelector('#listMenu:not([hidden]) .naming button')
+  const fresh = document.querySelector('#listMenu:not([hidden]) [data-fresh]'), create = document.querySelector('#listMenu:not([hidden]) .naming button')
   if (fresh) at.fresh = middle(fresh)
   if (create) at.create = middle(create)
   const volume = document.querySelector('#sound [role=slider]')
