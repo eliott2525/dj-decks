@@ -480,7 +480,7 @@ def test_nothing_moves_under_the_hand(page):
     assert [one.bounding_box() for one in boxes.all()[:5]] == was
     page.mouse.click(aim['x'] + aim['width'] / 2, aim['y'] + aim['height'] / 2)
     expect(panel.get_by_role('checkbox', name='All music')).to_be_checked()
-    expect(panel).to_contain_text(' MB')
+    expect(panel).to_contain_text(re.compile('new songs? · '))
     # Copy has the name of thousands of songs now, and isn't where Cancel was.
     expect(panel.get_by_role('button', name=re.compile(r'^Copy [\d.,]{4,} songs$'))).to_be_visible()
     assert cancel.bounding_box()['x'] == left
@@ -495,7 +495,7 @@ def test_nothing_moves_under_the_hand(page):
 def test_it_fits_in_a_small_window(page):
     plug(page, more=HAS)
     panel = look(page, 'Warm-up')
-    expect(panel).to_contain_text(' MB')
+    expect(panel).to_contain_text(re.compile('new songs? · '))
     for screen in ['one', 'two', 'music']:
         page.evaluate('view => app.show(view)', screen)
         at, foot = panel.bounding_box(), panel.locator('footer').bounding_box()

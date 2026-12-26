@@ -351,7 +351,7 @@ app.part('folders', () => {
     const undo = button('Undo', 'undo', () => { note(''); app.change('undo', {}).then(ask, () => {}) }), done = button('Done', 'done', shut)
     done.className = 'main'
     line.append(undo)
-    let late = false, pressed = false, drawn = '', from = null
+    let late = false, pressed = false, drawn = '', from = null, since = 0
 
     const isOpen = () => root.open
     function open() {
@@ -359,6 +359,7 @@ app.part('folders', () => {
       from = document.activeElement
       note('')
       root.showModal()
+      since = app.now()
       draw(true)
       body.scrollTop = 0
       root.focus({ preventScroll: true })
@@ -402,8 +403,10 @@ app.part('folders', () => {
       if (event.target === root && event.key === 'Enter') shut()
       if (!(event.metaKey || event.ctrlKey) || event.key.toLowerCase() !== 'z') event.stopPropagation()
     }
-    // Nothing gets lost here, so a press beside it closes it, and the decks are free again.
+    // Nothing gets lost here, so a press beside it closes it, and the decks are free again. The second
+    // half of a double-click that opened it doesn't.
     root.addEventListener('pointerdown', ({ clientX: x, clientY: y }) => {
+      if (app.now() - since < SAME) return
       const { left, right, top, bottom } = root.getBoundingClientRect()
       if (x < left || x > right || y < top || y > bottom) shut()
     })

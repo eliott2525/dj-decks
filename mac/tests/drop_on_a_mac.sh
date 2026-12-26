@@ -93,7 +93,7 @@ drop() {
     "$work/drag" $from $target &
     sleep 3
     screencapture -x "$to/drop-held.png"
-    [[ $(within 30 "$work/hand" words "$to/drop-held.png" 2> /dev/null) == *"Drop it to add"* ]] && held=yes || held="NO, see drop-held.png"
+    [[ $(within 30 "$work/hand" words "$to/drop-held.png" 2> /dev/null) == *"Drop to add"* ]] && held=yes || held="NO, see drop-held.png"
     wait
     sleep 1
     if [[ $(cat "$got" 2> /dev/null) == "dropped 1"$'\n'"$want" ]]; then result "$what" yes; else result "$what" "NO: $(cat "$got" 2>&1)"; fi
@@ -101,7 +101,7 @@ drop() {
 }
 drop "Quiet Hour" "$music/Quiet Hour.wav" "a song from Finder is dropped on the window"
 drop "Bought today" "$music/Bought today" "a folder from Finder is dropped on the window"
-[[ $(hand words) == *"Drop it to add"* ]] && result "the window is free again" "NO" || result "the window is free again" yes
+[[ $(hand words) == *"Drop to add"* ]] && result "the window is free again" "NO" || result "the window is free again" yes
 
 # On GitHub's Intel Macs with macOS 26, making an NSOpenPanel waits for the panel service of macOS itself, from 15 seconds to
 # more than 120, and it is the same however the page asks for it (run 51730658816). On Apple Silicon it takes about a

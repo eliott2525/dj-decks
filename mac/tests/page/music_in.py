@@ -585,6 +585,7 @@ def test_a_press_beside_it_closes_it_and_play_stays_play(page):
     page.evaluate('app.load(0, "1")')
     until(page, 'app.decks[0]?.id === "1"')
     dialog = folders(page)
+    pause(page)
     page.mouse.click(1300, 860)
     expect(dialog).to_be_hidden()
     assert page.evaluate('app.decks[0].id') == '1'

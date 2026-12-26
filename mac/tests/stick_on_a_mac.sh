@@ -150,7 +150,7 @@ copy() {
     hdiutil attach -quiet "$image" || stop "$format: macOS takes the stick again"
     "$player" find "$top" numbered || stop "$format: the player still finds what was there before"
     result "$format: the player still finds what was there before" yes
-    reads "Go on" 30 && press "Go on" middle
+    reads "Continue" 30 && press "Continue" middle
     reads "is ready" 120 || stop "$format: the copy goes on"
     shot "$kind-4-went-on"
     press "Eject" middle

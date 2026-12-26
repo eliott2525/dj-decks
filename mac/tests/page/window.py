@@ -336,8 +336,8 @@ def test_the_keys_go_through_the_sidebar(page):
     page.keyboard.press('Home')
     assert page.evaluate('app.open') == 'all'
     assert not [op for op, _ in asked(page) if op.startswith('playlist')]
-    # Tab stops there once.
-    assert page.locator('#lists [tabindex="0"]').count() == 1
+    # Tab stops there once, and at Edit.
+    assert page.locator('#lists .item[tabindex="0"]').count() == 1
 
 
 def test_the_space_bar_stays_play(page):
@@ -437,6 +437,8 @@ MANY = """({ answers }) => { const list = answers.list; answers.list = () => { c
 
 @opens(before=MANY)
 def test_the_edge_scrolls(page):
+    # The sidebar is complete now: this line takes its place from the playlists.
+    expect(page.locator('#missing')).to_be_visible()
     lists = page.locator('#lists').bounding_box()
     top = lambda box: page.evaluate('id => document.getElementById(id).scrollTop', box)
     songs(page, None, ['1'], 100, lists['y'] + lists['height'] - 4)
