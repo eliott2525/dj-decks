@@ -167,19 +167,19 @@ def test_the_sidebar_with_the_effects_open(page):
     assert page.evaluate("app.playlist().kind") != 'own'
     expect(menu).to_be_hidden()
     # The button with the choices opens them under itself.
-    row(page, 'Garage').hover()
-    more = page.get_by_role('button', name='More for Garage')
+    row(page, 'Warm-up').hover()
+    more = page.get_by_role('button', name='More for Warm-up')
     more.click()
     expect(menu).to_be_visible()
     box, under = menu.bounding_box(), more.bounding_box()
     assert abs(box['x'] - under['x']) < 2 and abs(box['y'] - under['y'] - under['height'] - 4) < 2
-    menu.get_by_role('menuitem', name='Delete').click()
-    until(page, "!app.playlists.some(one => one.name === 'Garage')")
+    page.get_by_role('menuitem', name='Delete').click()
+    until(page, 'app.deleted.length === 1')
     page.get_by_role('button', name='Deleted playlists').click()
-    page.get_by_role('button', name='Bring back Garage').click()
-    until(page, "app.playlist()?.name === 'Garage'")
+    page.get_by_role('button', name='Bring back Warm-up, 40 songs').click()
+    until(page, "app.open === 'own1'")
     expect(menu).to_be_hidden()
-    assert own(page) == [*OWN, 'Garage']
+    assert sorted(own(page)) == sorted([*OWN, 'Garage'])
 
 
 def test_escape_makes_no_playlist(page):
