@@ -774,17 +774,21 @@ def test_an_empty_deck_is_one_line_and_the_second_song_moves_nothing(page):
 def test_the_first_song_moves_the_list_only_at_the_press(page):
     """Not at the answer: a fast hand is on the next song by then. And the chosen song stays under the hand."""
     top = lambda n: page.evaluate('n => document.getElementById("song-" + n).getBoundingClientRect().top', n)
-    page.evaluate('() => { pretend.slow = 600 }')
     page.locator('#list').focus()
     for n in range(10):
         page.keyboard.press('ArrowDown')
     lead = page.locator('#list').get_attribute('aria-activedescendant').removeprefix('song-')
     before = top(lead)
+    rest(page, 200)
+    page.evaluate('() => { pretend.slow = 1200 }')
     page.keyboard.press('Enter')
-    assert page.locator('#decks').bounding_box()['height'] > 200 and page.evaluate('!!app.loading[0] && !app.decks[0]')
-    assert abs(top(lead) - before) < 1
+    # The list answers what was asked before.
+    until(page, 'app.loading[0]')
+    now = page.evaluate('() => [document.getElementById("decks").offsetHeight > 200, !!app.loading[0], !app.decks[0]]')
+    assert now == [True, True, True], now
+    assert abs(top(lead) - before) < 1, (top(lead), before)
     after = page.locator('#music').bounding_box()
-    until(page, 'app.decks[0] && !app.loading[0]')
+    until(page, 'app.decks[0] && !app.loading[0]', 10)
     rest(page, 100)
     assert page.locator('#music').bounding_box() == after and abs(top(lead) - before) < 1
 

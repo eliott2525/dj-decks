@@ -11,7 +11,7 @@
 .big { position: relative; background: var(--bg); cursor: grab; touch-action: none; min-width: 0; overflow: hidden; contain: strict }
 .big.held { cursor: grabbing }
 /* Without a song there is nothing to look at. */
-.big.none { background: var(--side) } .big.none, .whole.none { cursor: default }
+.big.none, .whole.none { cursor: default }
 .big > * { position: absolute; left: 0; top: 0; bottom: 0; pointer-events: none }
 .big > .sheet { transform-origin: 0 0; will-change: transform }
 .big > .sheet canvas { position: absolute; top: 0; height: 100%; display: block }

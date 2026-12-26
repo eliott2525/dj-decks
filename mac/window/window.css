@@ -60,6 +60,8 @@ body { display: grid; grid-template: 46px auto minmax(0, 1fr) / 218px minmax(0, 
    deck.js says which decks are empty: .no-a and .no-b. */
 #decks.no-a .a:is(.hands, .tools, .facts, .whole, .big, .chan), #decks.no-b .b:is(.hands, .tools, .facts, .whole, .big, .chan) { display: none }
 .one #decks.no-a .zoom, #decks.no-a.no-b .zoom { display: none }
+/* The first song is on its way. */
+#decks:not(:has(.big:not(.none))) .zoom { visibility: hidden }
 :is(.one, .two, .music) .no-a .art.a, :is(.one, .two, .music) .no-b .art.b { display: grid; grid-column: 1; width: 44px; height: 44px; border-radius: 12px }
 .one #decks.no-a { grid-template: 72px / 44px minmax(0, 1fr); padding-bottom: 0 }
 .one .no-a :is(.art, .name).a { grid-row: 1 } .one .no-a .name.a { grid-column: 2 } .one .no-a .back.a { grid-area: 1 / 1 / 2 / 3 }
