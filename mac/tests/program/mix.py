@@ -26,7 +26,7 @@ async def test_transition(s):
     print('        Deck A alone, then deck B alone in the room')
     # A deck that plays takes no other song, and says so.
     await s.page.evaluate('app.load(1, [...app.songs.keys()][0])')
-    await expect(s.page.locator('#say')).to_contain_text('Deck B is playing')
+    await expect(s.page.locator('#decks .name.b')).to_contain_text('Deck B is playing')
     assert await s.page.evaluate('app.decks[1].title') == 'Beta'
     await s.quit()
 

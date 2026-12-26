@@ -116,7 +116,8 @@
       .filter(({ song }) => song && terms.every(term => plain(song.title + ' ' + song.artist + ' ' + song.album).some(word => word.startsWith(term)))
         && (!bpm || (song.grid && song.grid.bpm >= bpm[0] && song.grid.bpm <= bpm[1])))
     const by = { artist: s => s.artist, title: s => s.title, bpm: s => s.grid?.bpm ?? 1e9 }[sort]
-    if (by) found = found.sort((a, b) => by(a.song) < by(b.song) ? -1 : by(a.song) > by(b.song) ? 1 : 0)
+    const alphabet = new Intl.Collator('en', { sensitivity: 'base', numeric: true }).compare
+    if (by) found = found.sort((a, b) => sort === 'bpm' ? by(a.song) - by(b.song) : alphabet(by(a.song), by(b.song)))
     return { ids: found.map(one => one.song.id), items: list?.items ? found.map(one => one.item) : null }
   }
 

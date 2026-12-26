@@ -343,6 +343,8 @@ class Robot:
                 await w.mouse.dblclick(row['x'], row['y'])
                 if ids and await w.find('button', '^play, deck', True):
                     must['load'] = 1
+                else:
+                    must['unsure'] = 1
             elif what == 'drop':
                 await w.mouse.move(row['x'], row['y'])
                 await w.mouse.down()
@@ -362,6 +364,7 @@ class Robot:
                     self.allow('mixLoad' if deck is not None else 'playlistAdd', deck=deck, ids=ids, key=key)
                     await w.carry(row, place)
                     must['load' if deck is not None else 'playlistAdd'] = 1 if ids else 0
+                    must['unsure'] = 0 if ids else 1
         elif what == 'type':
             words, clear = more
             if at := await w.find('searchbox', '^search', True):
@@ -422,7 +425,7 @@ class Robot:
                 for one in self.asked:
                     one[0] = one[0] or ended + 2500 + 5 * w.slow
             way = f'{self.where}, step {len(self.done)}: ' + '; '.join(w.log[-5:])
-            loads, adds = must.pop('load', 0), must.pop('playlistAdd', 0)
+            loads, adds, unsure = must.pop('load', 0), must.pop('playlistAdd', 0), must.pop('unsure', 0)
             loose = any(step[0] in ['press', 'key'] for step in burst)
             for (op, deck, press), count in must.items():
                 got = await w.counted(since, op, count, deck=deck, press=press)
@@ -438,7 +441,8 @@ class Robot:
                         w.run.report.numbers.append(f'late, and right 2 s later: {op} for a song that was carried or double-clicked, {self.where}')
                     if got < wants and await w.js('hands.message()') == words and not loose:
                         w.fault('lost press', f'{op}: {wants} songs carried or double-clicked, {got} messages and no word about it', part, way)
-                    elif got > wants and not loose:
+                    # A song with a name that several have was loaded too, and nobody counted it.
+                    elif got > wants + unsure and not loose:
                         w.fault('doubled press', f'{op}: {wants} songs carried or double-clicked, {got} messages', part, way)
             for one in await w.sent(since):
                 if CHANGES.match(one['op']) and not self.explained(one):

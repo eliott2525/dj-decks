@@ -18,7 +18,7 @@ The list only marks a song when its file is missing, cut short or damaged, or wh
 
 1. Choose **New playlist** in the sidebar, or press Command-N, and type its name.
 2. Drag songs onto the playlist, or press **+** on a song and choose the playlist.
-3. Open the playlist and drag a song to another place. Backspace removes it from the playlist. The song stays in your library.
+3. Open the playlist and drag a song to another place. Delete removes it from the playlist. The song stays in your library.
 4. The **···** button of a playlist renames or deletes it. **Deleted playlists** in the sidebar brings one back.
 5. Command-Z takes back each of these steps.
 

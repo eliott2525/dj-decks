@@ -180,7 +180,7 @@ async def cables(s):
     for to in ['phones', 'split']:
         await expect(plays(to)).to_be_hidden()
     await plays('separate').click()
-    await expect(s.goes).to_have_attribute('aria-label', 'Sound output: Test interface, Room and headphones apart')
+    await expect(s.goes).to_have_attribute('aria-label', 'Sound output: Test interface, Separate outputs')
     near(await s.heard(), 0, 0, .127, .127)
     await page.keyboard.press('Escape')
     await s.picture('separate')

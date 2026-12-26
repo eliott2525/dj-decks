@@ -495,6 +495,8 @@ app.part('folders', () => {
     // Nothing is missing there any more, so nobody needs the old place.
     if (left && !left.there && !music.missing.some(one => one.folder === place)) {
       await app.change('leave', { place }).catch(() => {})
+      // What was wrong there was found again in the new place.
+      troubles = troubles.filter(one => !inside(one.place, place))
       ask()
     }
     if (app.songs.get(id)?.available) say(place ? `“${last(place)}” is back.` : `“${name}” is back.`)

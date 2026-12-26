@@ -26,6 +26,9 @@ def names(page):
 
 def test_a_song_beside_the_mix(page):
     mix(page)
+    # The first WebKit on a fresh machine draws nothing for a second while it compiles its shaders. The listen begins after it.
+    page.evaluate('() => { window.last = 0; window.even = 0; app.on("frame", at => { even = at - last < 200 ? even + 1 : 0; last = at }) }')
+    until(page, 'even > 5', 20)
     page.evaluate("""() => {
         window.pictures = []
         window.trip = 0

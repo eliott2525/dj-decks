@@ -12,6 +12,7 @@ import json
 import os
 from pathlib import Path
 import random
+import re
 import sys
 import tempfile
 import time
@@ -221,7 +222,8 @@ async def owner(browser, root):
             await expect(page.locator('#count')).to_contain_text(f'{n} song', timeout=60000)
 
         async def said(words):
-            await expect(page.locator('#say')).to_contain_text(words, timeout=60000)
+            # An open dialog says it itself.
+            await expect(page.locator('#say:visible, dialog[open] footer').filter(has_text=words).first).to_be_visible(timeout=60000)
 
         async def picture(name):
             if PICTURES:
@@ -240,19 +242,23 @@ async def owner(browser, root):
         await songs(4)
         await expect(page.locator('#first')).to_be_hidden()
         await page.locator('#folders').click()
-        panel = page.locator('#have')
-        for words in ['1 file · In iCloud, and not on this Mac', '1 file · A kind of file that Decks can’t play',
-                      '1 file · Damaged, or without music in it', 'Set.m3u8 · 1 song']:
-            await expect(panel).to_contain_text(words)
+        folders, lost, info = [page.locator(id) for id in ('#musicFolders', '#absentSongs', '#songInfo')]
+        await folders.get_by_text('3 files can’t be used').click()
+        for words in ['In iCloud, and not on this Mac', 'A kind of file that Decks can’t play', 'Damaged, or without music in it']:
+            await expect(folders).to_contain_text(words)
+        await folders.get_by_text('1 song of “Set.m3u8” can’t be found').click()
+        await expect(folders).to_contain_text('Gone.wav')
         await picture('troubles')
+        await page.keyboard.press('Escape')
 
         # A playlist and a correction, which have to outlive all that follows.
         one = await track('01')
         await page.evaluate("ids => app.change('playlistMake', { name: 'Tonight', ids }).then(() => {})", [one['id']])
         await page.evaluate('id => app.about(id)', one['id'])
-        await panel.get_by_label('Key of 01').select_option('3A')
-        await expect(panel).to_contain_text('You have set it')
+        await info.get_by_label('Key of 01').select_option('3A')
+        await expect(info).to_contain_text('Set by you')
         assert (await track('01'))['key'] == 'Bbm', await track('01')
+        await page.keyboard.press('Escape')
 
         # One song from Finder.
         give(root, 'dropped', bought / '09.wav')
@@ -260,54 +266,54 @@ async def owner(browser, root):
         await said('1 song added.')
         await songs(5)
 
-        # The folder gets another name in Finder.
-        await page.keyboard.press('Escape')
+        # The folder gets another name in Finder. The dialog looks for new music by itself.
         renamed = source.rename(root / 'Records 2026')
         await page.locator('#folders').click()
-        await panel.get_by_role('button', name='Look for new music').click()
-        await said('“Records” isn’t there now. Is its disk connected?')
-        await expect(panel).to_contain_text('4 songs wait for it')
+        await expect(folders).to_contain_text('4 songs wait for it', timeout=30000)
         await picture('away')
         give(root, 'chosen', renamed)
-        await panel.get_by_role('button', name='Find the folder Records').click()
-        await said('Found again: “Records”.')
-        await expect(panel).to_contain_text('Records 2026')
-        await expect(panel).not_to_contain_text('Not there now')
+        await folders.get_by_role('button', name='Find the folder Records').click()
+        await said('“Records” is back.')
+        await expect(folders).to_contain_text('Records 2026')
+        await expect(folders).not_to_contain_text('Not connected')
+        await expect(folders.get_by_text('3 files can’t be used')).to_have_count(1)
+        await page.keyboard.press('Escape')
         one = await track('01')
         assert one['available'] and one['key'] == 'Bbm' and one['keyEdited'], one
 
         # One file is deleted, and one that looks like it has another sound.
         kept = root / 'kept.wav'
         (renamed / '01.wav').rename(kept)
-        await panel.get_by_role('button', name='Look for new music').click()
-        await expect(panel).to_contain_text('1 song without a file', timeout=30000)
-        await expect(panel).to_contain_text('It was 01.wav')
+        await page.locator('#folders').click()
+        await expect(page.locator('#missing')).to_have_text('1 file missing', timeout=30000)
+        await page.keyboard.press('Escape')
+        await page.locator('#missing').click()
+        await expect(lost).to_contain_text('Was in')
         give(root, 'chosen', renamed / '02.wav')
-        await panel.get_by_role('button', name='Find 01', exact=True).click()
+        await lost.get_by_role('button', name='Find 01', exact=True).click()
         await said('has another sound')
-        await panel.get_by_role('button', name='Take 01 out of the library').click()
-        await said('“01” taken out.')
+        await lost.get_by_role('button', name='Remove 01', exact=True).click()
+        await said('“01” removed.')
         await songs(4)
-        await page.evaluate("dispatchEvent(new Event('decks-undo')); app.change('', () => null)")
-        if not await track('01'):
-            # The part that owns Undo isn't in this window yet.
-            await page.evaluate("app.change('undo', {}).then(() => {})")
+        await lost.get_by_role('button', name='Undo').click()
         await songs(5)
         give(root, 'chosen', kept)
-        await panel.get_by_role('button', name='Find 01', exact=True).click()
+        await lost.get_by_role('button', name='Find 01', exact=True).click()
         await said('“01” is back.')
+        await page.keyboard.press('Escape')
         # It has no title inside, so its new file gives it a new name.
         one = await track('kept')
         assert one['available'] and one['key'] == 'Bbm', one
 
         # The folder leaves, and comes again. The song that was found somewhere else stays, and so does the dropped one.
-        await panel.get_by_role('button', name='Forget the folder Records 2026').click()
-        await panel.get_by_role('button', name='Forget', exact=True).click()
-        await said('is forgotten, with 3 songs')
+        await page.locator('#folders').click()
+        await folders.get_by_role('button', name='Remove the folder Records 2026').click()
+        await folders.get_by_role('button', name='Remove', exact=True).first.click()
+        await said('“Records 2026” removed.')
         await songs(2)
         assert len(list(renamed.iterdir())) == 7, 'no file is touched'
         give(root, 'chosen', renamed)
-        await panel.get_by_role('button', name='Add music').click()
+        await folders.get_by_role('button', name='Add music…').click()
         await songs(5)
         lists = await page.evaluate("app.playlists.map(list => [list.name, list.ids.length])")
         assert ['Tonight', 1] in lists, lists
@@ -319,53 +325,21 @@ async def owner(browser, root):
         # A song that is bought into a folder that Decks knows is there at the next start, without a press.
         await expect(page.locator('#music')).to_contain_text('77', timeout=60000)
 
-        # Without the AI model, nobody knows where the bar begins. The owner answers all questions about one song.
+        # Without the AI model, nobody knows where the bar begins. The window doesn't bother the owner with it.
         for _ in range(600):
-            id = await page.evaluate("app.doubts().find(id => app.songs.get(id).grid && !app.songs.get(id).waiting) ?? null")
-            if id:
+            found = await page.evaluate("[...app.songs.values()].find(song => song.grid && !song.waiting && song.issues.length) ?? null")
+            if found:
                 break
             await page.wait_for_timeout(100)
-        assert id, await page.evaluate("[...app.songs.values()].map(song => [song.title, song.waiting, song.grid, song.issues])")
-        await page.evaluate("""id => {
-          const at = document.createElement('button')
-          at.id = 'at'
-          at.textContent = 'Check'
-          at.style.cssText = 'position:absolute;left:300px;top:600px;z-index:1'
-          document.body.append(at)
-          at.onclick = () => app.question(id, at)
-        }""", id)
-        answered = []
-        while note := await page.evaluate('id => app.doubt(id)', id):
-            assert note not in answered, (note, answered)
-            answered.append(note)
-            pop = page.locator('#question')
-            if not await pop.is_visible():
-                await page.locator('#at').click()
-            # The next question is drawn a moment later, so wait for the button that belongs to it.
-            sure = {'Check key': 'It’s ', 'Check beats': 'It’s right', 'Check first beat': 'It’s right'}.get(note)
-            if sure:
-                # The button of the next question can stand in the same place, and a double-click is one click.
-                await page.wait_for_timeout(600)
-                await pop.get_by_text(sure).click()
-            else:
-                # The deck does this: the owner puts the first beat of a bar under the line there.
-                await page.evaluate("id => app.change('edit', { id, field: 'grid', value: { ...app.songs.get(id).grid, bar: true } }).then(() => {})", id)
-            for _ in range(200):
-                if await page.evaluate('id => app.doubt(id)', id) != note:
-                    break
-                await page.wait_for_timeout(20)
-        await expect(page.locator('#question')).to_be_hidden()
-        assert 'Set first beat' in answered, answered
-        await page.evaluate('app.refresh()')
-        track = await page.evaluate('id => app.songs.get(id)', id)
-        assert track['grid']['bar'] and not track['issues'] and id not in await page.evaluate('app.doubts()'), track
+        assert found, await page.evaluate("[...app.songs.values()].map(song => [song.title, song.waiting, song.grid, song.issues])")
+        await expect(page.locator('body')).not_to_contain_text(re.compile('check|not sure|may be wrong', re.I))
 
     await session(browser, root, first)
     song(root / 'Records 2026', 77, 6)
     # Six seconds are too short for beat lines.
     song(root / 'Records 2026', 10, 20)
     await session(browser, root, again)
-    print(f'The new window in {kind} with the real program: added, dropped, renamed, deleted, found, taken out, forgotten')
+    print(f'The new window in {kind} with the real program: added, dropped, renamed, deleted, found, removed')
 
 
 async def windows():

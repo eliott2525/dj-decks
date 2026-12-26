@@ -64,8 +64,8 @@ class Window(playlists.Window):
         raise AssertionError(f'{found} instead of {right}')
 
     async def order(self, name):
-        await self.loc('#listSort').click()
-        await self.loc('#listMenu button', has_text=name).click()
+        # Another click on the same head turns the order round.
+        await self.loc('#listHeads').get_by_role('button', name=name).click()
 
     async def carry(self, what, to, at=.1):
         a, b = await what.bounding_box(), await to.bounding_box()
@@ -104,12 +104,11 @@ async def run(browser):
         await w.shot('list')
 
         # The program and the page together, in each order and both ways.
-        for name in ['Title', 'Artist', 'BPM', 'Key', 'Date added']:
+        for name in ['Title', 'Artist', 'BPM', 'Key', 'Added']:
             await w.order(name)
-            await w.until(f'() => document.querySelector("#listSort").textContent.startsWith("{name}")')
             await asyncio.sleep(.2)
             one = await w.titles()
-            await w.order('Other way round')
+            await w.order(name)
             await asyncio.sleep(.2)
             other = await w.titles()
             assert sorted(one) == sorted(other) == sorted(TITLES), name

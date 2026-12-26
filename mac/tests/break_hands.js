@@ -194,7 +194,10 @@ window.hands = (() => {
   }
   // Whether the owner may have sorted them: up or down, by something that a song has.
   function sortedBy(rows) {
-    const songs = rows.map(row => [...truth.songs.values()].find(song => row.text.includes(song.title) && row.text.includes(song.artist ?? '')))
+    // “Broken Cinder (Dub)” has the name of “Broken Cinder” in it, so the longest name that fits is the song.
+    const songs = rows.map(row => [...truth.songs.values()].filter(song => row.text.includes(song.title) && row.text.includes(song.artist ?? ''))
+      .reduce((best, song) => best?.title.length >= song.title.length ? best : song, null))
+    if (songs.includes(null)) return false
     const less = (a, b) => typeof a === 'string' ? a.localeCompare(b, undefined, { sensitivity: 'base', numeric: true }) : a - b
     return [s => s.title, s => s.artist, s => s.grid && Math.round(s.grid.bpm), s => s.wheel, s => s.key, s => Math.floor(s.seconds)].some(by => {
       const has = songs.map(by).filter(one => one !== null && one !== undefined && one !== '')
