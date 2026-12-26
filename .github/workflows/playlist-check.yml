@@ -11,14 +11,10 @@ concurrency:
   group: playlist-check-${{ github.ref }}
   cancel-in-progress: true
 jobs:
-  # The real window with a pretend program, on the Macs that are free at once. They can't start the app itself.
+  # The real window with a pretend program, on a Mac that is free at once. It can't start the app itself.
   window:
     if: ${{ startsWith(github.ref, 'refs/heads/playlist-check/window/') }}
-    strategy:
-      fail-fast: false
-      matrix:
-        on: [macos-15-intel, macos-26-intel]
-    runs-on: ${{ matrix.on }}
+    runs-on: macos-26-intel
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v5
@@ -26,16 +22,12 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: ${{ !cancelled() }}
         with:
-          name: Window-pictures-${{ matrix.on }}
+          name: Window-pictures
           path: ${{ runner.temp }}/pictures
           retention-days: 7
   mac:
     if: ${{ !startsWith(github.ref, 'refs/heads/playlist-check/window/') }}
-    strategy:
-      fail-fast: false
-      matrix:
-        on: [macos-15, macos-26]
-    runs-on: ${{ matrix.on }}
+    runs-on: macos-26
     timeout-minutes: 12
     steps:
       - uses: actions/checkout@v5
@@ -49,6 +41,6 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: ${{ !cancelled() }}
         with:
-          name: Playlist-pictures-${{ matrix.on }}
+          name: Playlist-pictures
           path: ${{ runner.temp }}/pictures
           retention-days: 7

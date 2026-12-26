@@ -1,6 +1,6 @@
 # Decks for Mac
 
-Prepare tracks in a local window on Apple Silicon, macOS 13 or later. Decks shares the [music library](../library/README.md) with the command-line tool. A correction belongs to the sound in a file. Renaming that file leaves the correction intact.
+Prepare tracks in a local window on Apple Silicon. Decks is built for macOS 13 or later and [tested on macOS 26 only](../DECISIONS.md). It shares the [music library](../library/README.md) with the command-line tool. A correction belongs to the sound in a file. Renaming that file leaves the correction intact.
 
 ## Try it
 
