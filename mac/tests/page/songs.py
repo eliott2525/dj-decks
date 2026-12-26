@@ -2,6 +2,8 @@
 import os
 from hand import STANDARD, asked, deck, drag, expect, load, opens, picture, run, until
 
+# How high a row is.
+ROW = 48
 SLOW = 'pretend => { pretend.slow = 150 }'
 
 
@@ -45,10 +47,19 @@ def playlist(page, name):
     return page.evaluate('name => pretend.answers.list().playlists.find(one => one.name === name).ids', name)
 
 
+def head(page, name):
+    """The head of a column. A click sorts by it, and another one turns the order round."""
+    return page.locator('#listHeads').get_by_text(name, exact=True)
+
+
 def order(page, name):
-    page.locator('#listSort').click()
-    page.locator('#listMenu button', has_text=name).click()
+    head(page, name).click()
     quiet(page)
+
+
+def sorted_by(page):
+    """The head that is black, with its arrow."""
+    return page.evaluate("() => [...document.querySelectorAll('#listHeads [aria-current]')].map(one => one.textContent + one.dataset.way).join()")
 
 
 def quiet(page):
@@ -120,7 +131,7 @@ def test_awkward_songs_say_it_calmly(page):
     assert row(page, 4).locator('.tone').get_attribute('title') == 'No key found'
     assert row(page, 3).locator('.speed').text_content() == '–' and row(page, 4).locator('.tone').text_content() == '–'
     # A very long title stays in one line and in its column.
-    assert row(page, 5).bounding_box()['height'] == 58
+    assert row(page, 5).bounding_box()['height'] == ROW
     assert page.evaluate('() => document.querySelector("#song-5 b").scrollWidth > document.querySelector("#song-5 b").clientWidth')
     row(page, 6).hover()
     assert row(page, 6).get_by_text('A', exact=True).is_disabled()
@@ -217,6 +228,13 @@ def test_several_songs_are_chosen_and_go_into_a_playlist_together(page):
     expect(page.locator('#count')).to_have_text('5,000 of 5,000 chosen')
     page.keyboard.press('Escape')
     assert chosen(page) == [3]
+    # So does a click beside the songs, where there are only a few.
+    in_sidebar(page, 'Closing').click()
+    expect(page.locator('#bar h1')).to_have_text('Closing')
+    page.keyboard.press('Meta+a')
+    box = page.locator('#list').bounding_box()
+    page.mouse.click(box['x'] + 300, box['y'] + box['height'] - 5)
+    assert len(chosen(page)) == 1
 
 
 def test_the_keyboard_goes_through_the_list(page):
@@ -384,13 +402,14 @@ def test_the_order_by_tempo_key_and_name(page):
     page.locator('#screens button', has_text='Library').click()
     field = '''what => { const all = [...document.querySelectorAll('.row:not([hidden])')].sort((a, b) => a.cell.n - b.cell.n)
         return all.slice(0, 20).map(one => { const song = app.songs.get(one.cell.id); return what === 'bpm' ? song.grid?.bpm : song[what] }) }'''
+    assert sorted_by(page) == 'Added↓'
     order(page, 'BPM')
-    expect(page.locator('#listSort')).to_have_text('BPM ↑')
+    assert sorted_by(page) == 'BPM↑'
     tempos = page.evaluate('() => pretend.tracks.map(one => one.grid?.bpm).filter(Boolean).sort((a, b) => a - b)')
     first = page.evaluate(field, 'bpm')
     assert first == tempos[:len(first)] and len(first) > 8
-    order(page, 'Other way round')
-    expect(page.locator('#listSort')).to_have_text('BPM ↓')
+    order(page, 'BPM')
+    assert sorted_by(page) == 'BPM↓'
     assert page.evaluate(field, 'bpm') == tempos[::-1][:len(first)]
     # Songs without a tempo come last, in this direction too.
     page.locator('#list').press('End')
@@ -401,7 +420,7 @@ def test_the_order_by_tempo_key_and_name(page):
     wheels = page.evaluate('() => pretend.tracks.map(one => one.wheel).filter(Boolean).length')
     page.locator('#list').press('End')
     assert page.evaluate('app.songs.get(document.querySelector("#song-4999").cell.id).key') is None
-    seen = page.evaluate('''last => { const list = document.querySelector('#list'), all = []; for (let n = 0; n < last; n += 6) { list.scrollTop = n * 58; list.onscroll(); all.push(app.songs.get(document.querySelector('#song-' + n).cell.id).wheel) } return all }''', wheels)
+    seen = page.evaluate('''last => { const list = document.querySelector('#list'), all = []; for (let n = 0; n < last; n += 6) { list.scrollTop = n * 48; list.onscroll(); all.push(app.songs.get(document.querySelector('#song-' + n).cell.id).wheel) } return all }''', wheels)
     place = [int(one[:-1]) * 2 + (one[-1] == 'B') for one in seen]
     assert place == sorted(place) and place[-1] == 25
     order(page, 'Title')
@@ -409,13 +428,46 @@ def test_the_order_by_tempo_key_and_name(page):
     assert titles(page, 1)[0].startswith('A song')
     names = page.evaluate(field, 'title')
     assert names == sorted(names)
+    order(page, 'Time')
+    page.locator('#list').press('Home')
+    times = page.evaluate(field, 'seconds')
+    assert times == sorted(times) and times[0] == page.evaluate('Math.min(...pretend.tracks.map(one => one.seconds))')
+    # Back to the newest songs first.
+    order(page, 'Added')
+    page.locator('#list').press('Home')
+    assert sorted_by(page) == 'Added↓' and ids_of(page, 3) == ['0', '1', '2']
+
+
+def test_the_wall_has_a_menu_for_its_order(page):
+    """It has no columns, so no heads either."""
+    expect(page.locator('#listSort')).to_be_hidden()
+    order(page, 'Key')
+    page.get_by_role('button', name='Covers', exact=True).click()
+    sort, menu = page.locator('#listSort'), page.locator('#listMenu')
+    expect(sort).to_have_text('Key ↑')
+    expect(page.locator('#listHeads')).to_be_hidden()
+    sort.click()
+    menu.get_by_text('Reverse order').click()
+    expect(sort).to_have_text('Key ↓')
+    sort.click()
+    menu.get_by_text('Date added').click()
+    expect(sort).to_have_text('Date added ↓')
+
+
+def test_the_heads_stand_over_their_columns(page):
+    right = '() => ["bpm", "key", "time"].map((by, n) => Math.abs(document.querySelector(`#listHeads [data-by=${by}]`).getBoundingClientRect().right - document.querySelector("#song-0 " + [".speed", ".tone", ".long"][n]).getBoundingClientRect().right))'
+    left = '() => Math.abs(document.querySelector("#listHeads [data-by=title]").getBoundingClientRect().left - document.querySelector("#song-0 b").getBoundingClientRect().left)'
+    for name in ('All music', 'Warm-up', 'Everything from the last three summers that still works', 'Records'):
+        in_sidebar(page, name).click()
+        expect(page.locator('#bar h1')).to_have_text(name)
+        assert max(page.evaluate(right)) < 1 and page.evaluate(left) < 1, name
 
 
 def test_a_playlist_in_another_order_keeps_its_places(page):
     open_list(page, 'Closing', 12)
     before = playlist(page, 'Closing')
     order(page, 'BPM')
-    expect(page.locator('#listSort')).to_have_text('BPM ↑')
+    assert sorted_by(page) == 'BPM↑'
     id = page.evaluate('document.querySelector("#song-1").cell.id')
     # Taking one out here takes out this song, and not the one that has this place in the playlist.
     row(page, 1).click(position={'x': 200, 'y': 20})
@@ -425,8 +477,8 @@ def test_a_playlist_in_another_order_keeps_its_places(page):
     # By hand it can only be moved in its own order, and the window says so.
     left = playlist(page, 'Closing')
     page.keyboard.press('Alt+ArrowDown')
-    expect(page.locator('#say')).to_contain_text('Playlist order')
-    order(page, 'Playlist order')
+    expect(page.locator('#say')).to_contain_text('Click # above the list')
+    order(page, '#')
     assert page.evaluate('document.querySelector("#song-0").cell.id') == left[0]
     assert playlist(page, 'Closing') == left
 
@@ -473,8 +525,10 @@ def test_each_song_of_a_playlist_shows_its_place(page):
     order(page, 'BPM')
     shown = page.evaluate("() => [...document.querySelectorAll('.row:not([hidden])')].sort((a, b) => a.cell.n - b.cell.n).slice(0, 4).map(one => one.cell.id)")
     assert page.evaluate(places) == [str(ids.index(one) + 1) for one in shown]
-    # A folder and All music have no places.
+    # So does the playlist of a folder. All music has no places.
     in_sidebar(page, 'Records').click()
+    expect(row(page, 0).locator('.place')).to_have_text('1')
+    in_sidebar(page, 'All music').click()
     expect(row(page, 0).locator('.place')).to_be_hidden()
 
 
@@ -495,7 +549,7 @@ def test_a_carry_to_the_edge_takes_the_list_along(page):
     page.mouse.move(start['x'] + 200, start['y'] + 30)
     page.mouse.down()
     page.mouse.move(start['x'] + 200, box['y'] + box['height'] - 8, steps=6)
-    until(page, 'document.querySelector("#list").scrollTop + document.querySelector("#list").clientHeight >= 40 * 58 - 1', 10)
+    until(page, 'document.querySelector("#list").scrollTop + document.querySelector("#list").clientHeight >= 40 * 48 - 1', 10)
     page.mouse.up()
     quiet(page)
     assert playlist(page, 'Warm-up') == [*ids[1:-1], ids[0], ids[-1]] or playlist(page, 'Warm-up') == [*ids[1:], ids[0]]
@@ -560,7 +614,7 @@ def test_songs_leave_faster_than_the_answers(page):
     # In another order too, and a move right behind it.
     left = playlist(page, 'Closing')
     order(page, 'BPM')
-    until(page, 'document.querySelector("#listSort").textContent === "BPM ↑"')
+    assert sorted_by(page) == 'BPM↑'
     page.wait_for_timeout(600)
     sorted_ids = ids_of(page, 9)
     assert sorted_ids != left and sorted(sorted_ids) == sorted(left)
@@ -573,7 +627,7 @@ def test_songs_leave_faster_than_the_answers(page):
     page.wait_for_timeout(1500)
     left = [one for one in left if one not in sorted_ids[:2]]
     assert playlist(page, 'Closing') == left and ids_of(page, 7) == sorted_ids[2:]
-    order(page, 'Playlist order')
+    order(page, '#')
     row(page, 0).click(position={'x': 200, 'y': 20})
     page.keyboard.press('Backspace')
     page.keyboard.press('Alt+ArrowDown')
@@ -641,16 +695,22 @@ def test_the_plus_shows_where_a_song_already_is(page):
     menu = page.locator('#listMenu')
     lines = lambda: page.evaluate('() => [...document.querySelectorAll("#listMenu button")].map(one => [one.textContent, one.getAttribute("aria-checked")])')
     assert dict(lines()) == {'Friday at the Cellar': 'true', 'Warm-up': 'true', 'Closing': 'false',
-                             'Everything from the last three summers that still works': 'false', 'Empty': 'false', 'New playlist': None}
+                             'Everything from the last three summers that still works': 'false', 'Empty': 'false', 'Make a new playlist…': None, 'About this song': None}
     picture(page, 'menu')
     menu.get_by_text('Closing').click()
     quiet(page)
     expect(page.locator('#say')).to_contain_text('added to “Closing”')
     assert '12' in playlist(page, 'Closing') and menu.is_hidden()
+    # The playlists have the covers of the sidebar, and a command has none.
+    row(page, 12).get_by_text('+', exact=True).click()
+    until(page, "document.querySelectorAll('#listMenu .face img').length > 8")
+    page.keyboard.press('Escape')
     # The tick goes away with a click.
     before = playlist(page, 'Warm-up')
     page.keyboard.press('Shift+Enter')
     expect(menu).to_be_visible()
+    # Return right after it never takes the song out of a playlist: the line of the keys is one without a tick.
+    assert page.evaluate('document.activeElement.getAttribute("aria-checked")') == 'false'
     menu.get_by_text('Warm-up').click()
     quiet(page)
     assert playlist(page, 'Warm-up') == [one for one in before if one != '12']
@@ -665,7 +725,7 @@ def test_the_plus_shows_where_a_song_already_is(page):
     line = lambda: page.evaluate('document.activeElement.textContent')
     page.keyboard.press('Home')
     page.keyboard.press('ArrowUp')
-    assert line() == 'New playlist'
+    assert line() == 'About this song'
     page.keyboard.press('ArrowDown')
     assert line() == 'Friday at the Cellar'
     page.keyboard.press('e')
@@ -673,8 +733,13 @@ def test_the_plus_shows_where_a_song_already_is(page):
     page.keyboard.press('e')
     assert line() == 'Empty'
     # A new one, only with the keyboard.
-    page.keyboard.press('End')
+    page.keyboard.press('m')
+    assert line() == 'Make a new playlist…'
     page.keyboard.press('Enter')
+    # Without a name there is nothing to make.
+    expect(menu.get_by_role('button', name='Create')).to_be_disabled()
+    page.keyboard.press('Enter')
+    expect(menu).to_be_visible()
     page.keyboard.type('Late <b>hours</b>')
     page.keyboard.press('Enter')
     quiet(page)
@@ -697,7 +762,7 @@ def test_the_plus_shows_where_a_song_already_is(page):
 
 
 def name_a_new_one(page, name, n=12):
-    """+ beside a song, New playlist, and the name. Nothing has saved it yet."""
+    """+ beside a song, Make a new playlist, and the name. Nothing has saved it yet."""
     row(page, n).scroll_into_view_if_needed()
     row(page, n).hover()
     row(page, n).get_by_text('+', exact=True).click()
@@ -780,6 +845,27 @@ def test_the_other_mouse_button_shows_what_is_possible(page):
     page.locator('#listMenu').get_by_text('Take out of “Closing”').click()
     quiet(page)
     assert playlist(page, 'Closing') == [ids[0], *ids[2:]]
+    expect(page.locator('#say')).to_contain_text('taken out of “Closing”. ⌘Z brings it back.')
+    # The + has the way out too, and the playlist that is open isn't offered.
+    row(page, 0).hover()
+    row(page, 0).get_by_text('+', exact=True).click()
+    assert 'Closing' not in page.evaluate('() => [...document.querySelectorAll("#listMenu .lines button")].map(one => one.textContent)')
+    page.locator('#listMenu').get_by_text('Take out of “Closing”').click()
+    quiet(page)
+    assert playlist(page, 'Closing') == ids[2:]
+
+
+def test_a_search_in_a_playlist_goes_on_in_all_music(page):
+    open_list(page, 'Closing', 12)
+    assert page.locator('#search').get_attribute('placeholder') == 'Search in “Closing”'
+    page.locator('#search').fill('etude river')
+    page.get_by_role('button', name='Search in All music').click()
+    until(page, "document.querySelector('#song-0')?.textContent.includes('Étude')")
+    assert page.evaluate('app.open') == 'all' and page.locator('#search').input_value() == 'etude river'
+    page.locator('#search').fill('zzzz')
+    page.get_by_role('button', name='Clear the search').click()
+    expect(page.locator('#count')).to_have_text('5,000 songs')
+    assert page.locator('#search').input_value() == ''
 
 
 # ---------- the wall of covers ----------
@@ -864,6 +950,20 @@ def test_listening_from_the_cover_and_from_a_place_in_the_song(page):
     until(page, '!app.hearing')
 
 
+def test_the_space_bar_listens_while_the_decks_are_empty(page):
+    row(page, 2).click(position={'x': 200, 'y': 20})
+    page.keyboard.press('Space')
+    until(page, 'app.hearing?.id === "2"')
+    page.keyboard.press('Space')
+    until(page, '!app.hearing')
+    # With a song on a deck, it is Play as always.
+    page.keyboard.press('Enter')
+    until(page, 'app.decks[0]?.id === "2" && app.loading[0] === null')
+    page.keyboard.press('Space')
+    until(page, 'app.moving(0)')
+    assert page.evaluate('app.hearing') is None
+
+
 def test_a_carry_from_the_cover_or_the_bars_starts_no_sound(page):
     open_list(page, 'Closing', 12)
     ids = playlist(page, 'Closing')
@@ -882,7 +982,7 @@ def test_a_carry_from_the_cover_or_the_bars_starts_no_sound(page):
 # ---------- the library changes ----------
 
 def test_the_list_stays_under_the_hand_when_songs_arrive(page):
-    page.evaluate('() => { document.querySelector("#list").scrollTop = 58 * 200 }')
+    page.evaluate('() => { document.querySelector("#list").scrollTop = 48 * 200 }')
     until(page, 'document.querySelector("#song-202:not([hidden])")')
     row(page, 202).click(position={'x': 200, 'y': 20})
     before = row(page, 202).bounding_box()['y']
@@ -910,7 +1010,7 @@ def test_a_library_without_songs(page):
 
 
 def test_the_place_in_each_playlist_is_kept(page):
-    page.evaluate('() => { document.querySelector("#list").scrollTop = 58 * 300 }')
+    page.evaluate('() => { document.querySelector("#list").scrollTop = 48 * 300 }')
     until(page, 'document.querySelector("#song-301:not([hidden])")')
     row(page, 301).click(position={'x': 200, 'y': 20})
     open_list(page, 'Warm-up', 40)
