@@ -237,8 +237,8 @@ window.hands = (() => {
   const deckOf = called => ({ a: 0, b: 1 })[called.match(/deck ([ab])\b/i)?.[1].toLowerCase()] ?? null
   hands.deckOf = deckOf
   const KNOBS = [[/^volume, deck/i, 'fader', 0], [/^(high|treble)/i, 'high', -1], [/^mid/i, 'mid', -1], [/^(low|bass)/i, 'low', -1], [/^filter/i, 'filter', -1],
-    [/^(gain|trim)/i, 'gain', -1], [/^main/i, 'main', 0], [/^(headphones? volume|volume.*headphones?|headphones?$|phones)/i, 'phones', 0],
-    [/^(headphones? (mix|blend)|blend|cue mix|in the headphones)/i, 'blend', 0], [/^echo( amount)?$/i, 'echoAmount', 0], [/^reverb( amount)?$/i, 'reverbAmount', 0], [/^(reverb length|length of the reverb)/i, 'reverbLength', 0]]
+    [/^(gain|trim)/i, 'gain', -1], [/^(main|master)/i, 'main', 0], [/^(headphones? volume|volume.*headphones?|headphones?$|phones)/i, 'phones', 0],
+    [/^(headphones? (mix|blend)|blend|cue mix|in the headphones)/i, 'blend', 0], [/^echo( amount| level)?$/i, 'echoAmount', 0], [/^reverb( amount| level)?$/i, 'reverbAmount', 0], [/^(reverb length|length of the reverb)/i, 'reverbLength', 0]]
   hands.knob = called => { const found = KNOBS.find(([test]) => test.test(called)); return found && { control: found[1], least: found[2] } }
   const value = e => e.getAttribute('aria-valuenow') !== null ? +e.getAttribute('aria-valuenow') : e.type === 'range' ? +e.value : null
   const range = e => [+(e.getAttribute('aria-valuemin') ?? e.min ?? 0), +(e.getAttribute('aria-valuemax') ?? e.max ?? 100)]
