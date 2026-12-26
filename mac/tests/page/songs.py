@@ -116,7 +116,7 @@ def test_awkward_songs_say_it_calmly(page):
     page.locator('#screens button', has_text='Library').click()
     said = page.evaluate('''() => [...Array(9).keys()].map(n => [...document.querySelectorAll(`#song-${n} :is(.note, .strip small)`)]
         .filter(one => !one.hidden).map(one => one.textContent).join())''')
-    assert said == ['', '', '', 'No beats', '', '', 'File is missing', 'Waiting', 'Check first beat'], said
+    assert said == ['', '', '', '', '', '', 'File is missing', 'Waiting', ''], said
     assert row(page, 4).locator('.tone').get_attribute('title') == 'No key found'
     assert row(page, 3).locator('.speed').text_content() == '–' and row(page, 4).locator('.tone').text_content() == '–'
     # A very long title stays in one line and in its column.
@@ -137,31 +137,22 @@ def test_awkward_songs_say_it_calmly(page):
     picture(page, 'library')
 
 
-def test_the_songs_to_check(page):
-    check = page.locator('#listCheck')
-    expect(check).to_have_text('2 to check')
-    row(page, 1).click(position={'x': 200, 'y': 20})
-    check.click()
-    until(page, "document.querySelectorAll('.row:not([hidden])').length === 2")
-    assert [row(page, n).locator('.note').text_content() for n in range(2)] == ['No beats', 'Check first beat']
-    assert check.get_attribute('aria-pressed') == 'true'
-    picture(page, 'check')
+def test_no_song_is_a_task(page):
+    # What Decks isn't sure about says nothing in the list, and what is wrong with a file does.
+    page.evaluate("""() => {
+        Object.assign(pretend.tracks[1], { issues: ['The beats may be wrong.'], review: 'Check grid' })
+        Object.assign(pretend.tracks[2], { issues: ['The file stops too early.', 'The key may be wrong.'], review: 'Cut short' })
+        return app.refresh()
+    }""")
+    expect(row(page, 2).locator('.note')).to_have_text('Cut short')
+    expect(row(page, 1).locator('.note')).to_be_hidden()
+    assert 'to check' not in page.locator('#music').inner_text()
     # The label opens what the library knows, and so does Command-I.
     page.evaluate('() => { window.abouts = []; app.about = id => abouts.push(id); app.tell("songs") }')
     quiet(page)
-    row(page, 1).locator('.note').click()
+    row(page, 2).locator('.note').click()
     page.keyboard.press('Meta+i')
-    assert page.evaluate('abouts') == ['8', '8']
-    # One of them is answered, and leaves. After the last one, all songs are there again.
-    answered = '''n => { const song = Object.assign(pretend.tracks[n], { issues: [], review: null, waiting: null })
-        pretend.tell({ song: structuredClone(song) }) }'''
-    page.evaluate(answered, 8)
-    expect(check).to_have_text('1 to check')
-    until(page, "document.querySelectorAll('.row:not([hidden])').length === 1")
-    page.evaluate(answered, 3)
-    expect(check).to_be_hidden()
-    expect(page.locator('#count')).to_have_text('5,000 songs')
-    until(page, "document.querySelectorAll('.row:not([hidden])').length > 3")
+    assert page.evaluate('abouts') == ['2', '2']
 
 
 def test_each_row_has_the_bars_of_its_own_song(page):

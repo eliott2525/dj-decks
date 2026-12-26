@@ -420,7 +420,8 @@ app.part('side', () => {
       const { left, bottom } = event.target.closest('.more').getBoundingClientRect()
       options(key, left, bottom + 4)
     } else if (!item) return
-    else if (item === fresh) make()
+    // A hand has begun one with its press already. A key and a screen reader only click.
+    else if (item === fresh) { if (!naming) make() }
     else if (item === gone) {
       gone.setAttribute('aria-expanded', gone.getAttribute('aria-expanded') !== 'true')
       draw()
@@ -436,8 +437,8 @@ app.part('side', () => {
     const row = event.target.closest('.pl'), { clientX: x, clientY: y } = event
     if (!own.contains(event.target) || event.target.matches('input')) return
     const { left, right } = own.getBoundingClientRect()
-    // A Mac can make this of a press on "New playlist", with the corner of the window as its place and without a click. No
-    // hand is on a playlist then, so there is no menu. A name that is being typed goes on, and otherwise one begins.
+    // A Mac can send this by itself, with the corner of the window as its place. No hand is on a playlist then, so there is
+    // no menu. A name that is being typed goes on, and if even the press on "New playlist" got lost, one begins now.
     if (!row || x < left || x > right || !hit(row, y)) {
       if (!naming && fresh.matches(':hover')) make()
       return
@@ -447,6 +448,8 @@ app.part('side', () => {
   })
   lists.onpointerdown = event => {
     const item = event.target.closest('.item')
+    // At the press, and not at the click: on the owner's Mac the click after it never came, and a stray menu did.
+    if (item === fresh) return make()
     if (item && own.contains(item)) app.carry(event, { list: listOf(item), label: get(listOf(item))?.name ?? '' })
   }
   lists.addEventListener('focusin', event => { if (event.target.matches('.item')) stop(event.target) })

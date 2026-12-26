@@ -178,8 +178,6 @@ window.hands = (() => {
   // The ids that this list must show now, as the program knows them. Null when only the program can say it.
   function wanted() {
     const key = open(), list = truth.playlists.find(one => one.key === key), text = words()
-    // The songs to check are a choice of the window. The program doesn't know it.
-    if (Array.from(document.querySelectorAll('[aria-pressed=true]')).some(e => /to check/i.test(name(e)) && shown(e))) return null
     if (!text) return list ? list.ids : [...truth.songs.keys()]
     if (program) return program.answers.search({ words: text, playlist: list?.key }).ids
     const { args, ids } = truth.found ?? {}

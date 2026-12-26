@@ -146,6 +146,31 @@ def test_a_new_playlist_is_typed_at_once(page):
     assert page.evaluate('app.open') == 'all'
 
 
+def test_the_press_alone_begins_a_playlist(page):
+    # On the owner's Mac no click came after the press, and a menu with the corner of the window as its place did.
+    fresh, field = page.get_by_role('button', name='New playlist'), page.get_by_role('textbox', name='Name of the playlist')
+    fresh.hover()
+    page.mouse.down()
+    expect(field).to_be_focused()
+    page.evaluate("""() => document.querySelector('#own').dispatchEvent(new MouseEvent('contextmenu',
+        { bubbles: true, cancelable: true, button: 2, clientX: 0, clientY: innerHeight }))""")
+    page.mouse.up()
+    expect(page.get_by_role('menu', name='Playlist', exact=True)).to_be_hidden()
+    expect(field).to_be_focused()
+    # All of the name is chosen, so the first letter replaces it. There is one new playlist, and not two.
+    page.keyboard.type('Garage')
+    page.keyboard.press('Enter')
+    until(page, "app.playlist()?.name === 'Garage'")
+    assert own(page) == [*OWN, 'Garage']
+    assert asked(page, 'playlistMake') == [{'name': 'Garage', 'ids': []}]
+    # A key begins one as well.
+    fresh.focus()
+    page.keyboard.press('Enter')
+    expect(field).to_be_focused()
+    page.keyboard.press('Escape')
+    assert own(page) == [*OWN, 'Garage']
+
+
 def test_escape_makes_no_playlist(page):
     page.get_by_role('button', name='New playlist').click()
     page.keyboard.type('Oops')

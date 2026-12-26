@@ -393,6 +393,19 @@ fn issues(entry: &Entry, available: bool, waiting: bool) -> (Option<&'static str
     if !available {
         warn("File missing", "The file is missing or its disk is disconnected.".into());
     }
+    // What is wrong with the file comes before every doubt: it is the only label that the list shows.
+    let damage = entry.song.damage;
+    if damage.cut {
+        warn("Cut short", "The file stops too early.".into());
+    }
+    if damage.silent > 0.0 {
+        warn("Damaged audio", format!("{:.2} seconds of damaged audio are silent.", damage.silent));
+    }
+    for (name, reason) in &entry.missing {
+        if let Some(reason) = reason {
+            warn("Analysis failed", format!("Missing {name}. {reason}"));
+        }
+    }
     // These doubts are only of the first pass, and the AI model will answer them. What the owner set stays as it is.
     let open = waiting && !shown.grid_by_owner;
     if shown.beats_doubt && !open {
@@ -420,18 +433,6 @@ fn issues(entry: &Entry, available: bool, waiting: bool) -> (Option<&'static str
     }
     if shown.grid_other_decoder {
         warn("Check timing", "These beats were corrected with a different decoder. Check their timing.".into());
-    }
-    let damage = entry.song.damage;
-    if damage.cut {
-        warn("Cut short", "The file stops too early.".into());
-    }
-    if damage.silent > 0.0 {
-        warn("Damaged audio", format!("{:.2} seconds of damaged audio are silent.", damage.silent));
-    }
-    for (name, reason) in &entry.missing {
-        if let Some(reason) = reason {
-            warn("Analysis failed", format!("Missing {name}. {reason}"));
-        }
     }
     (review, issues)
 }

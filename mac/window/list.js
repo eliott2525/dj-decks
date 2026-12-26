@@ -21,7 +21,6 @@ app.part('list', () => {
 
   const music = document.getElementById('music')
   music.innerHTML = `<div id="bar"><h1 class="cut"></h1><span id="count"></span>
-      <button id="listCheck" aria-pressed="false" title="Songs that Decks isn’t sure about" hidden></button>
       <button id="listAdd" class="opens" aria-haspopup="menu" aria-expanded="false" title="Add to a playlist (⇧⏎)" hidden>Add to a playlist</button>
       <button id="listStop" class="main cut" hidden></button>
       <button id="listSort" class="quiet opens" aria-haspopup="menu" aria-expanded="false"></button>
@@ -47,12 +46,12 @@ app.part('list', () => {
   const sorted = (open = app.open) => sorts.get(open) ?? { by: null, down: false }
   const own = () => app.playlist()?.kind === 'own'
   // Whether the rows are in the order of a playlist that the hand can change.
-  const movable = () => own() && !!items && !!shown && shown.open === app.open && !shown.words && !shown.by && !shown.down && !shown.check
+  const movable = () => own() && !!items && !!shown && shown.open === app.open && !shown.words && !shown.by && !shown.down
 
   let wanted = null, asking = null, turn = 0
 
   function find() {
-    const want = { open: app.open, words: search.value.trim(), check: checking, ...sorted() }
+    const want = { open: app.open, words: search.value.trim(), ...sorted() }
     if (!want.words && !want.by) {
       turn++
       wanted = null
@@ -95,19 +94,6 @@ app.part('list', () => {
     return { ids: places.map(n => found.ids[n]), items: found.items && places.map(n => found.items[n]) }
   }
 
-  // Only the songs that Decks isn't sure about. `unsure` is how many of them there are among all that were found.
-  let checking = false, unsure = 0, found = []
-  const doubted = id => {
-    const song = app.songs.get(id)
-    return !!song?.available && !!song.issues.length && song.waiting !== 'analysis' && !FAULTS.includes(song.review)
-  }
-  const countDoubts = () => { unsure = found.reduce((n, id) => n + doubted(id), 0) }
-  $('listCheck').onclick = () => {
-    checking = !checking
-    find()
-    list.focus({ preventScroll: true })
-  }
-
   // The number of a row in the playlist of the owner, in any order.
   let numbers = null, numbered = 0
   const rank = n => numbers ? numbers.get(items[n]) : n + 1
@@ -141,14 +127,11 @@ app.part('list', () => {
     newest = all
     const answer = withoutLeaving(want, all)
     const before = shown, was = names, name = names[lead], held = names[anchor], from = lead, top = list.scrollTop
-    const same = before && ['open', 'words', 'by', 'down', 'check'].every(what => before[what] === want[what])
-    if (before && !before.words && !before.check && !same) places.set(before.open, { name, top, touched })
-    found = answer.ids
-    countDoubts()
-    const only = want.check && found.map((id, n) => n).filter(n => doubted(found[n]))
-    ids = only ? only.map(n => found[n]) : found
-    items = only && answer.items ? only.map(n => answer.items[n]) : answer.items
-    numbers = own() && items && (want.words || want.by || want.check) ? new Map(withoutLeaving(want, app.playlist()).items.map((item, n) => [item, n + 1])) : null
+    const same = before && ['open', 'words', 'by', 'down'].every(what => before[what] === want[what])
+    if (before && !before.words && !same) places.set(before.open, { name, top, touched })
+    ids = answer.ids
+    items = answer.items
+    numbers = own() && items && (want.words || want.by) ? new Map(withoutLeaving(want, app.playlist()).items.map((item, n) => [item, n + 1])) : null
     // The numbers of the places take their width from the bars.
     numbered = !own() || !items ? 0 : app.playlist().ids.length > 999 ? 2 : 1
     list.classList.toggle('own', numbered > 0)
@@ -177,8 +160,8 @@ app.part('list', () => {
     } else {
       // A song that the hand has chosen stays chosen in another order, after the search, and when more letters come.
       const goes = !want.words || (before?.words && want.words.startsWith(before.words))
-      const kept = before?.open === want.open && goes && !want.check && touched
-      const back = !kept && !want.words && !want.check && (before?.open !== want.open || before.words || before.check) ? places.get(want.open) : null
+      const kept = before?.open === want.open && goes && touched
+      const back = !kept && !want.words && (before?.open !== want.open || before.words) ? places.get(want.open) : null
       at = kept ? names.indexOf(name) : back ? names.indexOf(back.name) : -1
       touched = at >= 0 && (kept || back.touched)
       if (back) to = back.top
@@ -199,12 +182,9 @@ app.part('list', () => {
     title.title = open?.name ?? ''
     // Before the first answer, nobody knows how many songs there are.
     text($('count'), !shown ? '' : many ? `${chosen.size.toLocaleString()} of ${ids.length.toLocaleString()} chosen`
-      : amount(ids.length) + (open && ids.length && !shown?.words && !shown?.check ? ' · ' + long : ''))
+      : amount(ids.length) + (open && ids.length && !shown?.words ? ' · ' + long : ''))
     list.classList.toggle('several', many)
     $('listAdd').hidden = !many
-    $('listCheck').hidden = !unsure && !checking
-    text($('listCheck'), unsure.toLocaleString() + ' to check')
-    $('listCheck').setAttribute('aria-pressed', checking)
     const { by, down } = sorted(), name = SORTS[by] ?? 'Playlist order'
     // New songs come first by themselves, so that arrow points down.
     text($('listSort'), by ? `${name} ${down !== (by === 'added') ? '↓' : '↑'}` : name)
@@ -213,15 +193,14 @@ app.part('list', () => {
     none.hidden = !!ids.length || !shown && !app.failed
     const [head, more] = app.failed ? ['The library didn’t open', app.failed]
       : shown?.words ? ['No song with these words', 'Press Escape to see all songs again.']
-        : shown?.check ? ['Nothing to check here', '']
-          : !open ? ['No songs yet', 'Your songs appear here when you add music.']
+        : !open ? ['No songs yet', 'Your songs appear here when you add music.']
             : !own() ? ['No songs here', '']
               : !app.songs.size ? ['No songs yet', 'Add music first. Then drag songs onto this playlist.']
                 : ['No songs yet', `Drag songs from All music onto “${open.name}” on the left, or press + next to a song.`]
     text(none.querySelector('h2'), head)
     text(none.querySelector('p'), more)
     // Here is no song that a hand could drag. This button goes to where they are.
-    $('listAll').hidden = !shown || !own() || !!shown.words || !!shown.check || !app.songs.size || !!app.failed
+    $('listAll').hidden = !shown || !own() || !!shown.words || !app.songs.size || !!app.failed
   }
 
   // How long all of them play.
@@ -304,12 +283,13 @@ app.part('list', () => {
     app.waves.want('list', look === 'list' ? near.filter(id => app.songs.get(id)?.waiting !== 'analysis') : [])
   }
 
-  // What a song still needs is a small label behind the artist.
+  // Only what keeps a song from playing well is a small label behind the artist. What Decks isn't sure about is no task
+  // for the owner, so it says nothing here.
   function trouble(song) {
     if (!song) return 'Not in the library any more'
     if (!song.available) return 'File is missing'
-    if (song.waiting === 'analysis' || !song.issues.length) return ''
-    return { 'No beat grid': 'No beats', 'Analysis failed': 'Not prepared' }[song.review] ?? song.review ?? ''
+    if (song.waiting === 'analysis' || !FAULTS.includes(song.review)) return ''
+    return { 'Analysis failed': 'Not prepared' }[song.review] ?? song.review
   }
   // The name of the song that the program works on now.
   let working = ''
@@ -341,7 +321,7 @@ app.part('list', () => {
     cell.note.classList.toggle('quiet', !wrong)
     // The part for new music knows more about each song.
     cell.note.disabled = !wrong || !song || !app.about
-    cell.note.title = [song?.available && song.issues.join(' '), !cell.note.disabled && '(⌘I)'].filter(Boolean).join(' ')
+    cell.note.title = [song?.available && wrong && song.issues.join(' '), !cell.note.disabled && '(⌘I)'].filter(Boolean).join(' ')
     cell.title.title = cell.words[0]
     cell.who.title = [song?.artist, song?.album].filter(Boolean).join(' · ')
     element.classList.toggle('gone', !song?.available)
@@ -355,7 +335,7 @@ app.part('list', () => {
       text(cell.long, song ? app.clock(song.seconds) : '')
       cell.speed.classList.toggle('open', song?.waiting === 'model')
       cell.speed.title = !song?.grid ? (song && !wait ? 'No beats found' : '') : song.waiting === 'model' ? 'Still listening for the first beat of the bar'
-        : [+song.grid.bpm.toFixed(2) + ' BPM', ...song.issues].join(' · ')
+        : +song.grid.bpm.toFixed(2) + ' BPM'
       cell.tone.title = song?.wheel ?? (song && !wait ? 'No key found' : '')
       strips.add(cell)
     } else {
@@ -803,7 +783,7 @@ app.part('list', () => {
   }
 
   // Why the hand can't move songs here now.
-  const fixed = () => shown?.words ? 'Clear the search to move songs.' : shown?.check ? 'Show all songs to move them.'
+  const fixed = () => shown?.words ? 'Clear the search to move songs.'
     : 'Choose “Playlist order” to move songs by hand.'
 
   // One step with the keyboard. Rows that stand apart come together first.
@@ -1026,7 +1006,6 @@ app.part('list', () => {
   })
   app.on('open', () => {
     search.value = ''
-    checking = false
     find()
   })
   app.on('ready', label)
@@ -1045,11 +1024,7 @@ app.part('list', () => {
   app.on('song', id => {
     counts ||= setTimeout(() => {
       counts = 0
-      const before = unsure
-      countDoubts()
-      if (checking && !unsure) checking = false
-      if (shown?.check && before !== unsure) find()
-      else label()
+      label()
     }, 250)
     each(id, cell => { cell.drawn = ''; fill(cell, cell.n) })
     if ([...cells.values()].some(cell => cell.id === id)) bring(Math.min(...cells.keys()), Math.max(...cells.keys()) + 1)
