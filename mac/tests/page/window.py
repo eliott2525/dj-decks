@@ -176,7 +176,7 @@ def test_the_sidebar_with_the_effects_open(page):
     page.get_by_role('menuitem', name='Delete').click()
     until(page, 'app.deleted.length === 1')
     page.get_by_role('button', name='Deleted playlists').click()
-    page.get_by_role('button', name='Bring back Warm-up, 40 songs').click()
+    page.get_by_role('button', name='Restore Warm-up, 40 songs').click()
     until(page, "app.open === 'own1'")
     expect(menu).to_be_hidden()
     assert sorted(own(page)) == sorted([*OWN, 'Garage'])
