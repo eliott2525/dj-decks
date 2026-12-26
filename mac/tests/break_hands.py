@@ -1069,10 +1069,10 @@ async def by_hand(w, slow=0):
             await w.keys.press('Control+z')
             await expect('Undo after a playlist was deleted', lambda own, order: len(own.get(name) or []) == 3 and order == before)
         else:
-            if not await w.press('button', '^bring back ' + name, True):
+            if not await w.press('button', '^restore ' + name, True):
                 await w.press('button', '^deleted playlists', True)
                 await asyncio.sleep(.1)
-                await w.press('button', '^bring back ' + name, True)
+                await w.press('button', '^restore ' + name, True)
             await expect('a deleted playlist was brought back', lambda own, _: len(own.get(name) or []) == 3)
     before = [one['name'] for one in await w.own()]
     first, last = await place(before[0]), await place(before[-1])
@@ -1461,7 +1461,7 @@ async def copying(run, case):
             # The way back: straight from the sidebar, or through the words about the copy that broke.
             if await w.press('button', '^show$', True):
                 await asyncio.sleep(.1)
-                await w.press('button', '^(go on|look again)$', True)
+                await w.press('button', '^(continue|try again)$', True)
                 for _ in range(40):
                     if await w.sent(since, 'exportStart'):
                         break
@@ -1526,36 +1526,39 @@ async def twice(run):
 
 
 async def places(run):
-    """The folders by hand, while a deck plays: a double-click on Forget, a song without a file, and ⌘Z."""
+    """The folders by hand, while a deck plays: a double-click on Remove, a song without a file, and ⌘Z."""
     w = await Window(run, 'folders by hand').open(size=(1440, 900), songs=200)
     try:
         if not await w.js("!!pretend.answers.leave"):
             return w.lacks('the folders of the music', 'Music in')
         await w.put(0, 1)
         await w.press('button', '^play, deck a$', True)
-        if not await w.press('button', '^folders', True):
+        if not await w.press('button', '^edit folders', True):
             return w.fault('lost press', 'nothing opens the folders', 'Music in')
         await asyncio.sleep(.3)
         await w.settle(way='the folders are open')
         since = await w.mark()
-        if at := await w.find('button', '^forget the folder', True):
+        if at := await w.find('button', '^remove the folder', True):
             await w.mouse.dblclick(at['x'], at['y'])
             await asyncio.sleep(.2)
             if await w.sent(since, 'leave'):
-                w.fault('nobody asked', 'a double-click on Forget forgets the folder without a question', 'Music in')
+                w.fault('nobody asked', 'a double-click on Remove takes the folder away without a question', 'Music in')
             else:
-                w.held('folders that a double-click didn’t forget')
+                w.held('folders that a double-click didn’t remove')
+        await w.keys.press('Escape')
+        await w.press('button', 'files? missing$', True)
+        await asyncio.sleep(.3)
         # A song without a file is taken out twice as fast as the program answers, and comes back.
         gone = await w.js("[...app.songs.values()].filter(song => !song.available).map(song => song.id)")
         await w.js('hands.hold = {takeOut: 400}')
         since = await w.mark()
-        if gone and (at := await w.find('button', '^take .* out of the library$', True)) and not at['covered']:
+        if gone and (at := await w.find('button', '^remove (?!all|the )', True)) and not at['covered']:
             await w.mouse.dblclick(at['x'], at['y'])
             await asyncio.sleep(1.1)
             sent = await w.sent(since, 'takeOut')
             ids = [id for one in sent for id in one['args']['ids']]
             if len(ids) != len(set(ids)):
-                w.fault('doubled', f'a double-click on “Take out” sends it {len(sent)} times for the same song. The real program refuses the second one, and its words take the place of “⌘Z brings it back”', 'Music in')
+                w.fault('doubled', f'a double-click on “Remove” sends it {len(sent)} times for the same song. The real program refuses the second one, and its words take the place of “⌘Z brings it back”', 'Music in')
             await w.js("document.activeElement?.blur()")
             for _ in sent:
                 await w.keys.press('Control+z')
@@ -1566,7 +1569,6 @@ async def places(run):
         await w.js('hands.hold = {}')
         if (await w.js('hands.truth()'))['decks'][0]['state'] != 'playing':
             w.fault('nobody asked', 'deck A stopped while the folders were open', 'Music in')
-        await w.press('button', '^folders', True)
         await w.keys.press('Escape')
         await asyncio.sleep(.1)
         await w.settle(way='after the folders')
@@ -1595,6 +1597,8 @@ async def around(run):
     """Tab goes through the whole window. What it reaches, and whether each place can be seen."""
     w = await Window(run, 'Tab').open(songs=60)
     try:
+        # The line about a missing file comes a moment after the songs, and Tab would have passed its place already.
+        await w.until("() => !document.getElementById('missing')?.hidden", 3000)
         # Tab goes around once: what it reaches, and whether each place can be seen.
         reached, dark = [], set()
         for _ in range(170):

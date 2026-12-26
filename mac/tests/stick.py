@@ -296,8 +296,7 @@ async def journey(browser, root, stick, kind):
         stick.plug()
         await expect(w.side).to_contain_text('MY STICK ·', timeout=5000, use_inner_text=True)
         order = await w.look('Warm-up', 'Peak')
-        await expect(w.panel).to_contain_text(re.compile(r'5\s*songs are new'))
-        await expect(w.panel).to_contain_text('FAT32, files up to 4 GB' if kind == 'FAT32' else 'exFAT, holds large files')
+        await expect(w.panel).to_contain_text(re.compile(r'5\s*new songs · '))
         await w.shot(f'stick-{kind}-1-plan')
         await w.page.evaluate('id => app.load(0, id)', ids['Golf'])
         await w.until('app.decks[0]')
@@ -309,7 +308,7 @@ async def journey(browser, root, stick, kind):
         await w.ready()
         assert await w.page.evaluate('app.place(0) > from'), 'the deck waited for the copy'
         await w.page.evaluate('app.decks[0].busy && app.press(0, "play")')
-        await expect(w.sheet).to_contain_text(re.compile(r'5\s*songs in 2 playlists\s*5\s*of them are new'))
+        await expect(w.sheet).to_contain_text(re.compile(r'5 songs in 2 playlists\.'))
         await w.shot(f'stick-{kind}-2-ready')
 
         # 2. Out, and to the player.
@@ -328,8 +327,8 @@ async def journey(browser, root, stick, kind):
         # 3. A cancel in the middle.
         async def again():
             order = await w.look('Peak', 'Later')
-            await expect(w.panel).to_contain_text(re.compile(r'songs? (is|are) new'))
-            await expect(w.panel).to_contain_text(re.compile(r'2\s*songs go away from the stick[\s\S]*1\s*playlist goes away from the stick'))
+            await expect(w.panel).to_contain_text(re.compile(r'new songs? · '))
+            await expect(w.panel).to_contain_text(re.compile(r'2\s*songs go off the stick[\s\S]*1\s*playlist goes off the stick'))
             return order
         await again()
         async with w.in_the_middle():
@@ -346,7 +345,7 @@ async def journey(browser, root, stick, kind):
         await expect(w.side).to_contain_text('Not finished', timeout=60000, use_inner_text=True)
         await w.side.get_by_role('button', name='Show').click()
         await expect(w.sheet).to_contain_text(re.compile(r'was pulled out\s*\d+ of \d+ songs? (was|were) copied\. A player still finds on it what was there before\.'))
-        go = w.sheet.get_by_role('button', name='Go on')
+        go = w.sheet.get_by_role('button', name='Continue')
         await expect(go).to_be_disabled()
         await w.shot(f'stick-{kind}-3-pulled')
         assert not stick.top.exists() or not any(stick.top.iterdir()), 'it was written on the computer instead'

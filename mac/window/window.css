@@ -7,6 +7,9 @@ body { display: grid; grid-template: 46px auto minmax(0, 1fr) / 218px minmax(0, 
 /* The first 46 pixels are for the three buttons of the Mac window. */
 #side { grid-area: 1 / 1 / 4 / 2; display: flex; flex-direction: column; background: var(--side); padding: 46px 0 10px; min-height: 0 }
 #lists { flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain; padding: 0 8px } #lists h2 { font-size: 12px; font-weight: 500; color: var(--faint); margin: 16px 10px 5px }
+.menu:focus-visible { outline: none }
+/* The folders have one button, for where the music is. */
+#lists .head { display: flex; align-items: baseline } #lists .head h2 { flex: 1 } #side .head button { width: auto; height: 22px; padding: 0 10px; border-radius: 6px; font-size: 12px; font-weight: 500; color: var(--soft) } #side .head button:hover { color: var(--ink) }
 #in, #out { padding: 0 8px }
 #side :is(button, .item) { display: flex; align-items: center; gap: 10px; width: 100%; background: none; color: inherit; height: 36px; padding: 0 10px; text-align: left; border-radius: 10px; font-weight: 600; flex: none; cursor: pointer }
 #side :is(button, .item):hover { background: #0000000a } #side :is([aria-pressed=true], [aria-current=true]) { background: #0000000f }
@@ -20,7 +23,7 @@ body { display: grid; grid-template: 46px auto minmax(0, 1fr) / 218px minmax(0, 
 #side .more { position: absolute; right: 4px; top: 4px; width: 28px; height: 28px; padding: 0 2px; opacity: 0; border-radius: 8px } #side .more svg { margin: 0; width: 24px; stroke-width: 2.4 } #side .more:hover { background: #00000012 }
 #side :is(.pl:hover .more, .more:focus-visible) { opacity: 1 } .pl:has(.more):hover em, .pl:has(.more:focus-visible) em { visibility: hidden }
 .pl input { position: absolute; left: 38px; right: 4px; top: 4px; width: auto; height: 28px; padding: 0 6px; border-radius: 7px; background: #fff; font-weight: 600; user-select: text; -webkit-user-select: text } .names :is(.cut, em, .more) { visibility: hidden }
-#thrown .quilt { visibility: hidden } #thrown .cut { color: var(--soft) } #thrown .item:is(:hover, :focus-visible) em { font-size: 0 } #thrown .item:is(:hover, :focus-visible) em::before { content: "Bring back"; font-size: 13px; color: var(--ink) }
+#gone { margin-top: 16px } #side #gone .cut { font-weight: 500; color: var(--soft) } #thrown .quilt { visibility: hidden } #thrown .cut { font-weight: 500; color: var(--soft) } #side #thrown em { color: var(--ink) }
 /* Songs go into it, or a playlist goes before or after it. */
 #side .over { box-shadow: inset 0 0 0 2px var(--head); background: #2f7bff0d; border-radius: 10px } .pl:is(.before, .after)::before { content: ""; position: absolute; z-index: 1; left: 8px; right: 8px; height: 2px; border-radius: 1px; background: var(--head) } .pl.before::before { top: -1px } .pl.after::before { bottom: -1px }
 .carrying * { cursor: grabbing !important } .carrying #side .item:hover { background: none } .carrying #side [aria-current=true] { background: #0000000f } .carrying #side .pl:hover .more { opacity: 0 } .carrying .pl:hover em { visibility: visible !important }
