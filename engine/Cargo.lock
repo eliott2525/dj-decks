@@ -469,6 +469,7 @@ dependencies = [
  "deck-bench",
  "deck-core",
  "deck-decode",
+ "libc",
 ]
 
 [[package]]

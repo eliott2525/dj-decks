@@ -4,11 +4,10 @@
 use crate::folder::tidy;
 use crate::visit::Visit;
 use deck_catalogue::{Catalogue, Playlist, Song};
-use deck_core::Beats;
-use decks_types::{AudioId, Shown};
+use deck_core::{Beats, Track};
+use deck_load::Expected;
+use decks_types::{AudioId, Grid, Shown};
 use decks_wave::Wave;
-use std::fs::File;
-use std::io::Read;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -81,12 +80,22 @@ impl Found {
         let first = bar.then(|| number.round().rem_euclid(4.0) as u32);
         Some(Found { bpm, beats: Arc::new(beats), first })
     }
+
+    /// What the library says about a track with so many frames.
+    pub fn of(grid: Grid, track: &Track, frames: u64) -> Option<Found> {
+        let grid = Some(grid).filter(|grid| grid.possible())?;
+        Found::new(grid.bpm, grid.first, grid.bar, track.rate(), frames)
+    }
 }
 
 impl Known {
-    pub fn beats(&self, rate: u32, frames: u64) -> Option<Found> {
-        let grid = self.shown.grid.filter(|grid| grid.possible())?;
-        Found::new(grid.bpm, grid.first, grid.bar, rate, frames)
+    pub fn grid(&self) -> Option<Grid> {
+        self.shown.grid
+    }
+
+    /// The file that was analysed (rule D7).
+    pub fn expected(&self) -> Expected {
+        Expected { size: self.size, sum: self.sum }
     }
 
     /// Nobody has looked for the beats of this song yet. The Mac always has a doubt when it looked and found nothing. The
@@ -99,25 +108,5 @@ impl Known {
     /// The file has the right length. It says nothing about what is in it, and takes no time.
     pub fn may_be(&self, file: &Path) -> bool {
         std::fs::metadata(file).is_ok_and(|about| about.len() == self.size)
-    }
-
-    /// The file is the one that was analysed (rule D7). It reads all of it, and stops when `go_on` says no.
-    pub fn is(&self, file: &Path, go_on: impl Fn() -> bool) -> bool {
-        let sum = || {
-            let mut file = File::open(file)?;
-            let (mut sum, mut piece, mut length) = (blake3::Hasher::new(), vec![0; 1 << 20], 0);
-            loop {
-                match file.read(&mut piece)? {
-                    0 => return Ok((length, sum.finalize())),
-                    _ if !go_on() => return Err(std::io::ErrorKind::Interrupted.into()),
-                    more => {
-                        sum.update(piece.get(..more).unwrap_or_default());
-                        length += more as u64;
-                    }
-                }
-            }
-        };
-        let sum: std::io::Result<_> = sum();
-        sum.is_ok_and(|(length, sum)| length == self.size && sum.as_bytes().starts_with(&self.sum))
     }
 }

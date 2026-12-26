@@ -1,5 +1,6 @@
 """Looks at what a mixer kept with --save: every piece that came in, and every block that went out."""
 
+import os
 import struct
 from array import array
 from collections import namedtuple
@@ -16,7 +17,8 @@ DELAY = 256 + 128 + 24 + 96 + 480 + 72
 # `at` is the moment when its last frame arrived, in seconds. All mixers and players share one clock here.
 Piece = namedtuple("Piece", "connection number count at sound")
 # `at` is the moment when the card asked for it. `open` is false when the mixer was silent on purpose.
-Block = namedtuple("Block", "number at count open sound")
+# `begun` is the moment when the mixer began to make it.
+Block = namedtuple("Block", "number at count open sound begun")
 
 
 def _entries(path, width):
@@ -36,11 +38,15 @@ def _entries(path, width):
 
 def pieces(path, start):
     """What came in from one player. `start` is when the clock of this mixer was at 0."""
-    return [Piece(a, b, c, start + d / 1e9, sound) for (a, b, c, d), sound in _entries(path, FRAME)]
+    # Without a sound it only says that a connection began or ended.
+    return [Piece(a, b, c, start + d / 1e9, sound) for (a, b, c, d), sound in _entries(path, FRAME) if c]
 
 
-def blocks(path, start):
-    return [Block(a, start + b / 1e9, c, bool(d), sound) for (a, b, c, d), sound in _entries(path, OUTS * 4)]
+def blocks(folder, start):
+    """What went out. When each block was begun is in another file, and a crash can have cut one of the two sooner."""
+    begun = {head[0]: start + head[1] / 1e9 for head, _ in _entries(os.path.join(folder, "desk"), 8)}
+    found = _entries(os.path.join(folder, "out"), OUTS * 4)
+    return [Block(a, start + b / 1e9, c, bool(d), sound, begun.get(a, start + b / 1e9)) for (a, b, c, d), sound in found]
 
 
 def during(things, since, until):
@@ -50,6 +56,16 @@ def during(things, since, until):
 def is_silent(block):
     """Every number is exactly 0."""
     return not any(array("f", bytes(block.sound)))
+
+
+def loud(blocks, since, until):
+    """How many blocks hold anything but 0, of how many, from when the mixer woke up at `since`. The third number is a block
+    that was ready before it stood still, and that the card got afterwards. Between its last look at the clock and the card, no
+    program can know that it stood still. A freeze hits that moment less than once in a thousand times, and then this block
+    can't be judged."""
+    woken = during(blocks, since, until)
+    late = [one for one in woken if one.begun < since and not is_silent(one)]
+    return sum(not is_silent(one) for one in woken) - len(late), len(woken), len(late)
 
 
 def in_a_row(came, track):
@@ -103,12 +119,14 @@ def heard(out, came, track, output, since, length=4096, around=240):
             break
     else:
         raise ValueError(f"there is no stretch of {length} frames without a hole at {since:.3f} s")
+    # The card asks for its blocks in a steady row. So the one that was made the least late says best when that row began.
+    begin = min(one.at - (one.number - window[0].number) * one.count / RATE for one in window)
     # Where the player was at this moment. The piece that came the least late says it best.
-    known = [(one, track.piece(one.sound)) for one in came if abs(one.at - window[0].at) < 0.3]
+    known = [(one, track.piece(one.sound)) for one in came if abs(one.at - begin) < 0.3]
     ends = [one.at - (place + one.count) / RATE for one, place in known if place is not None]
     if not ends:
         raise ValueError(f"nothing of {track.name} came in at {since:.3f} s")
-    now = round((window[0].at - min(ends)) * RATE)
+    now = round((begin - min(ends)) * RATE)
     first = max(0, now - DELAY - around)
     whole = b"".join(block.sound for block in window)
     answers = []
@@ -143,3 +161,20 @@ def left_out(blocks):
     """The moments at which the pretend card left out blocks, and how many."""
     pairs = zip(blocks, blocks[1:])
     return [(before.at, after.number - before.number - 1) for before, after in pairs if after.number != before.number + 1]
+
+
+def own(told):
+    """How many blocks weren't ready although the computer had woken up the thread of the card in time. `told` is what the mixer
+    says about itself. Older recordings don't have the last number, so it may be every one of them."""
+    return told["left_out"] + told["late"] - told.get("overslept", 0)
+
+
+def overslept(blocks, told, since, until):
+    """How many blocks the card left out in this time only because the computer woke up its thread too late. `told` holds moments,
+    and what the mixer said then. When the mixer itself can be the reason for a single block between the two moments around
+    this time, the answer is 0."""
+    before = [own(said) for at, said in told if at <= since]
+    after = [own(said) for at, said in told if at >= until]
+    if not before or not after or after[0] > before[-1]:
+        return 0
+    return sum(count for at, count in left_out(blocks) if since <= at < until)

@@ -1,16 +1,20 @@
 #!/usr/bin/env python3
 """The checks must be able to fail. These tests give them recordings with one known fault each. No program is started."""
 
+import contextlib
+import io
 import os
 import struct
 import sys
 import tempfile
 import unittest
 from array import array
+from unittest import mock
 
 sys.dont_write_bytecode = True
 
 import look
+import run
 from tracks import FRAME, RATE, Track
 
 A, B = Track("Alpha one", 4), Track("Bravo one", 4)
@@ -40,7 +44,8 @@ def went(count, room=(), phones=(), delay=look.DELAY, at=0.0):
                         l, r = struct.unpack_from("<2f", track.sound(), i * FRAME)
                         frame = [frame[0] + l * volume, frame[1] + r * volume]
                 samples += frame
-        out.append(look.Block(k, at + k * BLOCK / RATE, BLOCK, True, struct.pack(f"<{len(samples)}f", *samples)))
+        moment = at + k * BLOCK / RATE
+        out.append(look.Block(k, moment, BLOCK, True, struct.pack(f"<{len(samples)}f", *samples), moment))
     return out
 
 
@@ -120,6 +125,29 @@ class Outputs(unittest.TestCase):
         with self.assertRaises(ValueError):
             look.heard(out[::2], came(B, 0, 300), B, look.ROOM, 0.5)
 
+    def test_a_block_that_the_card_got_late_changes_nothing(self):
+        out, b = went(400, room=[(B, 0.5)]), came(B, 0, 300)
+        # The first one of the stretch that is looked at.
+        first = next(i for i, block in enumerate(out) if block.at >= 0.5)
+        out[first] = out[first]._replace(at=out[first].at + 0.003)
+        for _, delay in look.heard(out, b, B, look.ROOM, 0.5):
+            self.assertAlmostEqual(delay, look.DELAY, delta=2)
+        # When all of them are late, the output is.
+        later = [block._replace(at=block.at + 0.003) for block in out]
+        for _, delay in look.heard(later, b, B, look.ROOM, 0.5):
+            self.assertAlmostEqual(delay, look.DELAY + 144, delta=2)
+
+    def test_what_gets_out_after_a_freeze_is_found(self):
+        silent, sound = bytes(BLOCK * 16), struct.pack("<f", 0.5) + bytes(BLOCK * 16 - 4)
+        # The mixer stood still from 1 s to 1.15 s.
+        ready = look.Block(0, 1.151, BLOCK, True, sound, 0.9999)
+        quiet = [look.Block(i, 1.15 + i * 0.0027, BLOCK, False, silent, 1.15 + i * 0.0027) for i in range(1, 50)]
+        self.assertEqual(look.loud(quiet, 1.15, 1.3), (0, 49, 0))
+        # Ready before the freeze: nobody can say anything about it.
+        self.assertEqual(look.loud([ready, *quiet], 1.15, 1.3), (0, 50, 1))
+        # Made after it: that is what may never happen.
+        self.assertEqual(look.loud([ready._replace(begun=1.1501), *quiet], 1.15, 1.3), (1, 50, 0))
+
     def test_one_dead_side_is_found(self):
         out = []
         for block in went(400, phones=[(B, 0.5)]):
@@ -143,6 +171,28 @@ class Outputs(unittest.TestCase):
         self.assertEqual(look.left_out(out), [])
         self.assertEqual(look.left_out(out[:3] + out[5:]), [(out[2].at, 2)])
 
+    def test_a_missing_block_is_only_excused_when_the_mixer_was_woken_up_too_late(self):
+        out = went(200)
+        del out[100]
+        at = out[99].at
+        told = lambda left_out=0, late=0, overslept=0: {"left_out": left_out, "late": late, "overslept": overslept}
+        for said, right in [
+            ([(0, told()), (0.5, told(1, 0, 1))], 1),
+            # What was there before says nothing about this time.
+            ([(0, told(3, 1, 2)), (0.5, told(4, 1, 3))], 1),
+            # The mixer needed too long itself: for this block, or for another one in the same time.
+            ([(0, told()), (0.5, told(1))], 0),
+            ([(0, told()), (0.5, told(1, 1, 1))], 0),
+            ([(0, told()), (0.2, told()), (0.4, told(1)), (0.5, told(1))], 0),
+            # Nobody asked before it, or after it.
+            ([(at, told()), (0.5, told(1, 0, 1))], 0),
+            ([(0, told()), (0.3, told(1, 0, 1))], 0),
+        ]:
+            self.assertEqual(look.overslept(out, said, at - 0.1, 0.4), right, said)
+        said = [(0, told()), (0.5, told(1, 0, 1))]
+        self.assertEqual(look.overslept(out, said, at + 0.01, 0.4), 0)
+        self.assertEqual(look.overslept(out, said, 0, at - 0.01), 0)
+
     def test_one_quiet_block_is_a_gap(self):
         out = look.during(went(200, phones=[(B, 0.5)]), 0.1, 1)
         self.assertGreater(look.quietest(out, look.PHONES), 0.8)
@@ -150,10 +200,73 @@ class Outputs(unittest.TestCase):
         self.assertLess(look.quietest(out, look.PHONES), 0.1)
 
     def test_the_smallest_number_isnt_silence(self):
-        silent = look.Block(0, 0, 2, True, bytes(32))
+        silent = look.Block(0, 0, 2, True, bytes(32), 0)
         self.assertTrue(look.is_silent(silent))
         self.assertTrue(look.is_silent(silent._replace(sound=struct.pack("<8f", *[-0.0] * 8))))
         self.assertFalse(look.is_silent(silent._replace(sound=struct.pack("<8f", 0, 0, 0, 0, 1e-38, 0, 0, 0))))
+
+
+class Freezes(unittest.TestCase):
+    class Mixer:
+        """Freezes that last as long as somebody wants. Nothing else happens, and no time goes by."""
+
+        def __init__(self, lasts):
+            self.now, self.lasts = 0.0, list(lasts)
+
+        def freeze(self):
+            pass
+
+        def turn(self, **_):
+            pass
+
+        def thaw(self):
+            self.now += self.lasts.pop(0) - 0.15
+
+        def sleep(self, seconds):
+            self.now += seconds
+
+    def freezes(self, lasts):
+        mixer = self.Mixer(lasts)
+        with mock.patch("run.now", lambda: mixer.now), mock.patch("run.time.sleep", mixer.sleep):
+            return tuple(map(len, run.short_freezes(mixer)))
+
+    def test_only_a_freeze_that_was_short_enough_counts(self):
+        self.assertEqual(self.freezes([0.151] * 4), (4, 0))
+        self.assertEqual(self.freezes([0.25, 0.151, 0.198, 0.151, 0.151, 0.151]), (4, 2))
+        self.assertEqual(self.freezes([0.25] * 20), (0, 20))
+
+    def test_a_computer_that_is_too_busy_for_a_short_freeze_is_no_fault(self):
+        for count, open_ones in [(0, 2), (1, 1), (3, 1), (4, 0)]:
+            asked, results = [], run.Results()
+            with contextlib.redirect_stdout(io.StringIO()):
+                run.check_short(results, [(n, n + 0.15, n + 0.6) for n in range(count)], *[lambda what, when: asked.append(when)] * 2)
+            self.assertEqual([line["right"] for line in results.lines], [None] * open_ones, count)
+            # What can be judged is judged, and never without a moment to look at.
+            self.assertEqual(list(map(len, asked)), [count] * (2 - open_ones))
+
+
+class Judged(unittest.TestCase):
+    """Each moment has a delay in ms, or None when the track isn't heard there."""
+
+    def judged(self, heard, late=()):
+        def judge(moments):
+            found = [heard[moment] for moment in moments]
+            return None not in found and max(found) - min(found) <= 3, str(found)
+
+        return run.judged(judge, list(range(len(heard))), lambda moment: 2 if moment in late else 0)
+
+    def test_only_a_moment_that_the_computer_disturbed_is_excused(self):
+        self.assertEqual(self.judged([22, 22, 22]), (True, "[22, 22, 22]"))
+        self.assertEqual(self.judged([22, 23, 22], late=[1])[0], True)
+        self.assertEqual(self.judged([22, None, 22])[0], False)
+        self.assertEqual(self.judged([22, None, 22], late=[1])[0], None)
+        self.assertEqual(self.judged([22, 27, 22], late=[1])[0], None)
+        self.assertEqual(self.judged([None], late=[0])[0], None)
+
+    def test_a_fault_at_another_moment_stays_a_fault(self):
+        self.assertEqual(self.judged([22, None, None], late=[1]), (False, "[22, None]"))
+        self.assertEqual(self.judged([22, None, 27], late=[1]), (False, "[22, 27]"))
+        self.assertEqual(self.judged([22, None, 22], late=[0, 2]), (False, "[None]"))
 
 
 class Files(unittest.TestCase):

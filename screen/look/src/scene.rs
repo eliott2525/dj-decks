@@ -17,7 +17,7 @@ pub struct Scene {
     pub other: Option<Other>,
     /// The program can ask the owner for a folder: it runs in a window.
     pub can_open: bool,
-    /// Something is wrong with the button board: these words, for as long as they are true or a moment.
+    /// Something is wrong with the button board or the source: these words, for a moment or as long as they are true.
     pub fault: Option<Arc<str>>,
     /// No sound card plays, so nobody hears the deck.
     pub silent: bool,
@@ -30,14 +30,16 @@ pub struct Deck {
     pub status: Status,
     /// What is heard now: where the line of now stands.
     pub state: State,
+    /// It plays, or something that was pressed can still start it, whatever is heard now.
+    pub plays: bool,
     /// In track frames.
     pub place: f64,
     /// The track that is heard. `None`: the deck is empty.
     pub on: Option<Arc<OnDeck>>,
     /// The song that was chosen and can't sound yet (rule D2).
     pub coming: Option<Song>,
-    /// The last song that was chosen can't be played (rule D3). It goes away by itself.
-    pub refused: Option<Song>,
+    /// The last song that was chosen can't be played, and why (rule D3). It goes away by itself.
+    pub refused: Option<(Song, Arc<str>)>,
     /// What the jump buttons jump, in beats.
     pub jump: f64,
 }
@@ -86,8 +88,9 @@ pub struct Other {
 }
 
 impl Scene {
+    /// It is heard, or it will be in a moment: a song that is loaded now takes a track away that was started (rule Q2).
     pub fn playing(&self) -> bool {
-        matches!(self.deck.state, State::Playing | State::Previewing)
+        self.deck.plays || matches!(self.deck.state, State::Playing | State::Previewing)
     }
 
     /// The BPM that is heard, with the tempo in it.
@@ -118,6 +121,12 @@ impl Scene {
 }
 
 impl OnDeck {
+    /// The frame where the part ends that was read, when more of the track should come. `None`: all of it is there. A file
+    /// can be a little shorter than it says, and that is no missing part (rule W18).
+    pub fn ends(&self) -> Option<u64> {
+        (self.frames.saturating_sub(self.read) > u64::from(self.rate) / 2).then_some(self.read)
+    }
+
     /// Seconds of the track at normal speed.
     pub fn seconds(&self) -> f64 {
         if self.rate == 0 { 0.0 } else { self.frames as f64 / f64::from(self.rate) }

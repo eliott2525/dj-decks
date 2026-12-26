@@ -56,6 +56,7 @@ fn most_memory(gap: u32, sound: u32) -> u64 {
             match told.step {
                 Step::Open(open) => track = Some(open),
                 Step::Refused(why) => panic!("{why}"),
+                Step::NoRoom(_) => {}
                 Step::Read { sum, .. } => read = sum.is_some(),
                 Step::End(_) => end = true,
             }

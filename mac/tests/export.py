@@ -53,6 +53,8 @@ class Window:
         # What happens to the program at its first progress of a stage: the stage and a signal.
         self.trap, self.trapped = None, asyncio.Event()
         self.stages, self.errors, self.slowest = [], [], 0
+        # The test has closed the way to the program.
+        self.over = False
 
     async def __aenter__(self):
         self.child = await asyncio.create_subprocess_exec(
@@ -74,6 +76,7 @@ class Window:
         # os.kill, because asyncio would first ask whether the program has ended, and then lose how it ended.
         if not killed and self.child.returncode is None:
             os.kill(self.child.pid, signal.SIGCONT)
+        self.over = True
         self.child.stdin.close()
         await self.receiver
         code = await self.child.wait()
@@ -83,6 +86,9 @@ class Window:
             assert code == (-signal.SIGKILL if killed else 0), code
 
     async def send(self, message):
+        # The page doesn't know that the test is over, and still asks where the decks are.
+        if self.over:
+            return
         self.child.stdin.write((message + '\n').encode())
         await self.child.stdin.drain()
 

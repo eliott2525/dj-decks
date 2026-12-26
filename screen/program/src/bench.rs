@@ -10,7 +10,7 @@ use crate::{
     turned::{Fit, Turn},
 };
 use deck_controls::{Act, Button};
-use deck_face::{Finger, Input, theme};
+use deck_face::{Finger, Input, OnDeck, theme};
 use std::{sync::Arc, time::Instant};
 
 /// Pictures in each part.
@@ -121,6 +121,18 @@ pub fn run(options: &Options) -> Result<(), String> {
         }
     });
     let deck = bench.deck.clone();
+    // The part that was read ends in the picture, and grows (rule W18).
+    let all = deck.deck(bench.now).0.on;
+    bench.time("Waveform, while it is loaded", |bench, n| {
+        if let Some(on) = &all {
+            let place = bench.deck.deck(bench.now).0.place.max(0.0) as u64;
+            let read = (place + (4 * PICTURES + n) as u64 * u64::from(on.rate) / 400).min(on.frames);
+            bench.deck.show(on.load, Arc::new(OnDeck { read, ..OnDeck::clone(on) }));
+        }
+    });
+    if let Some(on) = all {
+        deck.show(on.load, on);
+    }
     deck.act(Act::LoopSize(4.0), bench.now);
     bench.time("Waveform, in a loop", |_, _| {});
     deck.act(Act::LoopSize(4.0), bench.now);

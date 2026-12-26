@@ -244,6 +244,8 @@ def stops_and_kills(root):
     p.until(lambda _: len(p.songs()) >= 1)
     p.ask('cancel')
     assert p.answer(number)['stopped'] is True
+    # The news about the last songs waits behind the library, and this answer doesn't. The list comes after all of it.
+    p.tracks()
     count = len(p.events)
     time.sleep(.5)
     assert len(p.events) == count and not p.listens()

@@ -67,7 +67,7 @@ impl Seen {
                     touch.thrown |= top == Top::Throws;
                 }
             }
-            Does::Nudge(by) => self.nudges.push((at, by)),
+            Does::Nudge(by) => self.nudges.push((at, by.plays)),
             _ => {}
         }
     }

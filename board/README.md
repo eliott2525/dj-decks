@@ -4,6 +4,8 @@ The program for the small board behind the buttons, and everything the player ne
 
 [SPEC.md](SPEC.md) says what the messages mean and what counts as a press.
 
+The mixer's knobs have a second board, described in [MIXER.md](MIXER.md). It uses the same rules and much of the same code.
+
 ## Look at it without any part
 
 In this folder, with Rust:

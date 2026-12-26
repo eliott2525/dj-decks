@@ -55,7 +55,7 @@ pub enum After {
 pub fn obey(show: &mut Show, order: Order, now: Nanos) -> After {
     match order {
         Order::Hand(hand, when) => show.hand(hand, when),
-        Order::Board(said) => show.board(said, now),
+        Order::Board(said) => show.board(said),
         Order::Open(place) => show.open(Some(place)),
         Order::Pull => show.pull(now),
         Order::Fonts(fonts) => show.add_fonts(fonts),

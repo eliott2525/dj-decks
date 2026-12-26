@@ -1,7 +1,7 @@
 //! Loop sizes, beat jumps and slip on the whole deck, where they meet a hand that has just left (rules 69 to 93 of
 //! `engine/SPEC.md`). The files that they are in have no tests of their own, because each of them needs the deck.
 
-use crate::{Beats, CHUNK, Deck, Engine, Frame, Hand, Loaded, Press, SILENCE, Stamped, Status, Track};
+use crate::{Beats, CHUNK, Deck, Engine, Frame, Hand, Loaded, Press, SILENCE, Stamped, Status, Track, Wheel};
 use std::sync::Arc;
 
 const RATE: u32 = 48_000;
@@ -407,5 +407,128 @@ fn an_exit_that_heard_the_old_lap_after_a_halve_goes_back_to_lap_0() {
             deck.render(&mut [SILENCE; 1]);
         }
         assert_eq!(deck.status().position, place, "at {n}");
+    }
+}
+
+/// A wheel with long times, and one with short ones.
+const SLOW: Wheel = Wheel { gap: 17.0, smooth: 14.0 };
+const FAST: Wheel = Wheel::JOG;
+
+/// Plays `track` with a wheel for each touch, told 100 frames before it. Gives the sound, and the status before each frame.
+fn play_wheels(
+    track: &Arc<Track>,
+    presses: &[(u64, Press)],
+    hands: &[(u64, u64, f64, bool)],
+    wheels: &[(u64, Wheel)],
+    frames: u64,
+) -> (Vec<Frame>, Vec<Status>) {
+    let mut deck = Engine::new(RATE);
+    let all = [(0, on_beats(track.clone())), (0, Press::Play)].into_iter().chain(presses.iter().cloned());
+    for (at, press) in all {
+        deck.press(Stamped { press, at, heard: at }).unwrap();
+    }
+    let (mut sound, mut status) = (Vec::new(), Vec::new());
+    for n in 0..frames {
+        for &(_, wheel) in wheels.iter().filter(|(at, _)| at.saturating_sub(100) == n) {
+            deck.set_wheel(wheel);
+        }
+        for &(at, touch, gone, on) in hands.iter().filter(|hand| hand.0 == n) {
+            deck.hand(Hand { touch, at, gone, on }).unwrap();
+        }
+        status.push(deck.status());
+        let mut out = [SILENCE; 1];
+        deck.render(&mut out);
+        sound.push(out[0]);
+    }
+    (sound, status)
+}
+
+/// The reports of a hand that goes at `speed`, one each millisecond.
+fn even(touch: u64, from: u64, to: u64, speed: f64) -> Vec<(u64, u64, f64, bool)> {
+    (from..to).step_by(48).map(|at| (at, touch, speed * (at - from) as f64 / f64::from(RATE), true)).collect()
+}
+
+/// Rules 57a and 88: a glide can hold the ways of two devices. A ghost that goes on alone in the middle of it keeps both, so it
+/// is where the deck is when nothing takes it out of the glide.
+#[test]
+fn the_ghost_keeps_the_hand_of_another_device() {
+    let track = Track::from_frames(RATE, &note(200_000));
+    for (first, second) in [(SLOW, FAST), (FAST, SLOW)] {
+        for lets_go in [false, true] {
+            let mut hands = even(1, 10_000, 12_000, 3.0);
+            if lets_go {
+                hands.push((12_000, 1, 0.125, false));
+            }
+            hands.extend(even(2, 12_050, 12_250, -1.0));
+            hands.push((12_250, 2, -200.0 / 48_000.0, false));
+            let wheels = [(0, first), (12_050, second)];
+            let slip = (12_260, Press::Slip(true));
+            let (_, plain) = play_wheels(&track, std::slice::from_ref(&slip), &hands, &wheels, 20_000);
+            let mut held = hands.clone();
+            held.extend(even(3, 12_300, 16_000, -2.0));
+            let (_, held) = play_wheels(&track, std::slice::from_ref(&slip), &held, &wheels, 20_000);
+            let (_, paused) = play_wheels(&track, &[slip, (12_300, Press::Play)], &hands, &wheels, 20_000);
+            assert!(plain[12_301].hand && !plain[19_999].hand);
+            for (what, other) in [("a hand", held), ("a pause", paused)] {
+                for n in 12_301..20_000 {
+                    let ghost = other[n].ghost.unwrap();
+                    let away = (ghost - plain[n].position).abs();
+                    assert!(away < 1e-6, "{first:?}, lets go {lets_go}, {what}: {away} at {n}");
+                }
+            }
+        }
+    }
+}
+
+/// Rules 57a and 91: a hand lets go in slip while the way of another device still goes to its rest. The old sound falls along
+/// both. The track turns once each 2048 frames, so the sound says its place. Where the deck goes back to, it is silent.
+#[test]
+fn a_sound_that_falls_keeps_the_hand_of_another_device() {
+    let turn = |i: usize| std::f64::consts::TAU * i as f64 / 2048.0;
+    let frames = (0..200_000).map(|i| if i < 20_000 { SILENCE } else { [turn(i).cos() as f32, turn(i).sin() as f32] });
+    let track = Track::from_frames(RATE, &frames.collect::<Vec<_>>());
+    let mut hands = even(1, 10_000, 14_000, 4.0);
+    // It rests on the wheel for a moment only.
+    hands.extend([(14_010, 2, 0.0, true), (14_100, 2, 0.0, false)]);
+    let presses = [(0, Press::Slip(true))];
+    let (sound, status) = play_wheels(&track, &presses, &hands, &[(0, SLOW), (14_010, FAST)], 20_000);
+    assert!(status[14_090].position > 21_000.0 && status[14_110].position < 20_000.0);
+    let angle = |frame: Frame| f64::from(frame[1]).atan2(f64::from(frame[0]));
+    let steps: Vec<f64> = (14_000..14_480)
+        .map(|n| (angle(sound[n + 1]) - angle(sound[n])) / std::f64::consts::TAU)
+        .map(|step| (step - step.round()) * 2048.0)
+        .collect();
+    let loud = (14_000..14_480).take_while(|n| sound[*n][0].hypot(sound[*n][1]) > 0.02).count();
+    assert!(loud > 300, "{loud}");
+    for (n, two) in steps[..loud - 1].windows(2).enumerate() {
+        assert!((two[1] - two[0]).abs() < 0.05, "from {} to {} at {n}", two[0], two[1]);
+    }
+}
+
+/// Rules 57a and 59: a hand taps the wheel while the way of another device still goes to its rest, and that way is at the speed of
+/// the deck. The deck's own speed comes back while the other one goes, however short the times of the second device are.
+#[test]
+fn a_tap_after_another_device_brings_no_jump_of_the_speed() {
+    let track = Track::from_frames(RATE, &note(200_000));
+    for first in [SLOW, FAST] {
+        for second in [Wheel { gap: 0.5, smooth: 0.0 }, FAST, SLOW] {
+            for lets_go in [false, true] {
+                let mut hands = even(1, 10_000, 12_000, 1.0);
+                if lets_go {
+                    hands.push((12_000, 1, 2000.0 / 48_000.0, false));
+                }
+                hands.extend([(12_010, 2, 0.0, true), (12_058, 2, 0.0, false)]);
+                let (_, status) = play_wheels(&track, &[], &hands, &[(0, first), (12_010, second)], 20_000);
+                let places: Vec<f64> = status[12_000..16_000].iter().map(|status| status.position).collect();
+                let speeds: Vec<f64> = places.windows(2).map(|two| two[1] - two[0]).collect();
+                let name = format!("{first:?}, {second:?}, lets go {lets_go}");
+                for (n, two) in speeds.windows(2).enumerate() {
+                    assert!((two[1] - two[0]).abs() < 0.02, "{name}: from {} to {} at {n}", two[0], two[1]);
+                }
+                // A trackpad is heard later than a wheel, so for a moment both can be there (rule 57a).
+                assert!(speeds.iter().all(|speed| (-0.001..1.98).contains(speed)), "{name}");
+                assert_eq!(speeds[speeds.len() - 1], 1.0);
+            }
+        }
     }
 }

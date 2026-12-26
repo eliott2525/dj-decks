@@ -321,3 +321,28 @@ fn new_beats_never_reserve_or_free_memory_in_the_real_deck() {
         let _ = remote.report(now);
     }
 }
+
+/// Rule 57a: another device takes the record while the first one is still on, or while its way goes to its rest.
+#[test]
+fn a_second_wheel_never_reserves_or_frees_memory_in_the_real_deck() {
+    const RATE: u32 = 48_000;
+    let (mut remote, mut player) = connect(Engine::new(RATE), RATE);
+    let mut now = 1_000_000_000_u64;
+    remote.press(Press::Load(loaded_track(RATE)), now);
+    remote.press(Press::Slip(true), now);
+    let mut out = [SILENCE; 48];
+    for touch in 1..=40_u64 {
+        let (wheel, every) = if touch % 2 == 0 { (Wheel::JOG, 1) } else { (Wheel::TRACKPAD, 16) };
+        remote.set_wheel(wheel);
+        for ms in 0..100 {
+            if ms % every == 0 {
+                let lets_go = touch % 3 == 0 && ms / every == 90 / every;
+                remote.hand(touch, ms as f64 * 0.002, !lets_go, now);
+            }
+            let at = now;
+            assert_no_alloc("a second wheel", || player.fill(&mut out, Some(at + 2_000_000), || at));
+            now += 1_000_000;
+        }
+        remote.report(now);
+    }
+}

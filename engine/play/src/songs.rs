@@ -132,6 +132,8 @@ struct Bytes {
 /// What can happen to a song.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Change {
+    /// It waits for room in the memory, or that is over.
+    NoRoom,
     /// Its first second is there.
     Open,
     Refused,
@@ -157,6 +159,8 @@ pub struct Song {
     stopped: bool,
     /// How long the music is, as far as that was known when it was stopped.
     whole_seconds: Option<f64>,
+    /// The songs before it still fill the memory.
+    no_room: bool,
     refused: Option<String>,
     bytes: Option<Bytes>,
     end: Option<(f64, Outcome)>,
@@ -192,6 +196,7 @@ impl Song {
             first_sound_ms: None,
             stopped: false,
             whole_seconds: None,
+            no_room: false,
             refused: None,
             bytes: None,
             end: None,
@@ -240,6 +245,10 @@ impl Song {
         let Told { after, step } = self.load.as_mut()?.turn()?;
         let after_ms = after.as_secs_f64() * 1000.0;
         Some(match step {
+            Step::NoRoom(waits) => {
+                self.no_room = waits;
+                Change::NoRoom
+            }
             Step::Open(track) => {
                 self.track = Some(track);
                 self.first_sound_ms = Some(after_ms);
@@ -280,10 +289,12 @@ impl Song {
             while self.turn().is_some() {}
             if !told && begun.elapsed() > LONG {
                 told = true;
-                say(
-                    true,
-                    &format!("Still waiting for '{}'. Its file comes slowly, or not at all.\n", self.wanted.name()),
-                );
+                let why = if self.no_room {
+                    "The songs before it still fill the memory."
+                } else {
+                    "Its file comes slowly, or not at all."
+                };
+                say(true, &format!("Still waiting for '{}'. {why}\n", self.wanted.name()));
             }
             let stick = matches!(self.wanted.from, From::Stick(_));
             if let Some(why) = &self.refused {
@@ -637,6 +648,11 @@ impl Songs {
             let song = &mut self.all[at];
             let Some(change) = song.turn() else { continue };
             match change {
+                Change::NoRoom if song.no_room => {
+                    self.words += "It has to wait: the songs before it still fill the memory.\n";
+                    return Some(News::Words);
+                }
+                Change::NoRoom => {}
                 Change::Open => {
                     song.on_deck_at = Some(since);
                     let loaded = song.loaded()?;

@@ -18,8 +18,14 @@ pub enum Source {
         name: String,
         kind: SourceKind,
     },
-    /// It was pulled out. The songs can still be looked at, but no new one can be loaded.
+    /// It was pulled out, or the other player has none. The songs can still be looked at, but no new one can be loaded.
     Gone {
+        name: String,
+        kind: SourceKind,
+    },
+    /// The other player doesn't answer: the cable is out, or that player is off. Nobody knows which. Everything else is as
+    /// with [`Source::Gone`].
+    Silent {
         name: String,
         kind: SourceKind,
     },
@@ -38,6 +44,27 @@ pub enum SourceKind {
     Prepared,
     /// Files that nobody prepared.
     Folder,
+    /// The stick in another player, which has this number.
+    Player(u8),
+}
+
+impl Source {
+    /// Its name and its kind, to tell whether it is another one. A source that can't be read has them too.
+    pub fn named(&self) -> Option<(&str, SourceKind)> {
+        match self {
+            Source::None => None,
+            Source::Reading { name, kind, .. }
+            | Source::Ready { name, kind }
+            | Source::Gone { name, kind }
+            | Source::Silent { name, kind }
+            | Source::Unreadable { name, kind, .. } => Some((name, *kind)),
+        }
+    }
+
+    /// It was there, or should be, and isn't now. Its songs can still be looked at (rule N3).
+    pub fn is_away(&self) -> bool {
+        matches!(self, Source::Gone { .. } | Source::Silent { .. })
+    }
 }
 
 /// A square picture in rows of red, green, blue and cover, without gaps.

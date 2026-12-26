@@ -1,9 +1,10 @@
 //! The thread that receives one player. It may wait, because nobody waits for it.
 
 use crate::clock::Clock;
-use crate::tape::Tape;
-use crate::wire;
-use mixer_live::Feed;
+use crate::say;
+use mixer_program::receive::Receiver;
+use mixer_program::tape::{BEGINS, ENDS, LOST, Tape};
+use mixer_program::wire;
 use std::io::{ErrorKind, Read};
 use std::net::Shutdown;
 use std::os::unix::net::{UnixListener, UnixStream};
@@ -35,7 +36,9 @@ impl Line {
 /// One player and its way into the mixer.
 pub struct Input {
     pub name: char,
-    pub feed: Feed,
+    pub receiver: Receiver,
+    /// Frames that the reserve had no room for.
+    pub lost: Arc<AtomicU64>,
     /// The longest piece that the reserve was made for.
     pub longest: usize,
     pub line: Arc<Line>,
@@ -52,12 +55,20 @@ impl Input {
             let number = self.line.connections.fetch_add(1, Ordering::Relaxed) + 1;
             self.line.set(stream.try_clone().ok());
             let why = self.receive(&mut stream, number);
-            self.feed.stop();
+            self.keep(number, ENDS);
+            self.receiver.end();
             self.line.set(None);
             // A player that ends or crashes needs no word here: the mixer says itself that nothing comes any more.
             if why.kind() != ErrorKind::UnexpectedEof && why.kind() != ErrorKind::ConnectionReset {
-                println!("Player {} was refused: {why}.", self.name);
+                say(&format!("Player {} was refused: {why}.", self.name));
             }
+        }
+    }
+
+    /// Something that a recorded evening needs besides the pieces.
+    fn keep(&self, connection: u64, what: u64) {
+        if let Some(tape) = &self.tape {
+            tape.numbers([connection, what, 0, self.clock.now()], &[]);
         }
     }
 
@@ -74,24 +85,25 @@ impl Input {
                 hello.longest, self.longest
             ));
         }
-        if let Err(why) = self.feed.start(hello.rate) {
+        self.keep(connection, BEGINS + u64::from(hello.rate));
+        if let Err(why) = self.receiver.begin(hello.rate) {
             // The mixer shows it as refused for as long as this connection lasts.
-            println!("Player {} can't be heard: {why}.", self.name);
+            say(&format!("Player {} can't be heard: {why}.", self.name));
         }
-        let (mut bytes, mut sound, mut expected) = (Vec::new(), Vec::new(), None);
+        let (mut bytes, mut sound) = (Vec::new(), Vec::new());
         loop {
             let number = match wire::piece(from, hello.longest, &mut bytes, &mut sound) {
                 Ok(number) => number,
                 Err(why) => return why,
             };
             let now = self.clock.now();
-            if expected.is_some_and(|expected| expected != number) {
-                // Pieces are missing. What comes now doesn't follow what was there, so the old sound ends first.
+            if self.receiver.piece(number, &sound, now) {
                 self.line.jumps.fetch_add(1, Ordering::Relaxed);
-                let _ = self.feed.start(hello.rate);
             }
-            expected = Some(number.wrapping_add(sound.len() as u64));
-            self.feed.push(&sound, now);
+            let lost = self.receiver.lost();
+            if self.lost.swap(lost, Ordering::Relaxed) != lost {
+                self.keep(connection, LOST);
+            }
             if let Some(tape) = &self.tape {
                 tape.write([connection, number, sound.len() as u64, now], sound.as_flattened());
             }

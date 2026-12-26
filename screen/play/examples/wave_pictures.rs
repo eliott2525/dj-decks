@@ -147,12 +147,20 @@ fn main() -> Any<()> {
     c.photo("x-empty-unreadable", &mut play_with(&broken, 0), &mut window.clone(), &[])?;
     let gone = Source::Gone { name: "MUSIC".into(), kind: SourceKind::Folder };
     c.photo("x-gone", &mut play_with(&gone, 5000), &mut start.clone(), &[])?;
+    let (name, kind) = (String::from("STICK"), SourceKind::Player(1));
+    let there = Source::Ready { name: name.clone(), kind };
+    c.photo("x-other-player", &mut play_with(&there, 5000), &mut start.clone(), &[])?;
+    let silent = Source::Silent { name, kind };
+    c.photo("x-silent-empty", &mut play_with(&silent, 5000), &mut empty.clone(), &[])?;
+    let mut lost = with(&start, |on| on.read = (start.deck.place + 12.0 * f64::from(on.rate)) as u64);
+    lost.fault = Some("Player 1 doesn’t answer".into());
+    c.photo("x-silent", &mut play_with(&silent, 5000), &mut lost, &[])?;
 
     let mut loading = start.clone();
     loading.deck.coming = Some(late.song.clone());
     c.photo("x-loading", &mut new(), &mut loading, &[])?;
     let mut refused = start.clone();
-    refused.deck.refused = Some(late.song.clone());
+    refused.deck.refused = Some((late.song.clone(), "This file can’t be played: there is no sound in it".into()));
     c.photo("x-refused", &mut new(), &mut refused, &[])?;
 
     let place = start.deck.place;
@@ -167,6 +175,16 @@ fn main() -> Any<()> {
         on.read = on.frames / 3;
     });
     c.photo("x-being-read", &mut new(), &mut half, &[])?;
+    // A prepared song brings its whole waveform. The sound of it ends 12 seconds after now.
+    let mut short = with(&start, |on| on.read = (place + 12.0 * f64::from(on.rate)) as u64);
+    c.photo("x-loaded-part", &mut play_with(&ready, 5000), &mut short, &[])?;
+    c.photo("x-loaded-part-near", &mut play_with(&ready, 5000), &mut short, &[turn(-4)])?;
+    let mut wrong = refused.clone();
+    wrong.fault = Some("The buttons don’t answer".into());
+    c.photo("x-refused-no-buttons", &mut new(), &mut wrong, &[])?;
+    let mut wrong = loading.clone();
+    wrong.fault = Some("The buttons don’t answer".into());
+    c.photo("x-loading-no-buttons", &mut new(), &mut wrong, &[])?;
     let mut plain = with(&start, |on| on.bars = None);
     c.photo("x-no-beats-loops", &mut new(), &mut plain, &touch(1080.0, 40.0))?;
     c.photo("x-no-beats-jumps", &mut new(), &mut plain, &touch(1200.0, 40.0))?;

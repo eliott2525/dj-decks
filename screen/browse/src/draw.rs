@@ -1,13 +1,13 @@
 //! What the lists look like. Every place and size is from `screen.css` of the approved prototype.
 use crate::{ASKED, Browse, HOLD, LETTER, Press, kind::Kind, within};
-use deck_catalogue::{By, Song, SongId, Source, SourceKind};
+use deck_catalogue::{By, Song, SongId, Source};
 use deck_look::{
     Scene, Wish,
     card::{CardOf, Layout, card},
     icons,
     parts::{
         SOON, Size, bpm_box, clock, key_heard, key_text, percent, player_box, range_text, source_says, source_tile,
-        thousands,
+        thousands, what_it_is,
     },
     theme,
 };
@@ -188,8 +188,8 @@ impl Browse {
         if let Source::Reading { kind, songs, .. } = &self.source
             && !self.all.songs().is_empty()
         {
-            let what = if *kind == SourceKind::Folder { "folder" } else { "stick" };
-            let words = format!("Reading the {what}, {} songs", thousands((*songs).max(self.all.songs().len())));
+            let what = what_it_is(*kind);
+            let words = format!("Reading {what}, {} songs", thousands((*songs).max(self.all.songs().len())));
             let room = area(end + 28.0, 0.0, right - end - 28.0, TOP);
             if room.w > 120.0 {
                 paint.words(room, Align::Right, Style::new(19.0, theme::QUIET), &words);
@@ -412,12 +412,12 @@ impl Browse {
     /// Words in the middle of a list with nothing in it, or of a stick that was pulled out (rules N1 to N6).
     fn says(&mut self, scene: &Scene, paint: &mut Paint, at: Area) {
         let source = source_says(&self.source, self.all.songs().len());
-        let gone = matches!(self.source, Source::Gone { .. });
+        let gone = self.source.is_away();
         if source.is_none() && self.many() > 0 {
             return;
         }
         let (first, second) = match source {
-            Some((first, second)) => (first.to_owned(), second),
+            Some(says) => says,
             None => (self.nothing(), String::new()),
         };
         let can_open = matches!(self.source, Source::None) && scene.can_open;
@@ -549,10 +549,10 @@ impl Browse {
         paint.words(low, Align::Right, style, &tempo);
 
         let whole = area(end + 18.0, middle - 35.0, pair.x - end - 36.0, 70.0);
-        match &scene.fault {
-            // What is wrong with the buttons (rule B11).
-            Some(fault) => {
-                let _ = paint.words(whole, Align::Middle, Style::new(24.0, theme::MASTER), fault);
+        // What is wrong with the song that was chosen last, with the buttons or with the source (rule M1).
+        match scene.deck.refused.as_ref().map(|(_, why)| why).or(scene.fault.as_ref()) {
+            Some(words) => {
+                let _ = paint.words(whole, Align::Middle, Style::new(24.0, theme::MASTER), words);
             }
             None => self.whole.draw(paint, whole, Size::Strip, scene),
         }

@@ -1,0 +1,212 @@
+name: Two-hour sets
+# Whole DJ sets with two players and the mixer, while things fail (three/README.md). To try work in progress:
+#   git push origin HEAD:refs/heads/sets-check/test/NAME         the tests, ten minutes in real time, and a few calculated sets
+#   git push origin HEAD:refs/heads/sets-check/calculated/NAME   many calculated sets of two hours
+#   git push origin HEAD:refs/heads/sets-check/trial/NAME        only the ten minutes in real time, three of them on each kind
+#   git push origin HEAD:refs/heads/sets-check/real/NAME         two hours in real time, six at once
+# The commit is public from then on. Delete the branch afterwards.
+on:
+  push:
+    branches: ["sets-check/**"]
+  pull_request:
+    # Everything that is built into the three programs.
+    paths: [three/**, "mixer/Cargo.*", mixer/core/**, mixer/live/**, mixer/program/**, mixer/panel/**, board/message/**, board/cable/**, "engine/Cargo.*", engine/core/**, engine/decode/**, engine/live/**, engine/load/**, engine/play/**, engine/stretch/**, library/stick/**, library/store/**, library/types/**, .github/workflows/sets.yml]
+permissions:
+  contents: read
+concurrency:
+  group: sets-${{ github.ref }}
+  cancel-in-progress: true
+defaults:
+  run:
+    # With this line, a program that fails before a pipe fails the step.
+    shell: bash
+jobs:
+  which:
+    name: What to play
+    runs-on: ubuntu-24.04
+    outputs:
+      test: ${{ steps.which.outputs.test }}
+      calculated: ${{ steps.which.outputs.calculated }}
+      real: ${{ steps.which.outputs.real }}
+    steps:
+      - id: which
+        run: |
+          python3 - "$GITHUB_REF_NAME" >>"$GITHUB_OUTPUT" <<'PYTHON'
+          import json, sys
+          kind = (sys.argv[1].split("/") + [""])[1] if sys.argv[1].startswith("sets-check/") else "test"
+          both = ["Linux", "Linux ARM"]
+          calculated, real = [], []
+          if kind == "calculated":
+              # Each job plays its four sets at once and needs about half an hour.
+              for at, (trouble, jobs) in enumerate([("random:6", 2), ("random:20", 2), ("worst", 2), ("none", 1)]):
+                  for on, name in enumerate(both):
+                      for job in range(jobs):
+                          first = 1000 * (at + 1) + 100 * on + 4 * job + 1
+                          calculated.append({"on": name, "from": first, "sets": 4, "minutes": 120, "trouble": trouble})
+          elif kind == "trial":
+              for on, name in enumerate(both):
+                  for at, trouble in enumerate(["worst", "random:60", "none"]):
+                      real.append({"on": name, "seed": 1 + at + 10 * on, "minutes": 10, "trouble": trouble})
+          elif kind == "real":
+              for on, name in enumerate(both):
+                  for at, trouble in enumerate(["random:6", "worst", "none"]):
+                      real.append({"on": name, "seed": 7 + at + 10 * on, "minutes": 120, "trouble": trouble})
+          else:
+              for on, name in enumerate(both):
+                  calculated.append({"on": name, "from": 1 + 100 * on, "sets": 4, "minutes": 30, "trouble": "worst"})
+                  real.append({"on": name, "seed": 5 + on, "minutes": 10, "trouble": "random:60"})
+          print("test=" + json.dumps(kind == "test"))
+          print("calculated=" + json.dumps(calculated))
+          print("real=" + json.dumps(real))
+          PYTHON
+
+  build:
+    name: Build for ${{ matrix.on }}
+    strategy:
+      fail-fast: false
+      matrix:
+        on: [Linux, Linux ARM]
+    # The Raspberry Pi 5 has the same kind of processor as Linux ARM.
+    runs-on: ${{ matrix.on == 'Linux ARM' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+      - run: rustup toolchain install 1.100.1 --profile minimal && rustup default 1.100.1
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: |
+            engine
+            mixer
+            three/sets
+          key: ${{ runner.arch }}
+          save-if: ${{ !startsWith(github.ref, 'refs/heads/sets-check/') }}
+      - run: python3 three/set.py --build
+      # A tar keeps the right to run them.
+      - run: tar -czf programs.tar.gz engine/target/release/deck-play mixer/target/release/deck-mixer three/sets/target/release/sets
+      - uses: actions/upload-artifact@v4
+        with:
+          name: programs-${{ runner.arch }}
+          path: programs.tar.gz
+          retention-days: 3
+
+  test:
+    name: Tests on ${{ matrix.on }}
+    needs: which
+    if: ${{ needs.which.outputs.test == 'true' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        on: [Linux, Linux ARM]
+    runs-on: ${{ matrix.on == 'Linux ARM' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v5
+      - run: rustup toolchain install 1.100.1 --profile minimal --component clippy --component rustfmt && rustup default 1.100.1
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: |
+            engine
+            mixer
+            three/sets
+          key: ${{ runner.arch }}-test
+          save-if: ${{ !startsWith(github.ref, 'refs/heads/sets-check/') }}
+      - name: Test the sets, the judge and the replay
+        working-directory: three/sets
+        run: |
+          failed=0
+          cargo fmt --check || failed=1
+          cargo clippy --locked --all-targets -- -D warnings || failed=1
+          cargo test --locked --no-fail-fast || failed=1
+          exit $failed
+      - name: Build the programs
+        if: ${{ !cancelled() }}
+        run: python3 three/set.py --build && python3 three/run.py --build
+      - name: Test what plays them in real time, and how it ends
+        if: ${{ !cancelled() }}
+        run: |
+          failed=0
+          python3 three/test_set.py || failed=1
+          python3 three/test_end.py || failed=1
+          exit $failed
+      - name: The calculated player is deck-play, bit by bit
+        if: ${{ !cancelled() }}
+        run: three/sets/target/release/sets same "$RUNNER_TEMP/same" player=engine/target/release/deck-play lives=20
+
+  calculated:
+    name: Calculated ${{ matrix.set.trouble }}, ${{ matrix.set.minutes }} minutes, from ${{ matrix.set.from }} (${{ matrix.set.on }})
+    needs: [which, build]
+    if: ${{ needs.which.outputs.calculated != '[]' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        set: ${{ fromJSON(needs.which.outputs.calculated) }}
+    runs-on: ${{ matrix.set.on == 'Linux ARM' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
+    timeout-minutes: 120
+    steps:
+      - uses: actions/download-artifact@v5
+        with:
+          name: programs-${{ runner.arch }}
+      - run: tar -xzf programs.tar.gz
+      # Four at once, one for each processor. The words of a set that is wrong play it again anywhere.
+      - name: Play them
+        run: |
+          mkdir said
+          words="minutes=${{ matrix.set.minutes }} trouble=${{ matrix.set.trouble }}"
+          seq ${{ matrix.set.from }} $((${{ matrix.set.from }} + ${{ matrix.set.sets }} - 1)) | xargs -P 4 -I{} bash -c "three/sets/target/release/sets evening seed={} $words --table >said/{}.txt 2>&1; echo \$? >said/{}.code"
+          failed=0
+          for code in said/*.code; do
+            one=${code%.code}
+            if [ "$(cat "$code")" = 0 ]; then head -1 "$one.txt" | cut -c1-200; else failed=1; echo "FAILED: sets evening seed=$(basename "$one") $words"; grep -vE '^yes' "$one.txt" | cut -c1-1000 | head -60; fi
+          done | tee short.txt
+          { echo '```'; cat short.txt; echo '```'; } >>"$GITHUB_STEP_SUMMARY"
+          ! grep -q ^FAILED short.txt
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: calculated-${{ runner.arch }}-${{ matrix.set.from }}
+          path: said
+          retention-days: 14
+
+  real:
+    name: Real time ${{ matrix.set.trouble }}, ${{ matrix.set.minutes }} minutes, seed ${{ matrix.set.seed }} (${{ matrix.set.on }})
+    needs: [which, build]
+    if: ${{ needs.which.outputs.real != '[]' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        set: ${{ fromJSON(needs.which.outputs.real) }}
+    runs-on: ${{ matrix.set.on == 'Linux ARM' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
+    timeout-minutes: 200
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v5
+        with:
+          name: programs-${{ runner.arch }}
+      - run: tar -xzf programs.tar.gz && df -h . | tail -1 && nproc && free -m
+      # 3 says that something couldn't be judged, for example because this shared computer stood still just then. That is no
+      # mistake of the programs, so it is only told. 4 says so about most of the set, and then the run proves nothing.
+      - name: Play it
+        run: |
+          code=0
+          python3 three/set.py --no-build --mount --json real.json --events events --tapes tapes seed=${{ matrix.set.seed }} minutes=${{ matrix.set.minutes }} trouble=${{ matrix.set.trouble }} 2>&1 | tee real.txt || code=$?
+          { echo '```'; cut -c1-1500 real.txt; echo '```'; } >>"$GITHUB_STEP_SUMMARY"
+          if [ $code = 3 ]; then grep '^?' real.txt | cut -c1-600 | sed 's/^? */::warning::Not judged: /'; exit 0; fi
+          exit $code
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: real-${{ runner.arch }}-${{ matrix.set.seed }}
+          path: |
+            real.txt
+            real.json
+            events
+          retention-days: 14
+      # Only when something was wrong: what each player sent, so that somebody can look for the reason.
+      - uses: actions/upload-artifact@v4
+        if: ${{ failure() }}
+        with:
+          name: tapes-${{ runner.arch }}-${{ matrix.set.seed }}
+          path: tapes
+          compression-level: 1
+          if-no-files-found: ignore
+          retention-days: 3

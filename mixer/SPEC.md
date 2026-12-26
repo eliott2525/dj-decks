@@ -43,7 +43,7 @@ Sources: DJM: [A9 manual](https://cdn01.4wall.com/cms/rentals/files/f6835eb526b3
 
 ## The controls
 
-The numbers are what the program takes. How a real knob or slider becomes such a number is chapter 10.
+The numbers are what the program takes. How a real knob or slider becomes such a number is in ["The hands"](#the-hands).
 
 | Control | How many | Range | A new mixer starts at |
 |---|---|---|---|
@@ -233,6 +233,104 @@ It comes over a network, from another card or from another program.
 
 **What no program can know:** which socket plays which number, and how the switches and knobs on a sound card stand. A wrong one can send the next track into the room, past the mixer, and every number in here is still right. Only a test tone and an ear find that. [The list](live/README.md#what-the-program-cant-know).
 
+## The hands
+
+A [small board](../board/MIXER.md) reads the knobs, the sliders and the buttons, and says where they stand. `panel` turns that into numbers for the controls, and what the mixer does into lights. All of these rules are a proposal. They were tested with calculated hands and calculated places only: no real knob has been measured.
+
+### Exact rules: from a knob to a number
+
+120. **The place.** The board says a place from 0 to 4,095. A knob with a click in the middle has three marks: its left end, its click and its right end. The others have two. Between two marks the way is spread evenly, and beyond the ends it is the end. The curves come later, in rules 11, 12, 22 and 31.
+121. **The marks of a real knob** stand in a text file, one line for each knob: `HighA 221 2145 4030`. A mistake in it is named with its line, and then none of it counts. They are made from places that were seen a few times at each end and in the click: the innermost place at an end and 20 more, and the middle of what the click gave. When the click is more than 60 places (1.5%) apart from one time to the next, there is no mark, because rule 2 couldn't hold it.
+122. **Without a file** every knob counts as perfect, with one exception: both sliders, the main volume and the headphones volume are closed below 205, 5% of the way. The data sheets of [Bourns' slider](https://www.bourns.com/docs/Product-Datasheets/PTA.pdf) and [knob](https://www.bourns.com/docs/Product-Datasheets/PTV09.pdf) allow 500 ohms or 1% at the end. Read as 500 ohms, a knob of 8,000 ohms ends at 4.9% of the way, and a closed slider would still play at -56 dB (calculated). No data sheet says how far the click is from the middle. The 2% of rule 2 may be enough or not. So each of the ten has to be measured once.
+
+### Exact rules: how fast a control moves
+
+123. **The fastest move.** From end to end, a slider needs at least 10 ms and every knob 50 ms, whatever the board says and however late it says it. A slider at 10 ms doesn't hold back a hand that cuts a track. 50 ms is the hand with which [clicks](#how-we-measure) are measured, and nobody turns a knob faster. It matters when a hand is told late: a Gain that was closed while the cable was out for 14 ms made a click of -75.9 dB when it went down in 10 ms and High was up. The long evenings found that. More than 5 ms at once don't count, so a program that stood still goes on without a jump. And no control moves before all messages that waited have been read. The outputs stay open during a stop of less than 100 ms, and the oldest message comes first. Before, a slider that a hand had opened and closed again during such a stop could jump to halfway (-12 dB) for one block, although the message that says "closed" was there already.
+124. **The start.** Nothing is told to the mixer before every knob is known, and then everything is there at once. Nobody hears it, because of rule 117. A program that stood still does the same with `silent`. All buttons and the effect are off after a start, and the tempo is 120.
+125. **The board is gone, or its converter is silent.** Everything stays as it was, and the music goes on. What a hand did just before still arrives. A button that was held is held no more. Cue, the effect, its time and the tempo live in the mixer, so they stay.
+126. **It is back,** and the place of the hand is the truth. A gain, an EQ knob, a slider or a volume that stands lower than before goes there at once, as fast as rule 123 lets it. Everything else walks there evenly, from end to end in one second: what gets louder, the filter and Blend, because neither side of them is the quiet one, and `LEVEL/DEPTH`, because from its middle on less effect means more of the track. A difference of 1% of the way isn't walked. A hand that moves a walking knob moves the control by as much, and the rest of the walk goes on. A walking volume is never louder than the place of the hand, and at the end of the way both are the same.
+127. **Gone again in the middle of a walk:** the walk stops where it is. A hand may have closed the slider meanwhile, and then nothing gets louder by itself. It goes on when the board is back.
+
+**Why a walk.** On a DJM this can't happen: knobs and sound are in one box. Its manuals say nothing about it. DJ programs have the same problem with controllers. [Mixxx](https://manual.mixxx.org/2.3/en/chapters/advanced_topics) has a setting for it, Soft Takeover: the knob does nothing until it passes the old place. We tried three ways on paper:
+
+| Way | Good | Bad |
+|---|---|---|
+| Jump at once | The hand is right at once | A track is suddenly at full volume, without a hand that did it |
+| Wait until the hand passes the old place | Nothing changes by itself | A slider that was closed meanwhile goes on playing, and nobody sees why |
+| Close at once, walk to everything else | A closed slider is closed, and what gets louder can be caught | For up to a second a knob and its sound disagree |
+
+### Exact rules: the buttons and the effect
+
+128. **Cue A and Cue B:** each press turns it round. The light is on while it is on. A press that is told twice counts once.
+129. **The effect,** as on the [DJM-A9](https://cdn01.4wall.com/cms/rentals/files/f6835eb526b3d2.pdf) (p. 48 to 53): choose the effect and the channel, set the time and `LEVEL/DEPTH` while it is off, and press `ON/OFF`. The button blinks while the effect is on. A switch that is turned meanwhile takes effect at once, and what is inside the old effect rings out. The manuals of both DJMs don't say what happens then, so this is ours. Between two places of a switch, the last one counts.
+130. **A place without an effect.** The switch has six places and there are two effects. Places 3 to 6 turn the effect off, and what is inside rings out. The light goes dark, and `ON/OFF`, `BEAT` and `TIME` do nothing. When the switch comes back to an effect, that is off until somebody presses the button. (ours: the light never says "on" for something that nobody can hear, and a switch alone never starts a sound)
+131. **`BEAT` and `TIME`.** For the echo, `BEAT` goes through 1/16, 1/8, 1/4, 1/2, 3/4, 1, 2 and 4 beats. `TIME` moves it by 1 ms for each click, or by 10 when they follow each other within 40 ms, from 15 to 4,000 ms. A time beside the beats stays when the tempo changes, and `BEAT` leads back to the next one of the list. For the reverb, `BEAT` goes through 1, 10, 20 and so on up to 100%, and `TIME` moves it by 1%.
+132. **`TAP`.** The third tap gives the tempo: the average of up to the last eight times between two taps, to a tenth. The echo then has 1 beat. The times are those of the finger, not of the reading. After 2 s without a tap it starts anew, and also after a time that is more than a quarter away from the average. Two times one after the other that are both more than 10% away, on the same side, are a new tempo. With `TAP` held, `TIME` moves the tempo by 1 and `BEAT` by 0.1.
+
+**What differs from the DJM-A9** (manual, p. 47 to 53 and 81):
+
+| | DJM-A9 | Ours | Why |
+|---|---|---|---|
+| Tempo at the start | It listens (`AUTO`) | 120, until somebody taps | [Not decided](#the-beat-and-the-echo) |
+| Taps | "More than twice". No limit for a pause is published | The third one counts, a pause of 2 s | The numbers are ours |
+| Beats of the echo | 1/16 to 16, also 1/3 and 2/3 | 1/16 to 4, without thirds | Our echo holds 4 s |
+| `TIME` of the echo | 1 to 4,000 ms | 15 to 4,000 ms | The shortest time that our echo takes: 1/16 beat at 250 |
+| Beat at the start | 1 | 1/2 | As on the listening page |
+| `TIME` of the reverb | "Reverberation level", 1 to 100% | Its length, 0.4 to 8 s | Rule 66 |
+| Which part of the sound gets the effect | Three buttons: low, mid, high | All of it | No such buttons |
+| Channels | One, or the whole mix, a microphone or a side of the crossfader | A, B or both | There is nothing else |
+
+The [listening page](listen/) has the same list of beats, the same `ON/OFF` and the same pause for `TAP`. It differs in four things, because it has a mouse and a screen: `TIME` is a knob with two ends, a tap doesn't set 1 beat, a tap that slips counts like the others, and `BEAT` is not there for the reverb.
+
+### Exact rules: the lights
+
+133. **Columns.** The two channels as in rule 80 and the room as in rule 81, in half decibels above -60 dB. The mixer has one number for the room, so left and right show the same.
+134. **The limiter:** how many half decibels it takes away from the room (rule 81).
+135. **The display:** the places of both switches, the place in the list of beats or nothing beside it, the tempo to a tenth, and the time in ms: from echo to echo, or until the reverb is 60 dB quieter.
+
+### Exact rules: how it runs
+
+136. **It can't be stopped by what it hears.** News in any order, twice, from the future or with impossible numbers never give a number outside the range of a control. It takes no memory while it runs, doesn't wait and has no clock, so it could also run in the callback of the card.
+137. **Every 10 ms or more often** somebody has to give it the time. While something walks, every millisecond is better.
+138. **Sentences.** It says once what happened: the board is there, gone, blind or sees again, and which knobs walk.
+
+### Exact rules: the board and the program
+
+These are for [`deck-mixer --knobs`](program/README.md). No DJM has them, because its knobs can't be unplugged. So they are ours, and an ear has to agree with 140.
+
+139. **Only the board opens the mixer,** once it has said where its knobs stand. A script can't know that somebody closed a real slider, so its answer to the question of rule 117 counts only while no such board was ever there. The board has answered when its message was made after the program woke up. Up to 63 older ones come first, and they open nothing. Before the answer, every control goes to its knob at once, because nobody hears it.
+140. **No board after a standstill.** The program waits 1 s for one that sees its knobs. Then the music goes on with the last places: those that the mixer has, also when a script gave them. When a cable is plugged in meanwhile, that board gets 1 s of its own, but after 3 s the music is back whatever the cable does. When the program stands still once more while it waits, it begins to wait again. A slider that was closed while nobody could see it is then heard. The other choice would be a room that stays silent until somebody finds the cable.
+141. **A script and the knobs** may turn the same controls, and the last word counts. The program says when a script moved something away from its knob. There it stays until somebody moves that knob, also when the cable comes out and in again meanwhile. Then the control goes to the knob from where it is, as in rule 126, and never in one step: a knob that moves by a hair can be a whole way off. A press turns Cue round from where the script has put it. The effect's button and its switches go on from what they did last. When a script has opened the mixer and the first board comes later, nothing jumps: rule 126 holds from the places that the script gave. The echo and the reverb have one knob, and each walks there from its own number. Cue stays, an effect goes off, and the tempo is 120. After a standstill, every control is where its knob is, if a board sees the knobs. Without one, everything stays where the mixer has it, so a track that a script closed stays closed.
+142. **No thread of the sound waits for the cable.** One thread reads the board and leaves numbers behind, and the card takes the newest ones for each block. The lights have a thread of their own, because Linux can let a write to a board that hangs wait for 5 s. When lights are still on their way, the next ones are left out.
+143. **Of two boards** the one with the lower number in Linux counts. When it goes, the other one takes over like a cable that is in again (rule 126).
+
+### What was measured
+
+Calculated hands, from the converter to the card: the knob trembles by 3 places both ways, the board tells steps of 4, each message comes up to 1 ms late, the program looks at the panel every 10 ms and every millisecond while something is on its way, the card asks for 128 frames at 48,000. Notes of 50 and 100 Hz, both ways, measured as in ["Clicks"](#how-we-measure). The numbers are the loudest moments above 3 kHz, and the limit is -80 dB.
+
+| | Worst number, without the filter | Filter, against its limit |
+|---|---|---|
+| Every knob, hands of 1, 10, 50, 300 and 2,000 ms from end to end | -84 dB (`LEVEL/DEPTH`), -89 dB (Gain), -91 dB (EQ), -94 dB (slider) | 4.3 dB below |
+| A hand of 50 ms, with nothing for 10 ms in the middle | -87 dB (`LEVEL/DEPTH`) | 5.0 dB below |
+| Nothing for 100 ms, then all of it at once | -88 dB (`LEVEL/DEPTH`) | 3.3 dB below |
+| Blocks of 256 frames | -82 dB (`LEVEL/DEPTH`) | 6.3 dB below |
+| Blocks of 480, 512 and 1,024 frames, hands of 1, 50 and 300 ms | -86 dB (slider and `LEVEL/DEPTH`, 1 ms), -89 dB (Gain) | 2.7 dB below |
+| Fault on purpose: the same without the steps of a long block | **-75 dB** (Gain, 1 ms), **-79 dB** (`LEVEL/DEPTH`) | **8.4 dB above** |
+| The board comes back, and one knob stands at its other end | -95 dB (slider), -98 dB (Gain), -99 dB (EQ) | -113 dB, far below |
+| Gain goes from the middle to its end while the cable is out for 14 ms. High up, Blend in the middle, 50 Hz, blocks of 64, at 40 moments of the note | -92 dB | |
+| A press or a turned switch, also while the echo or the reverb is on | -92 dB (the effect switch, when only the effect is heard) | |
+| Fault on purpose: without rule 123, after a gap of 100 ms | -68 dB (`LEVEL/DEPTH`) | 11.6 dB above |
+| Fault on purpose: the same with every knob as quick as a slider | **-77 dB** (Gain) | |
+
+- **The steps of the board aren't heard.** With perfect places and a card that asks eight times as often, Gain, the bass and the filter change by less than 2 dB with a hand of 50 ms. The followers of rule 5 smooth both.
+- **Long blocks.** The mixer reads its controls once in each block of the card, because a block is made in one go. In a block of more than 128 frames, Gain, the filter and the amount of an effect go to their new place in equal steps, one for each 128 frames. They arrive later by that: 8 ms with 512 frames, and 19 ms with 1,024, at 48,000 (calculated). All other controls are quiet enough without steps and go at once, so no slider closes later. Up to 128 frames, no bit changes. Behind the closed outputs of rule 114 everything goes at once.
+- **The whole way,** from the news to the numbers for the card, with noise on both channels: silent before the hands are known. A gap of a second changes no bit. The twin tests of the room find no bit of a channel that was closed by the hand, while the cable was out or while the converter was silent, from 44 ms after the news on. That holds for a chosen case and for 40 random ones of 3 seconds with moving knobs, cables that come out, buttons and switches. Other hands on the headphones side change no bit of the room.
+- **From a hand to the block that uses it:** 3.2 ms in the middle of 200 small moves, 4.3 ms in nine of ten and 5.2 ms at most. That was measured on a busy computer, with the real threads and the real rules of the board, a pair of sockets for the cable and blocks of 128 frames. Calculated it is up to 1.2 ms for the measurements of the board, 1 ms for USB and 2.7 ms for the block: 4.9 ms. The limiter and the sound card come on top.
+- **The board and the program** (rules 139 to 143), with cables that come out and programs that are frozen at any moment. In 2,000 calculated evenings of 20 s, with 33,294 standstills, 33,667 cables that came out and 76,338 controls that a script turned, a slider that was closed meanwhile was never heard, and no control went faster than rule 123. One such evening found a real fault first: a program that stood still while it waited for its board opened too early. The real programs did the same as the calculated ones with a board that exists only in the kernel of Linux, frozen for 2 s. Twenty-four faults on purpose are found, among them an old message that opens a slider before the newest one is read, an old place that opens the mixer, a script that opens it although a board is there, a slider that keeps playing when it was closed without the cable, and a hand that waits for the lights. Four of them weren't at first, because the 40 ms of rule 114 hid them, or because the tests always came at the same moment between two messages. So a test now looks at where the slider is in the first block after the mixer opens. Someone who hadn't written it then found four more faults: without a board, a standstill undid what a script had done. A knob that moved by a hair took its control back from a script in one step. The reverb jumped to the echo's number when the first board came. And after a stop of 72 to 107 minutes the mixer stayed silent, because the clock of the board had gone round. All four are repaired, and each has a test.
+- **Seven faults on purpose** in `panel` are all found: sliders that are open before anybody said so, no walk, a walk that also slows closing, a walk that goes on without the board, a panel that forgets its buttons with the cable, a press that counts twice, and the headphones volume on the room.
+
+**The three curves of the DJM's slider.** Its manual names them without numbers: steep near the top, even, steep near the bottom (p. 26). The Xone:96 has about -22, -14 and -8 dB halfway, and rule 12 gives -12. A switch for this would need a second curve in `core`, because the panel's number goes through the square there, and one more setting on the panel. It isn't built.
+
 ## How it is built
 
 A Rust workspace of its own, in `mixer/`. Nothing in `engine/` changes, and nothing here knows a track.
@@ -242,7 +340,9 @@ A Rust workspace of its own, in `mixer/`. Nothing in `engine/` changes, and noth
 | `core` | The sound: two inputs, all controls, two outputs | Uses no other library. The five [rules for code that makes sound](../engine/SPEC.md#rules-for-the-code-that-makes-sound) count here too |
 | `bench` | Measures `core` against this file, in blocks of any size | May use the engine's own measures, by path |
 | `live` | [Two live players](#live-sounds) into `core`, and both of its sounds to one card. It opens no card itself | Never waits. One thread writes into a reserve, one reads. The same five rules |
-| `program` | [`deck-mixer`](../three/README.md): `live` as a program of its own, with a socket for each player and one for the controls. Its card is a pretend one | The thread of the card waits only for its clock. The others may wait |
+| `program` | [`deck-mixer`](../three/README.md): `live` as a program of its own, with a socket for each player and one for the controls, or with [the real knobs](program/README.md). Its card is a pretend one | The thread of the card waits only for its clock. The others may wait |
+| `panel` | [The hands](#the-hands): from what the board says to the numbers for the controls, and back to its lights | Opens no cable, has no thread and no clock. The same five rules |
+| `card` | [`card-check`](card/README.md): is the real sound card connected right? It measures itself through two cables, with `live` in the way, before anybody listens | Nothing above -20 dB leaves it, and it opens no other card |
 | `listen` | A web page to try it by ear, with the same `core` inside | A test bench for the ear. It says nothing about how the mixer will look |
 
 - **The same bits everywhere.** `core` uses only plus, minus, times, divide and square root, which give the same result on every processor. So the page plays what the tests measured.
@@ -275,6 +375,7 @@ Test sounds are single notes, noise and single impulses. They are made to be mea
 | Memory | Everything reserved, and that nothing is reserved while it plays | Below 20 MB. Nothing |
 | Time | The slowest block of 64 and of 256 frames, everything on. The same sound plays five times, and each block counts with its best time, because other programs disturb other blocks each time. The slowest single block is shown too. Measured on one quiet machine, never on GitHub's | Below 10% of the time that the block lasts. On a Raspberry Pi: chapter 10 |
 | Live sounds | Pretend players and a pretend card in calculated time, so an hour takes seconds. Each run is compared with one in which the player never came. In `live`, not in the bench | Rules 100 to 116 |
+| Long evenings | Pretended hands on every knob, slider, button and switch, with noise in the voltages. The cable comes out for 1 ms to 10 s, the board starts again, a converter fails, messages are late or lost, the program or its card stands still. From the voltages over the real rules of the board, its messages, the panel and the gate of rule 117 to the four outputs, in blocks of 64, 128 and 256. Three runs side by side: the evening, the same with another sound in each closed channel, and the same with other hands on the headphones side. In [`program`](program/tests/long/main.rs) | The twin tests of the room: not one bit, from 30 ms after the mixer has the slider at 0. When the slider opens again, less than -400 dB may be left of the other sound in the EQ (rule 10). The mixer has the slider at 0 at most 60 ms after the hand, or after the first message when some in a row were lost, and 400 ms after the first message when the board was gone. Every control where the hand is, 1.5 s after a failure. No control moves faster than rule 123, and none walks faster than rule 126. No slider opens by an old message when a newer one that says "closed" has been read. That happened in 1 of about 120 evenings, and the twins showed it in 1 of 5,492. No button does anything without a finger. Clicks as above, one hand at a time and without the filter. But where Gain or Low make the channel louder than one track, the limit is 80 dB below the channel: at most 15 dB higher. What a control adds to a sound grows with that sound. The loudest click so far, -73.6 dB from echo to reverb with both at the right end, is -88.6 dB with both in the middle. Only time in which the runs were really compared counts, and there is a least amount of it |
 
 A measure must be able to fail. For each row of the bench there is a mixer with a known fault, and the bench must catch it.
 

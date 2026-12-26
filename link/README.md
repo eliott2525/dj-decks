@@ -8,12 +8,14 @@ It works between two programs on one computer. The cable between them is pretend
 
 | The cable goes | What B does | When the cable is back |
 |---|---|---|
-| Before a song is chosen | It still shows the list, and loads nothing from it | The list is there again, and songs load |
-| Before the first second of a song is there | It says that the song can't be played. What was on the deck plays on | The song can be chosen again |
-| While the rest of the song comes | It plays what is there. 8 beats before the end of that, it starts a loop of 4 beats. Without beats it stops at that end | The rest comes by itself. The DJ leaves the loop when they want, or presses Play |
+| Before a song is chosen | It still shows the list, says `Player 1 doesn't answer`, and loads nothing from it | The list is there again, and songs load |
+| Before the first second of a song is there | It says `Not loaded: Player 1 doesn't answer`. What was on the deck plays on | The song can be chosen again |
+| While the rest of the song comes | It plays what is there. 8 beats before the end of that, it starts a loop of 4 beats. Without beats it stops at that end. The rest is dark in both waveforms ([rule W18](../screen/SPEC.md)) | The rest comes by itself. The DJ leaves the loop when they want, or presses Play |
 | After the whole song is there | It plays to the end | The list is there again |
 
-It is the same when A loses its power, or when somebody takes the stick out of A. A plays its own song on each time, as long as it has power and all of that song is in its memory.
+It is the same when A loses its power, or when somebody takes the stick out of A. Then B says `No stick in player 1`. A plays its own song on each time, as long as it has power and all of that song is in its memory.
+
+The first error can come a moment before A has noticed that its stick is out. So B asks for a piece of a song that plays already again for 2 seconds. When only this file is broken, the song ends there after that.
 
 **The beats can come too late for the loop.** A player only trusts the beats of the library when all of the file was compared ([rule D7](../screen/SPEC.md)). Here A does that on its side, at the speed of its stick. When the cable goes before A has said yes, B has no beats, and stops at the end of what is there. The test for this uses a song without beats, and doesn't cut in that short moment.
 
@@ -32,7 +34,7 @@ That the rest comes by itself is a proposal. A loose cable between two players i
 
 - **B asks, and A answers.** There are five questions: which stick is there, which files its library has, how long a file is, a piece of a file, and whether a music file is the one that the Mac wrote. None of them writes, so B can't change the stick, whatever it sends.
 - **B copies the list, and reads it with the same code as a stick.** So looking and searching need no cable.
-- **A song goes into the memory of B while it plays**, with [the loader](../engine/load/src/lib.rs) that a player with an own stick has. After the last byte, B needs nobody.
+- **A song goes into the memory of B while it plays**, with [the loader](../engine/load/src/lib.rs) and [the steps](../screen/shelf/src/bring.rs) that a player with an own stick has. After the last byte, B needs nobody.
 - **B compares the checksum over all bytes** with the one in the library. That shows whether a song that came in two halves is the right file.
 - **After another export**, B shows the new list. A song that was still coming goes on only if the new library names a file with the same length and checksum. A library is known by the number of its stick, the number of the export and a checksum of all that it says.
 - **Nothing on the sound or the screen of B waits for A.** A cable that gives nothing for one second counts as gone, as a stick does.
@@ -43,7 +45,7 @@ That the rest comes by itself is a proposal. A loose cable between two players i
 | `wire/` | The questions and the answers, and both ends of a line. It uses only the standard library |
 | `pair/` | A whole player around it: the real screen, deck, engine and loader, with a pretend sound card. And the test that starts two of them |
 
-It has its own workspace, and nothing in `engine/`, `library/` or `screen/` was changed for it.
+It has its own workspace, and nothing in `engine/` or `library/` was changed for it. `screen/` knows that a stick can be in another player: it has the words and the number in the tile for that (rules N3 and N12).
 
 ## What was measured
 
@@ -70,8 +72,8 @@ On the shared Linux and Linux ARM machines of GitHub, with the same results on b
 - **A real cable must be joined again by the player.** After one second without an answer, B gives that line up. Here the test brings a new one. A stick in A that stands still for a second does the same.
 - **A gives its music to whoever is at the other end.** That is fine for one cable between two players, and not for a network with others on it.
 - **Covers and small waveforms don't come over.** Their places in the list stay empty.
-- **The screen speaks of a stick.** When the cable goes, B says "The stick was pulled out". When the first second doesn't come, it says "This file can't be played".
-- **The whole waveform is there from the start**, so the screen doesn't show where the part ends that has arrived. That is the same with an own stick.
+- **B can't tell a cable that is out from a player that is off.** For both it says `Player 1 doesn't answer`. Only when A answers that it has no stick, B says `No stick in player 1`.
+- **The number of the other player is a guess.** Player 2 borrows from player 1, and any other player from player 2, because A doesn't say its number.
 - **When the checksum at the end is wrong**, B only keeps that for the tests. The library names each file by its checksum, so it needs a damaged stick or a fault in the memory.
 - **Without a test of their own:** a stick that is exchanged while A reads its library, one that comes back while B still copies the list of another one, and a read that stands still in A.
 - Not tried: a real cable, a real stick that is read by both, two real players, a Mac, songs that nobody prepared, and MP3 or FLAC over the cable.

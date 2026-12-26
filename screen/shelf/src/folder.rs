@@ -5,6 +5,7 @@ use crate::shared::guarded;
 use crate::tags;
 use crate::visit::Visit;
 use deck_catalogue::{Catalogue, Playlist, Song, SongId};
+use deck_decode::MUSIC;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
@@ -14,8 +15,6 @@ const DEEPEST: usize = 32;
 const MOST_ENTRIES: usize = 2_000_000;
 /// A name is cut here.
 const LONGEST: usize = 500;
-/// The endings of files that the decoder may know. What is inside decides later.
-const MUSIC: [&str; 9] = ["mp3", "m4a", "mp4", "aac", "flac", "wav", "wave", "aif", "aiff"];
 
 /// A name for the screen: in one line, without signs that nobody sees or that turn the direction of the text around.
 pub fn tidy(text: &str) -> String {

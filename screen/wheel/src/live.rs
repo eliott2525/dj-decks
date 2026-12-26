@@ -40,30 +40,7 @@ pub struct Live {
 impl Live {
     /// Waits until a board is there.
     pub fn find(keys: Receiver<String>) -> Result<Live, String> {
-        Live::new(Live::wait()?, keys)
-    }
-
-    fn wait() -> Result<Port, String> {
-        let (mut said, mut closed) = (false, None);
-        loop {
-            match Port::find() {
-                Ok(Some(port)) => {
-                    println!("Found the board at {}.", port.path().display());
-                    return Ok(port);
-                }
-                Ok(None) if !said => {
-                    said = true;
-                    println!("Plug in the button board. Waiting ...");
-                }
-                Ok(None) => closed = None,
-                Err(_) if closed.get_or_insert_with(Instant::now).elapsed() < OPENS => {}
-                Err(Closed { path, why }) => {
-                    let rules = "screen/program/linux/70-button-board.rules";
-                    return Err(format!("{} can't be opened: {why}. See {rules}", path.display()));
-                }
-            }
-            thread::sleep(Duration::from_millis(250));
-        }
+        Live::new(wait(Port::find)?, keys)
     }
 
     pub fn new(port: Port, keys: Receiver<String>) -> Result<Live, String> {
@@ -110,7 +87,7 @@ impl Live {
         mut show: impl FnMut(String),
     ) -> Result<Vec<(Micros, Line)>, String> {
         if self.gone {
-            let port = Live::wait()?;
+            let port = wait(Port::find)?;
             (self.lights, self.port, self.gone) = (Live::lights(&port)?, port, false);
         }
         let start = Instant::now();
@@ -178,6 +155,31 @@ impl Live {
     }
 }
 
+/// Looks with `find` until a board is there, and one that nobody may open for a little longer than Linux needs.
+fn wait(mut find: impl FnMut() -> Result<Option<Port>, Closed>) -> Result<Port, String> {
+    let (mut said, mut closed) = (false, None);
+    loop {
+        match find() {
+            Ok(Some(port)) => {
+                println!("Found the board at {}.", port.path().display());
+                return Ok(port);
+            }
+            Ok(None) => {
+                if !std::mem::replace(&mut said, true) {
+                    println!("Plug in the button board. Waiting ...");
+                }
+                closed = None;
+            }
+            Err(_) if closed.get_or_insert_with(Instant::now).elapsed() < OPENS => {}
+            Err(Closed { path, why }) => {
+                let rules = "screen/program/linux/70-button-board.rules";
+                return Err(format!("{} can't be opened: {why}. See {rules}", path.display()));
+            }
+        }
+        thread::sleep(Duration::from_millis(250));
+    }
+}
+
 /// One line of the terminal that changes all the time. It has a thread of its own, because a terminal can stand still, and
 /// Linux keeps only 63 messages of the board.
 pub struct Screen {
@@ -235,4 +237,42 @@ fn status(watch: &Watch, feel: &Feel) -> String {
     let (touches, lost) = (watch.seen().touches.len(), points.iter().map(|point| point.lost).sum::<u32>());
     let speed = speed.abs();
     format!("Go. {turns:+9.3} turns  {way:<11} {speed:>4.1}x  {hand}  touches {touches}  messages missing {lost}")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs::File;
+
+    /// What Linux says, look after look: `x` a board that nobody may open, `-` none, `o` one that opens.
+    fn waits(looks: &str) -> Result<Port, String> {
+        let mut looks = looks.chars();
+        wait(|| match looks.next().expect("it looks too often") {
+            'x' => Err(Closed { path: "/dev/hidraw7".into(), why: io::ErrorKind::PermissionDenied.into() }),
+            '-' => Ok(None),
+            _ => {
+                let null = || File::open("/dev/null").expect("it is always there");
+                Ok(Some(Port::of(null(), null())))
+            }
+        })
+    }
+
+    #[test]
+    fn a_board_that_linux_opens_a_moment_later_is_taken() {
+        assert!(waits("--xxxxo").is_ok());
+    }
+
+    #[test]
+    fn each_board_gets_its_own_time() {
+        // The first one goes out again before Linux opened it, and the next one is there at the next look.
+        assert!(waits("xxxxxxx-xxo").is_ok());
+    }
+
+    #[test]
+    fn one_that_stays_closed_says_what_to_do() {
+        let begun = Instant::now();
+        let why = waits(&"x".repeat(20)).expect_err("nobody may open it");
+        assert!(why.contains("/dev/hidraw7") && why.contains("70-button-board.rules"), "{why}");
+        assert!(begun.elapsed() >= OPENS);
+    }
 }

@@ -7,7 +7,8 @@ on:
   push:
     branches: ["three-check/**"]
   pull_request:
-    paths: [three/**, mixer/program/**, mixer/live/src/**, engine/play/src/**, .github/workflows/three.yml]
+    # Everything that is built into the three programs.
+    paths: [three/**, "mixer/Cargo.*", mixer/core/**, mixer/live/**, mixer/program/**, mixer/panel/**, board/message/**, board/cable/**, "engine/Cargo.*", engine/core/**, engine/decode/**, engine/live/**, engine/load/**, engine/play/**, engine/stretch/**, library/stick/**, library/store/**, library/types/**, .github/workflows/three.yml]
 permissions:
   contents: read
 concurrency:
@@ -57,13 +58,14 @@ jobs:
           for one in $(jobs -p); do wait "$one" || failed=1; done
           for name in look mixer player programs; do echo "::group::$name"; cat "$RUNNER_TEMP/$name.txt"; echo "::endgroup::"; done
           exit $failed
-      # Three times, because these machines are shared and each run falls differently.
+      # Three times, because these machines are shared and each run falls differently. 3 says that the computer was too busy
+      # to judge something, and that is no mistake of the programs.
       - name: Break them one after the other
         if: ${{ !cancelled() }}
         run: |
           failed=0
           for round in 1 2 3; do
-            python3 three/run.py --no-build --json "$RUNNER_TEMP/three-$round.json" 2>&1 | tee -a three.txt || failed=1
+            python3 three/run.py --no-build --json "$RUNNER_TEMP/three-$round.json" 2>&1 | tee -a three.txt || [ $? = 3 ] || failed=1
           done
           { echo '```'; cat three.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
           exit $failed

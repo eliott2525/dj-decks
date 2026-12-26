@@ -647,3 +647,39 @@ fn an_old_first_message_is_not_taken_for_a_new_one() {
         assert!(news.is_empty() && !reader.is_here(), "busy for {busy}: {news:?}");
     }
 }
+
+/// R6: the board's clock goes round after 71.6 minutes. When the player stood still for about that long, a new message looks like
+/// one from long ago, and a press in it as if it were too late.
+#[test]
+fn after_a_stop_as_long_as_the_clock_of_the_board_it_is_met_anew() {
+    const MINUTE: u64 = 60_000_000;
+    for minutes in [30, 36, 40, 70, 71, 72, 73, 80, 100, 107, 110, 143, 150, 1_000] {
+        for waited in [0, 1, 63] {
+            let mut fake = Fake::new(500, 0);
+            let mut reader = met(&mut fake, 500);
+            let stop = minutes * MINUTE;
+            let board = |after: u64| (500 + after) as u32;
+            // Linux has kept the oldest messages. They are read when the player goes on.
+            for i in 1..=waited {
+                take(&mut reader, 1_000_000 + stop, &fake.say(board(i * 10_000)));
+            }
+            // Somebody pressed a button while nobody read.
+            fake.tap(Play, board(stop / 2));
+            let mut news = Vec::new();
+            for i in 0..=8 {
+                news.extend(take(&mut reader, 1_000_000 + stop + i * 10_000, &fake.say(board(stop + i * 10_000))));
+            }
+            let now = 1_000_000 + stop + 80_000;
+            // Shorter ones go on as if nothing was. After a longer one the board is there again.
+            let again = news.iter().any(|n| matches!(n, Here { again: true, .. }));
+            assert_eq!(again, minutes > 35, "{minutes} minutes, {waited} messages waited: {news:?}");
+            assert!(
+                news.iter().any(|n| matches!(n, Fault(_))) && buttons(&news).is_empty(),
+                "it is too old and shows: {news:?}"
+            );
+            fake.change(Play, true, board(stop + 80_000 + 5_000));
+            let news = take(&mut reader, now + 10_000, &fake.say(board(stop + 90_000)));
+            assert_eq!(news, [Down { button: Play, at: now + 5_000 }], "{minutes} minutes, {waited} messages waited");
+        }
+    }
+}

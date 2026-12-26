@@ -202,12 +202,7 @@ fn within(since: Option<u64>, now: u64, long: u64) -> bool {
 
 /// The name and the kind of a source that has songs, or had them.
 fn name_of(source: &Source) -> Option<(&str, SourceKind)> {
-    match source {
-        Source::Reading { name, kind, .. } | Source::Ready { name, kind } | Source::Gone { name, kind } => {
-            Some((name, *kind))
-        }
-        Source::None | Source::Unreadable { .. } => None,
-    }
+    source.named().filter(|_| !matches!(source, Source::Unreadable { .. }))
 }
 
 impl Browse {
@@ -289,6 +284,11 @@ impl Browse {
         self.search = search;
         self.entered = Some(scene.now);
         self.refresh(scene);
+    }
+
+    /// A question stands in front of the list.
+    pub fn asks(&self) -> bool {
+        self.question.is_some()
     }
 
     /// Another screen comes, or this one again: no finger and no knob is down any more, and no question is open.

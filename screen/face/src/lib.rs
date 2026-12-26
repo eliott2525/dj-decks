@@ -3,7 +3,7 @@
 #![forbid(unsafe_code)]
 
 pub use deck_look::*;
-pub use deck_play_view::{BELOW, Body, Do, Glow, OVER, glow};
+pub use deck_play_view::{BELOW, Body, Do, EDGE_LESS, Glow, OVER, glow};
 
 use deck_browse::Browse;
 use deck_catalogue::News;
@@ -83,6 +83,15 @@ impl Face {
     /// What the program must do now. Each wish comes once.
     pub fn take_wishes(&mut self) -> Vec<Wish> {
         std::mem::take(&mut self.wishes)
+    }
+
+    pub fn screen(&self) -> Screen {
+        self.on
+    }
+
+    /// A question stands in front of the list.
+    pub fn asks(&self) -> bool {
+        self.browse.asks()
     }
 
     /// What is on the screen, for a test.

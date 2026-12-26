@@ -1,5 +1,5 @@
 //! A real wheel, from its steps to a hand on the record or a nudge (rules B3 to B7 of `../SPEC.md`).
-use crate::{Does, Feel, Micros, Top};
+use crate::{Does, Edge, Feel, Micros, Top};
 use std::collections::VecDeque;
 
 /// Steps are remembered this many times. At one a millisecond, it is more than [`Feel::over`] ever needs.
@@ -73,7 +73,10 @@ impl Jog {
         self.place = was.clamp(self.said - feel.still, self.said + feel.still);
         let moved = self.place - was;
         match self.by {
-            By::Edge if moved != 0.0 => out.push(Does::Nudge(feel.at_the_edge(moved))),
+            By::Edge if moved != 0.0 => {
+                // On a CDJ too, one turn moves a paused track as far as a record: 1.8 seconds.
+                out.push(Does::Nudge(Edge { plays: feel.at_the_edge(moved), stands: feel.on_top(moved) }));
+            }
             By::Hand { from } if moved != 0.0 => out.push(self.top(feel, from, Top::Holds)),
             By::Throw { from, .. } if moved != 0.0 => out.push(self.top(feel, from, Top::Throws)),
             _ => {}
@@ -134,6 +137,10 @@ impl Jog {
                 };
             }
         }
+    }
+
+    pub fn has_hand(&self) -> bool {
+        matches!(self.by, By::Hand { .. })
     }
 
     /// Nothing more comes from the wheel. A hand and a throw end here.

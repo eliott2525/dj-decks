@@ -18,11 +18,7 @@ pub fn unplayable(folder: &Path, songs: &[Song], dice: &mut Dice) -> Vec<(&'stat
         fs::read(&song.file).unwrap()[..len].to_vec()
     };
     let m4a = include_bytes!("../../../engine/decode/tests/files/aac_m4a.m4a");
-    // Unlike each other format. The library that reads it looks for what follows the sound before it gives any sound, and
-    // there the file has ended. When the decoder can do better, this one belongs in `playable`.
-    let aiff = songs.iter().find(|song| song.kind == Kind::Aiff16).unwrap();
-    let half = fs::metadata(&aiff.file).unwrap().len() as usize / 2;
-    let files: [(&str, &str, Vec<u8>); 9] = [
+    let files: [(&str, &str, Vec<u8>); 8] = [
         ("empty", "empty.mp3", Vec::new()),
         ("a text", "text.mp3", b"This is no music.\n".repeat(500)),
         ("noise", "noise.flac", noise),
@@ -31,7 +27,6 @@ pub fn unplayable(folder: &Path, songs: &[Song], dice: &mut Dice) -> Vec<(&'stat
         ("a FLAC cut in its head", "head.flac", begin(Kind::Flac16, 30)),
         ("a FLAC cut before its sound", "begin.flac", begin(Kind::Flac16, 42)),
         ("an M4A of which half has arrived", "half.m4a", m4a[..m4a.len() / 2].to_vec()),
-        ("half of an AIFF", "half.aiff", begin(Kind::Aiff16, half)),
     ];
     let mut all: Vec<_> = files
         .into_iter()
@@ -67,7 +62,7 @@ pub struct Hurt {
 /// Files that are cut or damaged, or very short.
 pub fn playable(folder: &Path, songs: &[Song]) -> Vec<Hurt> {
     let mut all = Vec::new();
-    for kind in [Kind::Wav16, Kind::Wav24, Kind::Flac16, Kind::Mp3] {
+    for kind in [Kind::Wav16, Kind::Wav24, Kind::Aiff16, Kind::Flac16, Kind::Mp3] {
         let song = songs.iter().find(|song| song.kind == kind).unwrap();
         let bytes = fs::read(&song.file).unwrap();
         let half = check(folder, &format!("half of a {kind:?}"), &bytes[..bytes.len() / 2 + 1], song);

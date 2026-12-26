@@ -25,6 +25,7 @@ board-tapes = { path = "../board/tapes" }
 deck-core = { path = "../engine/core" }
 deck-live = { path = "../engine/live" }
 deck-decode = { path = "../engine/decode" }
+deck-load = { path = "../engine/load" }
 stretch-own = { path = "../engine/stretch/own" }
 beat-finder = { path = "../engine/beat-finder" }
 decks-types = { path = "../library/types" }

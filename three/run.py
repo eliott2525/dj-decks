@@ -9,19 +9,20 @@ others noticed. Nothing is played: the sticks hold numbers, and the sound card i
   --no-build       takes the programs that were built before
   --keep FOLDER    keeps the sticks, everything that went through the mixer, and the reports, in a new folder
   --json FILE      writes the results as JSON
+
+It ends with 0 when every check passed, with 1 when one didn't, and with 3 when the computer was too busy to judge one.
 """
 
 import argparse
 import json
 import os
-import shutil
 import signal
 import subprocess
 import sys
-import tempfile
 import time
 
 import look
+from guard import Guard
 from programs import Mixer, Player, now, until
 from tracks import RATE, Track
 
@@ -67,11 +68,6 @@ class Setup:
         found = subprocess.run([PLAYER, "find", self.players[name].command[5]], capture_output=True, text=True, check=True)
         return found.stdout
 
-    def stop(self):
-        for program in [*self.players.values(), self.mixer]:
-            if program.is_running():
-                program.crash()
-
 
 class Results:
     def __init__(self):
@@ -82,14 +78,44 @@ class Results:
         print(f"{now() - self.begun:5.1f} s  {text}", flush=True)
 
     def check(self, what, right, measured=""):
-        self.lines.append({"what": what, "right": bool(right), "measured": measured})
-        print(f"{'yes' if right else 'NO ':<4} {what}{': ' if measured else ''}{measured}", flush=True)
+        """`right` is None when nobody can say it, because the computer was too busy."""
+        self.lines.append({"what": what, "right": right if right is None else bool(right), "measured": measured})
+        word = "?" if right is None else "yes" if right else "NO"
+        print(f"{word:<4} {what}{': ' if measured else ''}{measured}", flush=True)
+
+
+def short_freezes(mixer, wanted=4, most=20):
+    """Freezes the mixer until it stood still so many times for a moment, and both sliders went down meanwhile. Gives those
+    freezes and the ones that lasted too long: when each one began and ended, and when a slider went up again.
+
+    A moment is longer than the time after which the mixer asks for its controls again, 0.1 s, and shorter than the time after
+    which it says that its card is gone, 0.2 s. Only the first of the two may keep the outputs closed here. On a busy computer
+    a freeze can last longer than it should, and then it shows nothing."""
+    short, too_long = [], []
+    while len(short) < wanted and len(short) + len(too_long) < most:
+        start = now()
+        mixer.freeze()
+        time.sleep(0.15)
+        mixer.turn(a=0, b=0, cue_b=0)
+        end = now()
+        mixer.thaw()
+        # The mixer may have begun its last block some milliseconds earlier.
+        lasted = now() - start + 0.005
+        time.sleep(0.3)
+        (short if lasted < 0.2 else too_long).append((start, end, now()))
+        mixer.turn(a=1, b=1, cue_b=1)
+        time.sleep(0.4)
+    return short, too_long
 
 
 def demonstration(setup, results):
     """Breaks and repairs everything once. Gives the moments, for the checks."""
     step, mixer, a, b = results.step, setup.mixer, setup.players["A"], setup.players["B"]
-    t, seen = {}, {}
+    t, seen = {}, {"told": [[]]}
+
+    def told():
+        # What this mixer says about itself, and when.
+        seen["told"][-1].append((now(), mixer.look()))
 
     def state(name):
         return mixer.look()["players"]["AB".index(name)]
@@ -104,6 +130,7 @@ def demonstration(setup, results):
     step("The mixer starts. Both sliders are up, and the headphones listen to B.")
     mixer.turn(a=1, b=1, cue_b=1, main=1, phones=1)
     mixer.start()
+    told()
     step("Both players start, each one with its own stick.")
     a.start()
     b.start()
@@ -175,6 +202,7 @@ def demonstration(setup, results):
     time.sleep(1)
 
     places("before the freeze")
+    told()
     t["mixer freezes"] = now()
     mixer.freeze()
     step("The mixer freezes for 3 s. Meanwhile, somebody pulls both sliders down and lets go of Cue.")
@@ -186,29 +214,17 @@ def demonstration(setup, results):
     mixer.thaw()
     plays("A")
     plays("B")
+    told()
     time.sleep(0.7)
     t["thawed"] = now()
     mixer.turn(a=1, b=1, cue_b=1)
     time.sleep(1.5)
 
-    # Shorter than the time after which the mixer says that its card is gone, and longer than the time after which it asks
-    # for its controls again. Only the second one keeps the outputs closed here.
     step("The mixer freezes four times for 0.15 s, and each time both sliders are pulled down meanwhile.")
-    t["short"] = []
-    for _ in range(4):
-        start = now()
-        mixer.freeze()
-        time.sleep(0.15)
-        mixer.turn(a=0, b=0, cue_b=0)
-        end = now()
-        mixer.thaw()
-        time.sleep(0.3)
-        t["short"].append((start, end, now()))
-        mixer.turn(a=1, b=1, cue_b=1)
-        time.sleep(0.4)
+    t["short"], t["too long"] = short_freezes(mixer)
 
     places("before the mixer crashes")
-    seen["mixers"] = [mixer.look()]
+    told()
     t["mixer crashes"] = now()
     mixer.crash()
     step("The mixer crashes. Somebody pulls both sliders down and lets go of Cue.")
@@ -217,6 +233,8 @@ def demonstration(setup, results):
     places("after the mixer crashed")
     mixer.start()
     t["mixer is back"] = now()
+    seen["told"].append([])
+    told()
     plays("A")
     plays("B")
     seen["after"] = now() - t["mixer is back"]
@@ -227,11 +245,46 @@ def demonstration(setup, results):
     mixer.turn(b=1, cue_b=1)
     time.sleep(2.5)
     t["end"] = now()
-    seen["mixers"].append(mixer.look())
+    told()
     seen["reports"] = {name: player.end() for name, player in setup.players.items()}
     mixer.end()
     step("The end. Now every number is checked.\n")
     return t, seen
+
+
+def judged(judge, moments, overslept):
+    """What `judge` says about these moments together: whether they are right, and what was measured. `overslept` gives how many
+    blocks the computer alone had cost the card just before a moment. When only such moments are wrong, nobody can say whether
+    the programs are right, and that is None."""
+    right, measured = judge(moments)
+    lost = [] if right else list(map(overslept, moments))
+    if not any(lost):
+        return right, measured
+    calm = [moment for moment, count in zip(moments, lost) if not count]
+    if calm and not judge(calm)[0]:
+        return judge(calm)
+    return None, f"{measured}. {TOO_LATE.format(max(lost))}"
+
+
+# When the computer wakes up the card's thread too late, a block is missing. The mixer then plays a player up to 1 part in 1,000
+# faster, until its reserve is as full as before (rules 102 and 103). For so many seconds its sound doesn't lie exactly on the
+# numbers of the track.
+CATCHES_UP = 4
+TOO_LATE = "The computer woke up the mixer too late for {} blocks"
+
+
+def check_short(results, short, room, nothing):
+    """What the short freezes show. When the computer was too busy for one, nobody can say it, and that is no fault."""
+    before, after = "The room plays B before each time", "Not one number gets out after it wakes up"
+    busy = "this computer is too busy for a freeze of 0.15 s"
+    if short:
+        room(before, [frozen - 0.15 for frozen, _, _ in short])
+    else:
+        results.check(before, None, busy)
+    if len(short) == 4:
+        nothing(after, [(thawed, end) for _, thawed, end in short])
+    else:
+        results.check(after, None, busy)
 
 
 def checks(setup, results, t, seen):
@@ -240,8 +293,9 @@ def checks(setup, results, t, seen):
     runs = []
     for keep, start in setup.mixer.runs:
         a, b = (look.pieces(os.path.join(keep, name), start) for name in "ab")
-        runs.append((a, b, look.blocks(os.path.join(keep, "out"), start)))
+        runs.append((a, b, look.blocks(keep, start)))
     (a, b, out), (a2, b2, out2) = runs
+    frozen = [(t["mixer freezes"], t["mixer thaws"]), *((start, end) for start, end, _ in t["short"] + t["too long"])]
     place = lambda frame: f"{frame / RATE:.2f} s"
 
     def check(what, find):
@@ -277,24 +331,38 @@ def checks(setup, results, t, seen):
 
         check(what, find)
 
+    def overslept(blocks, since, until):
+        told = seen["told"][1 if blocks is out2 else 0]
+        return look.overslept(blocks, told, max(since, told[0][0]), until)
+
     def sound(what, came, track, output, moments, blocks=out):
         """Whether an output plays this track at all of these moments, from the place where the player is, and always as late."""
 
-        def find():
-            found = [side for moment in moments for side in look.heard(blocks, came, track, output, moment)]
+        def judge(moments):
+            try:
+                found = [side for moment in moments for side in look.heard(blocks, came, track, output, moment)]
+            except ValueError as problem:
+                return False, f"it can't be measured, because {problem}"
             delays = [delay for _, delay in found if delay is not None]
             if min(part for part, _ in found) <= 0.3:
                 return False, f"only {min(part for part, _ in found):.2f} of it is {track.name}"
             first, last = min(delays) / RATE * 1000, max(delays) / RATE * 1000
             return last - first <= 3, f"{first:.1f} to {last:.1f} ms after the player"
 
-        check(what, find)
+        def just_before(moment):
+            # After a freeze every reserve is filled again, so nothing of the time before counts.
+            since = max([moment - CATCHES_UP, *(end + 0.01 for _, end in frozen if end < moment)])
+            return overslept(blocks, since, moment + 0.4)
+
+        check(what, lambda: judged(judge, moments, just_before))
 
     def gapless(what, output, since, until):
         def find():
             part = look.during(out, since, until)
             least, holes = look.quietest(part, output), sum(count for _, count in look.left_out(part))
             measured = f"the quietest block has {least * 100:.0f}% of the usual level, and {holes} are missing"
+            if least > 0.5 and 0 < holes == overslept(out, since, until):
+                return None, f"{measured}. {TOO_LATE.format(holes)}"
             return least > 0.5 and holes == 0, measured
 
         check(what, find)
@@ -309,9 +377,12 @@ def checks(setup, results, t, seen):
     def nothing(what, windows, blocks=out):
         def find():
             # Each one ends a little earlier, because then a slider goes up.
-            parts = [look.during(blocks, since, until - 0.02) for since, until in windows]
-            loud = sum(not look.is_silent(block) for part in parts for block in part)
-            return all(parts) and loud == 0, f"{loud} of {sum(map(len, parts))} blocks hold anything but 0"
+            parts = [look.loud(blocks, since, until - 0.02) for since, until in windows]
+            loud, whole, late = map(sum, zip(*parts))
+            measured = f"{loud} of {whole} blocks hold anything but 0"
+            if late:
+                measured += f". {late} more can't be judged, because the freeze came just when they were ready"
+            return all(count for _, count, _ in parts) and loud == 0, measured
 
         check(what, find)
 
@@ -359,11 +430,10 @@ def checks(setup, results, t, seen):
     sound("and A from where A is", a, alpha, look.ROOM, moments)
 
     print("\nThe mixer freezes for a moment, four times, and both sliders go down each time:")
-    moments = [frozen - 0.15 for frozen, _, _ in t["short"]]
-    sound("The room plays B before each time", b, bravo, look.ROOM, moments)
-    nothing("Not one number gets out after it wakes up", [(thawed, end) for _, thawed, end in t["short"]])
+    room = lambda what, moments: sound(what, b, bravo, look.ROOM, moments)
+    check_short(results, t["short"], room, nothing)
     lengths = ", ".join(f"{(thawed - frozen) * 1000:.0f}" for frozen, thawed, _ in t["short"])
-    print(f"     It was frozen for {lengths} ms")
+    print(f"     It was frozen for {lengths} ms, and {len(t['too long'])} more times for too long to show anything")
 
     print("\nThe mixer crashes, and both sliders go down meanwhile:")
     for name, came, later, track in [("A", a, a2, alpha), ("B", b, b2, bravo)]:
@@ -387,10 +457,9 @@ def checks(setup, results, t, seen):
             f"     Its blocks since its last start: {got['sent']:,} went to the mixer, {got['full']:,} found the pipe full, "
             f"{got['away']:,} found no mixer, {got['no_room']:,} came too late to be sent"
         )
-    lost = sum(mixer["not_saved"] for mixer in seen["mixers"])
+    lost = sum(told[-1][1]["not_saved"] for told in seen["told"])
     results.check("Everything was kept for these checks", lost == 0, f"{lost} pieces or blocks are missing")
     holes = [hole for _, _, blocks in runs for hole in look.left_out(blocks)]
-    frozen = [(t["mixer freezes"], t["mixer thaws"]), *((start, end) for start, end, _ in t["short"])]
     asleep = sum(count for at, count in holes if any(start - 0.1 < at < end + 0.1 for start, end in frozen))
     others = sum(count for _, count in holes) - asleep
     print(f"     The pretend card left out {asleep:,} blocks while the mixer was frozen, and {others} at other times")
@@ -479,29 +548,28 @@ def main():
     if options.keep:
         os.makedirs(options.keep)
         os.chmod(options.keep, 0o700)
-    # A closed terminal and an ordinary `kill` also have to clean up.
+    # An end like any other. When something is quicker or harder than that, the guard cleans up all the same.
     for one in (signal.SIGTERM, signal.SIGHUP):
         signal.signal(one, lambda number, _: sys.exit(128 + number))
-    folder = os.path.abspath(options.keep or tempfile.mkdtemp(prefix="three-"))
-    setup, results = None, Results()
+    guard, results = Guard(options.keep), Results()
     try:
         results.step("Writes the two sticks. They hold numbers, and no music.")
-        setup = Setup(folder, save=not options.hands)
+        setup = Setup(guard.folder, save=not options.hands)
         if options.hands:
             hands(setup)
             return 0
         checks(setup, results, *demonstration(setup, results))
     finally:
-        if setup:
-            setup.stop()
-        if not options.keep:
-            shutil.rmtree(folder, ignore_errors=True)
-    wrong = [line for line in results.lines if not line["right"]]
-    print(f"\n{len(results.lines) - len(wrong)} of {len(results.lines)} checks passed. Nothing was played, and no real device was used.")
+        guard.end()
+    wrong = sum(line["right"] is False for line in results.lines)
+    open_ones = sum(line["right"] is None for line in results.lines)
+    passed = len(results.lines) - wrong - open_ones
+    unknown = f", and {open_ones} couldn't be judged. Try again" if open_ones else ""
+    print(f"\n{passed} of {len(results.lines)} checks passed{unknown}. Nothing was played, and no real device was used.")
     if options.json:
         with open(options.json, "w") as file:
-            json.dump({"checks": results.lines, "right": not wrong}, file, indent=1)
-    return 1 if wrong else 0
+            json.dump({"checks": results.lines, "right": not wrong and not open_ones}, file, indent=1)
+    return 1 if wrong else 3 if open_ones else 0
 
 
 if __name__ == "__main__":

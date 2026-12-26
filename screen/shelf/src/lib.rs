@@ -2,6 +2,7 @@
 //! waits for it. The rules are in `../SPEC.md`.
 #![forbid(unsafe_code)]
 
+mod bring;
 mod desk;
 mod draw;
 mod folder;
@@ -11,6 +12,10 @@ mod prepared;
 mod shared;
 mod tags;
 mod visit;
+
+pub use bring::{Brought, Coming, Later, Listener};
+pub use deck_load::give_songs_back;
+pub use tags::Tags;
 
 use deck_catalogue::{Catalogue, Cover, News, Song, SongId, Source, SourceKind};
 use deck_core::{Beats, Track};
@@ -56,11 +61,17 @@ pub enum Step {
     Wave(Arc<Wave>),
     /// The cover came later than the sound.
     Cover(Cover),
+    /// What the tags of a file say that nobody prepared, when they came later than the sound. All that is known of the song.
+    Names(Song),
     /// Beats that came after `Open`: they were found (rule D8), or the file is now known to be the one that was analysed
     /// (rule D7). `first` is the same as in [`Opened`].
     Beats { bpm: f64, beats: Arc<Beats>, first: Option<u32> },
-    /// The whole file was read. `whole` is false when it was cut or damaged, or the stick went.
+    /// All that can be read is in memory. `whole` is false when it stopped before the end of the song: the file was cut, or
+    /// the stick went. A song that is only damaged somewhere is whole, and silent there.
     End { whole: bool },
+    /// With `true`, it can't come on the deck yet, because the songs before it still fill the memory (rule D12). With `false`,
+    /// that is over. Only before `Open` or `Refused`.
+    NoRoom(bool),
     /// It can't be played (rule D3).
     Refused { why: String },
 }
