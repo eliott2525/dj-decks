@@ -337,12 +337,14 @@ app.part('scroll', () => {
         put(old.sheet, 'zIndex', 0)
       }
       const { loop, grid, seconds } = on
-      const same = [h, app.view === 'one', !!wave?.data, seconds, grid && [grid.first, grid.bpm, grid.bar]].join()
+      // With one song in the picture its waveform goes to both sides. Two of them stand against each other.
+      const way = app.view === 'one' || !app.decks[1 - deck] && !app.loading[1 - deck] ? 0 : deck ? -1 : 1
+      const same = [h, way, !!wave?.data, seconds, grid && [grid.first, grid.bpm, grid.bar]].join()
       const look = (left, right) => {
         const [a, b] = loop ? [loop.start, loop.end].map(time => clamp(time * row.pace, left - 9, right + 9)) : [0, 0]
         return same + (a < b ? [a, b] : '')
       }
-      const way = app.view === 'one' ? 0 : deck ? -1 : 1, stretch = wide / row.pace
+      const stretch = wide / row.pace
       const part = (start, span) => [start * row.pace, (start + span) * row.pace]
       row.draw(part(end.start, end.span), part(from, span), old.whole, look,
         (ctx, first) => waves.piece(ctx, { from: first, pace: row.pace, way, scale, wave, grid, loop, seconds, inks }))

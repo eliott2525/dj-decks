@@ -2,14 +2,14 @@
 
 // The choice of the screen: one deck, two decks, or the library. The top edge that moves the window, and Undo.
 app.part('window', () => {
-  const VIEWS = [['one', 'One deck'], ['two', 'Two decks'], ['music', 'Library']]
+  const VIEWS = [['one', 'One deck', 'One song with a large waveform'], ['two', 'Two decks', 'Mix two songs'], ['music', 'Library', 'Small decks, more songs']]
   const screens = document.getElementById('screens')
   const tell = words => window.webkit?.messageHandlers?.window?.postMessage(words)
 
   // The one of the last time. The Mac keeps it.
   if (VIEWS.some(([view]) => view === window.decksView)) app.view = window.decksView
-  for (const [view, name] of VIEWS) {
-    app.element(`<button tabindex="0" data-view="${view}">${name}</button>`, screens).onclick = () => app.show(view)
+  for (const [view, name, words] of VIEWS) {
+    app.element(`<button tabindex="0" data-view="${view}" title="${words}">${name}</button>`, screens).onclick = () => app.show(view)
     addEventListener('decks-' + view, () => app.show(view))
   }
 

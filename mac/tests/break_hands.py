@@ -474,6 +474,8 @@ async def slow(run, wait):
             return w.fault('wrong list', f'no song that a hand can take {(2500 + 2 * wait) / 1000:.1f} s after the start', 'Songs')
         # A double click while pictures of the covers arrive, on one song after the other.
         for n in range(1, 5 if wait < 1000 else 2):
+            # The first song makes the empty decks grow, so the hand aims again.
+            rows = await w.rows(5) or rows
             n %= len(rows)
             row, since = rows[n], await w.mark()
             w.log.append(f'double-click the song in row {n + 1}')

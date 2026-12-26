@@ -3,7 +3,6 @@
 .landing { pointer-events: none; border-radius: 14px } .landing.over { box-shadow: inset 0 0 0 2px var(--head); z-index: 3 }
 :is(.tools, .facts) [aria-disabled=true] { opacity: .45; cursor: default }
 :is(.hands, .usual, .facts).waits { opacity: .5; transition: opacity .15s .15s }
-:is(.tools, .facts).away { visibility: hidden }
 
 .hands { display: flex; gap: 8px; align-items: center; justify-content: center }
 .round { width: 44px; height: 44px; border-radius: 13px; padding: 0; display: grid; place-items: center; font-size: 11px; font-weight: 700; flex: none; touch-action: none }
@@ -15,11 +14,16 @@
 .art { position: relative; overflow: hidden; background: #ececee; display: grid; place-items: center; border-radius: 9px }
 .art .icon { width: 26%; height: auto; stroke-width: 1.4; color: #85858c }
 .art .cover { position: absolute; inset: 0; width: 100%; height: 100%; border-radius: inherit }
+/* The letter of the deck, as on the buttons that load a song. On an empty deck it stands alone. */
+.art b { position: absolute; z-index: 1; left: 6px; top: 6px; min-width: 20px; height: 20px; border-radius: 6px; background: #fff; color: var(--ink); font-size: 12px; font-weight: 700; line-height: 20px; text-align: center }
+.music .art b { left: 3px; top: 3px; min-width: 17px; height: 17px; border-radius: 5px; font-size: 11px; line-height: 17px }
+:is(.no-a .art.a, .no-b .art.b):not(.comes) { background: var(--up) } :is(.no-a .art.a, .no-b .art.b):not(.comes) b { inset: 0; height: auto; background: none; color: var(--soft); font-size: 15px; line-height: 44px }
 
 .name { position: relative; min-width: 0; align-self: center }
 .name b { display: block; font-size: 17px; font-weight: 650; letter-spacing: -.015em }
 .name span { color: var(--soft); overflow: hidden; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 1; word-break: break-word }
 /* A message takes the place of the artist, on two lines. */
+.no-a .name.a b, .no-b .name.b b { font-size: 14px; letter-spacing: 0 }
 .name.said span { -webkit-line-clamp: 2; font-size: 12px; line-height: 15px; color: var(--ink) }
 /* The deck that the keys work on */
 .name.active::before { content: ""; position: absolute; left: -10px; top: 9px; width: 5px; height: 5px; border-radius: 3px; background: #85858c }
@@ -28,10 +32,13 @@
 .kit { display: flex; gap: 6px; align-items: center; justify-content: flex-end }
 .tools [data-do=loop] { min-width: 66px }
 .one .tools .pair { display: none }
+/* Both are about the other deck. While that one is empty they aren't there, and nothing moves when it gets its song. */
+:is(.no-a, .no-b) .usual .pair { visibility: hidden }
+.tools em { display: grid; place-items: center; font-style: normal; background: var(--up); color: var(--soft) }
 /* The repair of the beat lines takes the place of the other tools, so it covers neither the lines nor the music. */
 .repair { flex-wrap: wrap; gap: 4px 6px; width: 396px }
 .repair button, .repair input { height: 27px } .repair > button { padding: 0 9px }
-.repair em { font-style: normal; background: var(--up); color: var(--faint); line-height: 27px }
+.repair em { color: var(--faint) }
 .repair input { width: 56px; border-radius: 0; padding: 0 2px; text-align: center; background: #fff; box-shadow: inset 0 0 0 1px var(--edge) }
 
 .facts { display: flex; gap: 16px; align-items: center; justify-content: flex-end }
@@ -46,8 +53,9 @@
 
 /* A narrow window: the tools stand on two lines, and the repair of the beat lines takes the place of the facts. In a very
    narrow one the title is worth more than the key and the cover. */
+@container (max-width: 1300px) { .usual .wide { display: none } }
 @container (max-width: 1060px) {
-  .two .usual { flex-wrap: wrap; gap: 4px 6px; width: 212px } .two .usual .wide { display: none } .two .facts { gap: 14px }
+  .two .usual { flex-wrap: wrap; gap: 4px 6px; width: 17.1em } .two .usual .set:not(.pair) { order: -1 } .two .facts { gap: 14px }
   :is(.one, .two) .facts.repairing { display: none } :is(.one, .two) .tools.repairing { grid-column: 4 / 6 }
 }
 @container (max-width: 960px) { .art.repairing { display: none } :is(.one, .two) .name.repairing { grid-column: 2 / 4 } }

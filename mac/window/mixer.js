@@ -1,6 +1,6 @@
 'use strict'
 
-// The mixer. Beside the decks, the strip of each one: gain, High, Mid, Low, filter, volume and headphones. In the top
+// The mixer. Beside the decks, the strip of each one: trim, High, Mid, Low, filter, volume and headphones. In the top
 // bar: the volumes, the effects, and where the sound goes. A mistake there is heard by a whole room, so the program
 // decides what is allowed, and this page shows only what the program said last.
 app.part('mixer', () => {
@@ -76,7 +76,8 @@ app.part('mixer', () => {
   // A press with the mouse doesn't take the keys. The next arrow or Space must not turn a volume, but go to the songs
   // and the deck, as before. Tab reaches every control.
   const keepKeys = element => { element.onmousedown = event => event.preventDefault() }
-  const off = element => element.disabled || element.getAttribute('aria-disabled') === 'true'
+  // What went away under a hand is off too.
+  const off = element => element.disabled || element.getAttribute('aria-disabled') === 'true' || !!element.closest('[hidden]')
 
   // One stroke on the trackpad belongs to where it began. A list that still rolls must not turn a volume that comes under
   // the pointer. The stroke is over after a short silence. A page that was busy hears late what came meanwhile, so it
@@ -227,9 +228,8 @@ app.part('mixer', () => {
       act(on)
     })
   }
-  const pair = (parent, name, label, act) => [0, 1].map(deck =>
-    toggle(app.element(`<button aria-label="${label}, deck ${NAMES[deck]}">${NAMES[deck]}</button>`, parent),
-      deckControls[deck][name], on => act(on, deck)))
+  const pair = (parent, name, label) => [0, 1].map(deck =>
+    toggle(app.element(`<button aria-label="${label}, deck ${NAMES[deck]}">${NAMES[deck]}</button>`, parent), deckControls[deck][name]))
 
   /* ---------- knobs and sliders ---------- */
 
@@ -241,16 +241,15 @@ app.part('mixer', () => {
 
   // It is black while it takes the sound away. Its name says how far it stands while a hand turns it.
   function knob(parent, it, name, deck) {
-    const gain = name === 'Gain', filter = name === 'Filter'
-    const element = app.element(`<div class="turn"><svg class="knob${gain ? ' letter' : ''}" viewBox="0 0 32 32"><title></title><circle cx="16" cy="16" r="14.5"/>
-      ${gain ? '<path d="M16 5V2.5"/><text x="16" y="20.5"></text></svg>' : '<path d="M16 8V3.5"/></svg><small></small>'}</div>`, parent)
-    const face = element.firstElementChild, word = gain ? face.lastElementChild : element.lastElementChild
-    const rest = gain ? NAMES[deck] : name
+    const filter = name === 'Filter'
+    const element = app.element(`<div class="turn"><svg class="knob" viewBox="0 0 32 32"><title></title><circle cx="16" cy="16" r="14.5"/>
+      <path d="M16 8V3.5"/></svg><small></small></div>`, parent)
+    const [face, word] = element.children
     mark(face, 'role', 'slider')
     mark(face, 'tabindex', 0)
     mark(face, 'aria-label', `${name}, deck ${NAMES[deck]}`)
-    text(face.firstElementChild, (gain ? 'Gain: how loud the song comes in' : name) + '. Drag up or down. Double-click for the middle.')
-    text(word, rest)
+    text(face.firstElementChild, (name === 'Trim' ? 'Trim: how loud the song comes in' : name) + '. Drag up or down. Double-click for the middle.')
+    text(word, name)
     it.place(element)
     it.face(value => {
       face.style.setProperty('--turn', value.toFixed(4))
@@ -260,7 +259,7 @@ app.part('mixer', () => {
       say: filter ? filtered : turned,
       told(on) {
         word.classList.toggle('told', on)
-        text(word, !on ? rest : !it.at ? filter ? 'Off' : '0' : it.at <= -1 && !filter ? 'Off' : signed(it.at))
+        text(word, !on ? name : !it.at ? filter ? 'Off' : '0' : it.at <= -1 && !filter ? 'Off' : signed(it.at))
       },
     })
   }
@@ -304,12 +303,11 @@ app.part('mixer', () => {
 
   const strips = [0, 1].map(deck => {
     const own = deckControls[deck], name = NAMES[deck]
-    const strip = app.piece('chan', deck, '<div class="rack"></div>'), rack = strip.firstElementChild
+    const strip = app.piece('chan', deck, `<div class="rack"><b aria-hidden="true">${name}</b></div>`), rack = strip.firstElementChild
     strip.setAttribute('role', 'group')
     strip.setAttribute('aria-label', 'Mixer, deck ' + name)
-    knob(rack, own.gain, 'Gain', deck)
     const turns = app.element('<div class="turns"></div>', rack)
-    for (const [key, label] of [['high', 'High'], ['mid', 'Mid'], ['low', 'Low'], ['filter', 'Filter']]) knob(turns, own[key], label, deck)
+    for (const [key, label] of [['gain', 'Trim'], ['high', 'High'], ['mid', 'Mid'], ['low', 'Low'], ['filter', 'Filter']]) knob(turns, own[key], label, deck)
     const ride = app.element(`<div class="ride"><div class="fader" role="slider" tabindex="0" aria-orientation="vertical" aria-label="Volume, deck ${name}" title="Volume, deck ${name}"><i></i></div>
       <span class="level" aria-hidden="true"><u hidden></u></span></div>`, rack)
     const fader = ride.firstElementChild
@@ -336,18 +334,19 @@ app.part('mixer', () => {
     } }
   }
 
-  const room = way('speaker', 'Too loud. The limiter holds it back. Turn down a gain or the main volume.')
-  slider(room.box, main, 'Main volume')
-  const ears = way('phones', 'Too loud for your headphones. The limiter holds it back.')
-  const mix = way()
-  app.element('<small>Next</small>', mix.box)
-  // What the headphones hear apart from the room. While they hear only the room, both are switched off.
-  const apart = [
-    slider(ears.box, phones, 'Headphones volume'),
-    slider(mix.box, blend, 'In the headphones: the next song, or the room', { middle: true,
-      say: value => !value ? 'Only the next song' : value === 1 ? 'Only the room' : percent(value) + ' room' }),
-  ].map(element => ({ element, title: element.title, name: element.getAttribute('aria-label') }))
-  app.element('<small>Room</small>', mix.box)
+  // Its place in the bar is before the volumes: first where the sound goes, then how loud.
+  const spot = app.element('<div class="spot"></div>', sound)
+  const room = way('', 'Too loud. The limiter holds it back. Turn down a trim or the master.')
+  room.box.prepend(app.element('<small>Master</small>'))
+  slider(room.box, main, 'Master volume')
+  // What the headphones hear apart from the room. While they hear only the room, there is nothing to turn, so they aren't
+  // there. They come last, so that they push nothing away.
+  const ears = way('phones', 'Too loud for your headphones. The limiter holds it back.'), mix = way()
+  slider(ears.box, phones, 'Headphones volume')
+  app.element('<small>Cue</small>', mix.box)
+  slider(mix.box, blend, 'In the headphones: Cue or Master', { middle: true,
+    say: value => !value ? 'Only Cue' : value === 1 ? 'Only Master' : percent(value) + ' Master' })
+  app.element('<small>Master</small>', mix.box)
 
   /* ---------- effects ---------- */
 
@@ -363,34 +362,71 @@ app.part('mixer', () => {
     if ('decksEffects' in window) window.webkit?.messageHandlers?.window?.postMessage(on ? 'effects' : 'no effects')
     effects()
   }
-  const plays = key => NAMES.filter((_, deck) => deckControls[deck][key].at >= .5).join('+')
+
+  // As on a DJM: choose the effect and the channel, set its time and level, and then one button puts it on. The program
+  // has a switch for each effect on each deck. This page puts on one effect at a time, and switches off the others.
+  const EFFECTS = { echo: { name: 'Echo', amount: echoAmount }, reverb: { name: 'Reverb', amount: reverbAmount } }
+  const CHANNELS = [['A', [0]], ['B', [1]], ['A+B', [0, 1]]]
+  let chosen = 'echo', channel = CHANNELS[0], choosing = false
+  const lit = key => [0, 1].filter(deck => deckControls[deck][key].at >= .5)
+  const isOn = () => Object.keys(EFFECTS).some(key => lit(key).length)
+
+  function put(on) {
+    choosing = true
+    for (const key in EFFECTS) for (const deck of [0, 1]) {
+      const it = deckControls[deck][key], want = on && key === chosen && channel[1].includes(deck)
+      if (it.at >= .5 !== want) it.move(want ? 1 : 0)
+    }
+    choosing = false
+    // The level stands at nothing until a hand has turned it, and then the button would do nothing. In the middle the
+    // effect is as loud as the song. A hand that has turned it down means it.
+    const { amount } = EFFECTS[chosen]
+    if (on && !amount.at && !amount.touched) amount.move(.5)
+    effects()
+  }
+  // While it is on, another effect or channel takes over at once.
+  const pick = change => () => { change(); put(isOn()) }
+
   function effects() {
+    if (choosing) return
+    const on = isOn()
+    // The program can have one on already, such as after a new start of this page.
+    if (on) {
+      if (!lit(chosen).length) chosen = Object.keys(EFFECTS).find(key => lit(key).length)
+      channel = CHANNELS.find(([, decks]) => decks.join() === lit(chosen).join())
+    }
     show(fx, there)
     show(drawer, there && open)
     document.body.classList.toggle('more', there && open)
-    const on = [['Echo', plays('echo')], ['Reverb', plays('reverb')]].filter(([, decks]) => decks).map(one => one.join(' ')).join(', ')
+    const words = `${EFFECTS[chosen].name} ${channel[0]}`
     // While the line is closed, the button says what is on.
-    text(fx.firstElementChild, open || !on ? 'Effects' : on)
-    mark(fx, 'aria-label', on ? 'Effects, on: ' + on : 'Effects')
+    text(fx.firstElementChild, open || !on ? 'Effects' : words)
+    mark(fx, 'aria-label', on ? 'Effects, on: ' + words : 'Effects')
     mark(fx, 'aria-expanded', open)
-    mark(fx, 'aria-pressed', !!on && !open)
+    mark(fx, 'aria-pressed', on && !open)
+    for (const [key, { button, parts }] of Object.entries(EFFECTS)) {
+      mark(button, 'aria-pressed', key === chosen)
+      for (const part of parts) show(part, key === chosen)
+    }
+    for (const one of channels.children) mark(one, 'aria-pressed', one.textContent === channel[0])
+    mark(go, 'aria-pressed', on)
   }
 
   const BEATS = [1 / 16, 1 / 8, 1 / 4, 1 / 2, 3 / 4, 1, 2, 4], SIGNS = ['1/16', '⅛', '¼', '½', '¾', '1', '2', '4']
   const beats = value => (SIGNS[BEATS.findIndex(one => Math.abs(one - value) < .001)] ?? +value.toFixed(2)) + (value > 1 ? ' beats' : ' beat')
   const seconds = value => (.4 * 20 ** value).toFixed(1) + ' s'
 
-  function effect(key, title, amount) {
-    const box = app.element(`<div class="fx"><b>${title}</b></div>`, drawer)
-    deckControls[0][key].place(box)
-    // The amount stands at nothing until a hand has turned it, and then a switch would do nothing. In the middle the
-    // effect is as loud as the song. A hand that has turned it down means it.
-    pair(box, key, title, on => { if (on && !amount.at && !amount.touched) amount.move(.5) })
-    slider(box, amount, title + ' amount', { middle: true, word: app.element('<span>Amount</span>', box) })
-    return box
+  const kinds = app.element('<div class="seg" role="group" aria-label="Effect"></div>', drawer)
+  const channels = app.element('<div class="seg" role="group" aria-label="Channel"></div>', drawer)
+  for (const [key, one] of Object.entries(EFFECTS)) {
+    one.button = button(app.element(`<button>${one.name}</button>`, kinds), pick(() => { chosen = key }))
+    deckControls[0][key].place(one.button)
   }
-  const echo = effect('echo', 'Echo', echoAmount)
-  const time = app.element(`<div class="set" role="group" aria-label="Time between two echoes"><button aria-label="Shorter">−</button><span role="status"></span><button aria-label="Longer">+</button></div>`, echo)
+  for (const one of CHANNELS) button(app.element(`<button aria-label="Effect on ${one[1].length > 1 ? 'both decks' : 'deck ' + one[0]}">${one[0]}</button>`, channels), pick(() => { channel = one }))
+
+  const part = (kind, word) => app.element(`<div class="fx ${kind}"><span>${word}</span></div>`, drawer)
+  const echoTime = part('time', 'Time'), reverbTime = part('time', 'Time')
+  const time = app.element(`<div class="set" role="group" aria-label="Time between two echoes"><button aria-label="Shorter">−</button><span role="status"></span><button aria-label="Longer">+</button></div>`, echoTime)
   const [less, words, more] = time.children
   button(less, () => echoBeats.move(BEATS.filter(one => one < echoBeats.at - .001).at(-1) ?? BEATS[0]))
   button(more, () => echoBeats.move(BEATS.find(one => one > echoBeats.at + .001) ?? BEATS.at(-1)))
@@ -399,19 +435,21 @@ app.part('mixer', () => {
     mark(less, 'aria-disabled', value <= BEATS[0])
     mark(more, 'aria-disabled', value >= BEATS.at(-1))
   })
-  drawer.append(app.element('<span class="split"></span>'))
-  const reverb = effect('reverb', 'Reverb', reverbAmount)
-  slider(reverb, reverbLength, 'Length of the reverb', { say: seconds, word: app.element('<span>Length</span>', reverb) })
+  slider(reverbTime, reverbLength, 'Length of the reverb', { say: seconds, word: reverbTime.firstElementChild })
+  for (const [key, time] of [['echo', echoTime], ['reverb', reverbTime]]) {
+    const { name, amount } = EFFECTS[key], level = part('', 'Level')
+    slider(level, amount, name + ' level', { middle: true, word: level.firstElementChild })
+    EFFECTS[key].parts = [time, level]
+  }
+  const go = button(app.element('<button class="go" title="The effect on and off">On / Off</button>', drawer), () => put(!isOn()))
   button(app.element(`<button class="bare quiet close" aria-label="Close effects" title="Close. What is on stays on.">${icon('close', 'small')}</button>`, drawer), () => line(false))
-  for (const it of [...deckControls.flatMap(own => [own.echo, own.reverb])]) it.face(effects)
+  for (const it of deckControls.flatMap(own => [own.echo, own.reverb])) it.face(effects)
 
   /* ---------- where the sound goes ---------- */
 
   const ways = (() => {
-    const spot = app.element('<div class="spot"></div>', sound)
-    const opener = app.element(`<button id="output" class="opens" aria-haspopup="dialog"><span class="cut">Sound</span><em></em>${icon('down', 'small')}</button>`, spot)
-    const late = app.element('<button id="late" class="quiet" aria-haspopup="dialog" title="Sound that wasn’t ready in time. It should stay at 0." hidden></button>', sound)
-    const [title, how] = opener.children
+    const opener = app.element(`<button id="output" class="opens" aria-haspopup="dialog">${icon('speaker')}<span class="cut">Sound</span><em></em>${icon('down', 'small')}</button>`, spot)
+    const [, title, how] = opener.children
     const page = app.element(`<div class="pop" role="dialog" aria-label="Where the sound goes" hidden>
       <div class="alarm news" role="alert"><div><b></b><p></p></div></div>
       <h2>Output</h2>
@@ -427,13 +465,14 @@ app.part('mixer', () => {
     const places = find('.places'), sure = find('.sure'), [yes, no] = sure.lastElementChild.children
     const hears = find('.hears'), never = find('.never'), rule = find('.rule'), count = find('.far')
     // Where the strips aren't on the screen, their headphones buttons are here.
-    pair(find('.cues'), 'cue', 'Headphones', () => {})
+    pair(find('.cues'), 'cue', 'Headphones')
 
     const PLAYS = [
-      ['separate', 'Room and headphones apart', 'Room on outputs 1 and 2, headphones on 3 and 4'],
-      ['room', 'Room only', 'You hear what everyone hears'],
+      // The program calls the first one so when it advises it.
+      ['separate', 'Separate outputs', 'Master on outputs 1 and 2, headphones on 3 and 4'],
+      ['room', 'Master only', 'You hear what everyone hears'],
       ['phones', 'Headphones mix', 'The decks with the headphones button on. The room is silent'],
-      ['split', 'Split', 'Left ear: headphones mix. Right ear: room'],
+      ['split', 'Split', 'Left ear: headphones mix. Right ear: master'],
     ]
     // Whether the headphones mix takes the place of the room.
     const shares = to => to === 'phones' || to === 'split'
@@ -448,7 +487,6 @@ app.part('mixer', () => {
     let all = [], listing = false, listed = -Infinity, known = '', drawn = ''
     // What was heard before the output was lost, and the output that was asked about headphones already.
     let before = 'room', lost = false, offered = 0, state = null
-    let lateSeen = null, lateAt = -Infinity
 
     function pop(on) {
       if (on === up) return
@@ -459,7 +497,7 @@ app.part('mixer', () => {
       else { wanted = null; said = '' }
       draw()
     }
-    for (const one of [opener, late]) button(one, () => pop(!up))
+    button(opener, () => pop(!up))
     // A press elsewhere closes this, before the thing under the hand gets it. It works as well. Only the second half of a
     // double-click doesn't: this is lower after the first one, or closed, and a deck under it would jump to another place.
     let last = { at: -Infinity }, second = false
@@ -468,7 +506,7 @@ app.part('mixer', () => {
         const { clientX: x, clientY: y } = event, inside = page.contains(event.target)
         second = !inside && now() - last.at < 500 && Math.hypot(x - last.x, y - last.y) < 8
         if (inside) last = { at: now(), x, y }
-        else if (up && !second && !opener.contains(event.target) && !late.contains(event.target)) pop(false)
+        else if (up && !second && !opener.contains(event.target)) pop(false)
       }
       if (!second) return
       event.preventDefault()
@@ -587,7 +625,7 @@ app.part('mixer', () => {
       if (!output) return { title: 'Choose an output', loud: true }
       const title = output.name
       // The program isn't always told that a socket has switched to the speakers.
-      const plug = ' Choose “Room only” before you unplug or plug in anything.'
+      const plug = ' Choose “Master only” before you unplug or plug in anything.'
       const silent = !blend.at && !state.decks.some((deck, n) => deck?.busy && cued().includes(n))
       if (listen === 'phones') return { title, how: 'Headphones mix', loud: true,
         rule: (silent ? 'It is silent: no deck with the headphones button on is playing.' : 'Everyone on this output hears the headphones mix.') + plug }
@@ -658,12 +696,8 @@ app.part('mixer', () => {
       show(rule, !!sentence)
       text(rule, sentence)
       const alone = !!output && state.listen !== 'room'
-      for (const { element, title, name } of apart) {
-        mark(element, 'aria-disabled', !alone)
-        mark(element, 'tabindex', alone ? 0 : -1)
-        element.title = alone ? title : name + '. It works after you give the headphones their own sound, at the button with the output.'
-      }
-      for (const { ear } of strips) ear.title = alone ? 'Hear this deck in the headphones' : 'For the headphones. Now this output plays only the room'
+      for (const { box } of [ears, mix]) show(box, alone)
+      for (const { ear } of strips) ear.title = alone ? 'Hear this deck in the headphones' : 'For the headphones. Now this output plays only the master'
     }
 
     app.on('state', () => {
@@ -687,14 +721,8 @@ app.part('mixer', () => {
       if (now() - listed > (output ? 1000 : 500) && (up || !output)) list()
       draw()
 
-      // Late blocks stand there quietly. Only new ones are dark for a moment. Nobody hears one while no deck plays.
-      const number = state.times.whilePlaying
-      if (lateSeen !== null && number > lateSeen) lateAt = now()
-      lateSeen = number
-      show(late, number > 0)
-      text(late, (number > 999 ? '999+' : number) + ' late')
-      late.classList.toggle('fresh', now() - lateAt < 3000)
-      text(count, number.toLocaleString('en'))
+      // Nobody hears one while no deck plays.
+      text(count, state.times.whilePlaying.toLocaleString('en'))
     })
     let stale = false
     app.on('frame', () => {
@@ -713,8 +741,8 @@ app.part('mixer', () => {
       },
     }
   })()
-  // The line comes after everything of the bar on the way of Tab.
-  sound.append(drawer)
+  // The headphones come after the effects, and the line after everything of the bar on the way of Tab.
+  sound.append(ears.box, mix.box, drawer)
 
   /* ---------- what the program says ---------- */
 
