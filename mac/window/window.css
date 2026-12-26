@@ -1,0 +1,87 @@
+/* Where everything is. The sidebar goes from the top of the window to the bottom. The decks and the songs share the
+   rest. The pieces of both decks lie in one grid, and each screen puts them where it wants. */
+body { display: grid; grid-template: 46px auto minmax(0, 1fr) / 218px minmax(0, 1fr) }
+#top { grid-area: 1 / 2; display: flex; align-items: center; gap: 12px; padding: 0 14px } #screens { margin-left: auto; flex: none } #sound { display: flex; align-items: center; gap: 14px; min-width: 0 }
+#decks { grid-area: 2 / 2; min-width: 0; container-type: inline-size; border-bottom: 1px solid var(--line) }
+#music { grid-area: 3 / 2; display: flex; flex-direction: column; min-width: 0; min-height: 0 }
+/* The first 46 pixels are for the three buttons of the Mac window. */
+#side { grid-area: 1 / 1 / 4 / 2; display: flex; flex-direction: column; background: var(--side); padding: 46px 0 10px; min-height: 0 }
+#lists { flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain; padding: 0 8px } #lists h2 { font-size: 12px; font-weight: 500; color: var(--faint); margin: 16px 10px 5px }
+.menu:focus-visible { outline: none }
+/* The folders have one button, for where the music is. */
+#lists .head { display: flex; align-items: baseline } #lists .head h2 { flex: 1 } #side .head button { width: auto; height: 22px; padding: 0 10px; border-radius: 6px; font-size: 12px; font-weight: 500; color: var(--soft) } #side .head button:hover { color: var(--ink) }
+#in, #out { padding: 0 8px }
+#side :is(button, .item) { display: flex; align-items: center; gap: 10px; width: 100%; background: none; color: inherit; height: 36px; padding: 0 10px; text-align: left; border-radius: 10px; font-weight: 600; flex: none; cursor: pointer }
+#side :is(button, .item):hover { background: #0000000a } #side :is([aria-pressed=true], [aria-current=true]) { background: #0000000f }
+#side em { flex: none; white-space: nowrap; font-style: normal; font-weight: 400; color: var(--faint); margin-left: auto } #side :is(button, .item):focus-visible { outline-offset: -2px }
+#side svg { width: 18px; height: 18px; margin: 0 3px; flex: none; fill: none; stroke: var(--soft); stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round }
+.pl { position: relative } .pl .cut { flex: 0 1 auto }
+.quilt { display: grid; grid-template: repeat(2, 11px) / repeat(2, 11px); gap: 2px; width: 24px; height: 24px; flex: none; border-radius: 3px; overflow: hidden }
+/* Without a cover it is a note. */
+.quilt:is(:empty, :has(svg)) { grid-template: none; place-items: center; background: #00000012; border-radius: 6px } #side .quilt svg { width: 12px; height: 12px; margin: 0; stroke: #85858c; stroke-width: 2 } .quilt img { width: 11px; height: 11px; border-radius: 2px; object-fit: cover } .quilt img:only-child { width: 24px; height: 24px; border-radius: 6px }
+/* The button with the choices takes the place of the number while a hand is there. */
+#side .more { position: absolute; right: 4px; top: 4px; width: 28px; height: 28px; padding: 0 2px; opacity: 0; border-radius: 8px } #side .more svg { margin: 0; width: 24px; stroke-width: 2.4 } #side .more:hover { background: #00000012 }
+#side :is(.pl:hover .more, .more:focus-visible) { opacity: 1 } .pl:has(.more):hover em, .pl:has(.more:focus-visible) em { visibility: hidden }
+.pl input { position: absolute; left: 38px; right: 4px; top: 4px; width: auto; height: 28px; padding: 0 6px; border-radius: 7px; background: #fff; font-weight: 600; user-select: text; -webkit-user-select: text } .names :is(.cut, em, .more) { visibility: hidden }
+#gone { margin-top: 16px } #side #gone .cut { font-weight: 500; color: var(--soft) } #thrown .quilt { visibility: hidden } #thrown .cut { font-weight: 500; color: var(--soft) } #side #thrown em { color: var(--ink) }
+/* Songs go into it, or a playlist goes before or after it. */
+#side .over { box-shadow: inset 0 0 0 2px var(--head); background: #2f7bff0d; border-radius: 10px } .pl:is(.before, .after)::before { content: ""; position: absolute; z-index: 1; left: 8px; right: 8px; height: 2px; border-radius: 1px; background: var(--head) } .pl.before::before { top: -1px } .pl.after::before { bottom: -1px }
+.carrying * { cursor: grabbing !important } .carrying #side .item:hover { background: none } .carrying #side [aria-current=true] { background: #0000000f } .carrying #side .pl:hover .more { opacity: 0 } .carrying .pl:hover em { visibility: visible !important }
+
+/* Songs in the hand */
+#carried { display: flex; align-items: center; gap: 12px; max-width: 300px; min-height: 48px; padding: 6px 16px 6px 6px } #carried .cover { width: 36px; height: 36px; border-radius: 8px } #carried .cover + .cover { margin-left: -42px; box-shadow: 0 0 0 1.5px #fff } #carried span:first-child { padding-left: 10px }
+#carried.home { opacity: 0; transition: transform .17s ease-out, opacity .17s ease-in }
+
+/* Two decks above each other, with both waveforms meeting in the middle. The first row of a deck grows when its buttons
+   need a second line. */
+.two #decks { display: grid; column-gap: 14px; grid-template: minmax(64px, auto) 46px var(--wave) var(--wave) minmax(64px, auto) 46px / 44px 96px minmax(0, 1fr) auto auto 72px 72px; padding: 0 14px }
+.two .hands { flex-direction: column; grid-column: 1; gap: 6px }
+.two .art { grid-column: 2; width: 96px; height: 96px; align-self: center; border-radius: 13px } .two .name { grid-column: 3 } .two .tools { grid-column: 4 } .two .facts { grid-column: 5 }
+.two .whole { grid-column: 3 / 6; margin-bottom: 8px }
+.two .big { grid-column: 1 / 6 }
+.two :is(.name, .tools, .facts).a { grid-row: 1 } .two :is(.hands, .art).a { grid-row: 1 / 3 } .two .whole.a { grid-row: 2 } .two .back.a { grid-area: 1 / 1 / 3 / 6 }
+.two .big.a { grid-row: 3; border-radius: 14px 14px 0 0 } .two .big.b { grid-row: 4; border-top: 1px solid #ffffff1c; border-radius: 0 0 14px 14px }
+.two :is(.name, .tools, .facts).b { grid-row: 5 } .two :is(.hands, .art).b { grid-row: 5 / 7 } .two .whole.b { grid-row: 6 } .two .back.b { grid-area: 5 / 1 / 7 / 6 }
+.two .chan { grid-row: 1 / 7; padding: 12px 0 10px } .two .chan.a { grid-column: 6 } .two .chan.b { grid-column: 7 }
+.two .zoom { grid-area: 4 / 5 }
+
+/* One deck */
+.one #decks { display: grid; column-gap: 14px; padding: 0 14px 12px; grid-template: minmax(64px, auto) 46px clamp(170px, 29vh, 330px) / 44px 96px minmax(0, 1fr) auto auto 72px }
+.one #decks .b { display: none }
+.one .hands { flex-direction: column; gap: 6px; grid-area: 1 / 1 / 3 / 2 } .one .art { grid-area: 1 / 2 / 3 / 3; width: 96px; height: 96px; align-self: center; border-radius: 13px } .one .name { grid-area: 1 / 3 } .one .tools { grid-area: 1 / 4 } .one .facts { grid-area: 1 / 5 } .one .whole { grid-area: 2 / 3 / 3 / 6; margin-bottom: 8px } .one .big { grid-area: 3 / 1 / 4 / 6; border-radius: 14px } .one .zoom { grid-area: 3 / 5 } .one .chan { grid-area: 1 / 6 / 4 / 7; padding-top: 12px } .one .back { grid-area: 1 / 1 / 4 / 6 }
+/* The deck that isn't in the picture, while it plays */
+.other { display: none } .one .other { grid-area: 4 / 1 / 5 / 7; display: flex; align-items: center; gap: 10px; min-width: 0; height: 44px; margin-top: 12px; padding: 0 8px; background: var(--side); border-radius: 12px }
+.other > b { display: grid; place-items: center; flex: none; width: 28px; height: 28px; border-radius: 9px; background: var(--dark); color: #fff } .other p { flex: 1; min-width: 0; color: var(--soft) } .other strong { font-weight: 600; color: var(--ink) } .other small { font-size: 13px; color: var(--faint) } .other time { font-weight: 600; min-width: 48px; text-align: right }
+.other button { background: #fff; box-shadow: 0 0 0 1px var(--edge) inset } .other button:hover { background: var(--over) } .other .hold { width: 62px }
+
+/* Library */
+.music #decks { display: grid; grid-template: 72px / 44px 50px minmax(0, 1fr) auto 44px 50px minmax(0, 1fr) auto; column-gap: 14px; padding: 0 14px }
+.music :is(.tools, .whole, .big, .zoom, .chan, button.cue) { display: none }
+.music .art { width: 50px; height: 50px; align-self: center; border-radius: 9px } .music .a, .music .b { grid-row: 1 } .music .hands.a { grid-column: 1 } .music .art.a { grid-column: 2 } .music .name.a { grid-column: 3 } .music .facts.a { grid-column: 4; margin-right: 20px } .music .hands.b { grid-column: 5 } .music .art.b { grid-column: 6 } .music .name.b { grid-column: 7 } .music .facts.b { grid-column: 8 } .music .back.a { grid-column: 1 / 5 } .music .back.b { grid-column: 5 / 9 }
+
+/* A deck without a song is one line that says how to get one. It has nothing to press, and the songs get the room.
+   deck.js says which decks are empty: .no-a and .no-b. */
+#decks.no-a .a:is(.hands, .tools, .facts, .whole, .big, .chan), #decks.no-b .b:is(.hands, .tools, .facts, .whole, .big, .chan) { display: none }
+.one #decks.no-a .zoom, #decks.no-a.no-b .zoom { display: none }
+/* The first song is on its way. */
+#decks:not(:has(.big:not(.none))) .zoom { visibility: hidden }
+:is(.one, .two, .music) .no-a .art.a, :is(.one, .two, .music) .no-b .art.b { display: grid; grid-column: 1; width: 44px; height: 44px; border-radius: 12px }
+.one #decks.no-a { grid-template: 72px / 44px minmax(0, 1fr); padding-bottom: 0 }
+.one .no-a :is(.art, .name).a { grid-row: 1 } .one .no-a .name.a { grid-column: 2 } .one .no-a .back.a { grid-area: 1 / 1 / 2 / 3 }
+.one .no-a .other { grid-area: 2 / 1 / 3 / 3; margin: 0 0 12px }
+:is(.two, .music) #decks.no-a.no-b { grid-template: 72px / 44px minmax(0, 1fr) 44px minmax(0, 1fr) }
+:is(.two, .music) .no-a.no-b :is(.art, .name, .back) { grid-row: 1 } :is(.two, .music) .no-a.no-b .name.a { grid-column: 2 } :is(.two, .music) .no-a.no-b .art.b { grid-column: 3 } :is(.two, .music) .no-a.no-b .name.b { grid-column: 4 }
+:is(.two, .music) .no-a.no-b .back.a { grid-area: 1 / 1 / 2 / 3 } :is(.two, .music) .no-a.no-b .back.b { grid-area: 1 / 3 / 2 / 5 }
+/* One of two is there: its waveform has the place of both. The heights add up to those of two songs, so when the second
+   one comes, neither the first deck nor the list moves under the hand. */
+.two #decks.no-b:not(.no-a) { grid-template: minmax(64px, auto) 46px calc(2 * var(--wave) + 38px) 72px / 44px 96px minmax(0, 1fr) auto auto 72px }
+.two .no-b:not(.no-a) :is(.art, .name).b { grid-row: 4 } .two .no-b:not(.no-a) .name.b { grid-column: 2 / 6 } .two .no-b:not(.no-a) .back.b { grid-area: 4 / 1 / 5 / 6 }
+.two #decks.no-a:not(.no-b) { grid-template: 72px calc(2 * var(--wave) + 38px) minmax(64px, auto) 46px / 44px 96px minmax(0, 1fr) auto auto 72px }
+.two .no-a:not(.no-b) :is(.art, .name).a { grid-row: 1 } .two .no-a:not(.no-b) .name.a { grid-column: 2 / 6 } .two .no-a:not(.no-b) .back.a { grid-area: 1 / 1 / 2 / 6 }
+.two .no-a:not(.no-b) :is(.name, .tools, .facts).b { grid-row: 3 } .two .no-a:not(.no-b) :is(.hands, .art).b { grid-row: 3 / 5 } .two .no-a:not(.no-b) .whole.b { grid-row: 4 } .two .no-a:not(.no-b) .back.b { grid-area: 3 / 1 / 5 / 6 }
+.two .no-b:not(.no-a) .big.a, .two .no-a:not(.no-b) .big.b { border: 0; border-radius: 14px } .two .no-a:not(.no-b) .big.b { grid-row: 2 }
+.two :is(.no-a, .no-b) .chan { grid-column: 6; grid-row: 1 / 5 } .two .no-b .zoom { grid-area: 3 / 5 } .two .no-a .zoom { grid-area: 2 / 5 }
+/* In the Library, an empty deck has no Play. */
+.music .no-a:not(.no-b) .name.a { grid-column: 2 / 5 } .music .no-b:not(.no-a) .art.b { grid-column: 5 } .music .no-b:not(.no-a) .name.b { grid-column: 6 / 9 }
+
+@media (max-width: 1280px) { body { grid-template-columns: 190px minmax(0, 1fr) } }

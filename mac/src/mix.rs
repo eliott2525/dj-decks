@@ -9,6 +9,7 @@ mod rig;
 #[cfg(any(target_os = "macos", all(test, target_os = "linux")))]
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod sound;
+mod watch;
 
 #[cfg(not(target_os = "macos"))]
 use pretend as card;
@@ -23,14 +24,15 @@ pub use sound::check;
 
 use crate::library::Song;
 use crate::{Request, audio};
+use deck_core::Track;
 use deck_decode::Decoding;
 use deck_live::Nanos;
 use decks_types::Grid;
-use desk::{Desk, Songs};
+use desk::{Desk, LIST, REPLACED, Songs};
 use serde_json::Value;
 use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 use std::thread;
 use std::time::Duration;
 
@@ -40,10 +42,16 @@ const FILES: std::ops::RangeInclusive<u32> = 8_000..=192_000;
 enum Ask {
     /// From the page, made at this moment.
     Page(Request, Nanos),
-    /// The library has found the song for a load.
+    /// A load is on its way to the library. It ends with its answer.
+    Coming(usize, Weak<()>),
+    /// The same for a listen in the headphones.
+    Asked(Weak<()>),
+    /// The library has found the song for a load, or for a listen in the headphones.
     Song(Request, Result<(audio::Source, Song), String>),
     /// Its file is open.
     Ready(Request, u64, Result<(Song, Decoding), String>),
+    /// The file of the song that this wish brought to a deck has changed while it was read.
+    Changed(usize, u64),
     Grid(String, Option<Grid>),
     /// The page is gone. The music goes on, but nothing stays held.
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
@@ -58,6 +66,8 @@ pub struct Mix {
     /// The presses of Play and Cue that are on their way to the decks.
     starts: Arc<AtomicIsize>,
     songs: Arc<Mutex<Songs>>,
+    /// The newest load for each deck, and the newest listen.
+    newest: Arc<Mutex<[Weak<()>; 3]>>,
 }
 
 /// Whether a deck can start with this.
@@ -80,11 +90,22 @@ fn deck(request: &Request) -> Result<usize, String> {
     at.map(|n| n as usize).ok_or_else(|| "Choose a deck.".into())
 }
 
+/// Where the song of a load or a listen goes: a deck, or [`LIST`].
+fn way(request: &Request) -> Option<usize> {
+    if request.op == "mixHear" { Some(LIST) } else { deck(request).ok() }
+}
+
 impl Mix {
     pub fn start() -> Self {
         let (asks, incoming) = mpsc::channel();
         let desk = Desk::new(Box::new(card::System));
-        let mix = Self { asks: asks.clone(), sounding: desk.sounding(), starts: Arc::default(), songs: desk.songs() };
+        let mix = Self {
+            asks: asks.clone(),
+            sounding: desk.sounding(),
+            starts: Arc::default(),
+            songs: desk.songs(),
+            newest: Arc::default(),
+        };
         let ended = Ended(mix.clone());
         thread::spawn(move || {
             // The desk goes first, and its card with it. Then the presses that still wait, so that none is counted later.
@@ -130,9 +151,30 @@ impl Mix {
         self.send(Ask::Page(request, when));
     }
 
+    /// A load and a listen go to the library first. The desk hears of them at once, so that Play after a load never starts
+    /// the song before, and nothing brings back a listen that has ended meanwhile.
+    pub fn coming(&self, mut request: Request) -> Request {
+        let Some(way) = way(&request) else { return request };
+        let wish = Arc::new(());
+        let newest = Arc::downgrade(&wish);
+        self.newest.lock().unwrap()[way] = newest.clone();
+        self.send(if way == LIST { Ask::Asked(newest) } else { Ask::Coming(way, newest) });
+        request.coming = Some(wish);
+        request
+    }
+
+    /// Whether a newer load of the same deck, or a newer listen, was asked for. The library doesn't have to look at the
+    /// file then: that can take long, and the newer one waits behind it.
+    pub fn replaced(&self, request: &Request) -> bool {
+        let (Some(way), Some(wish)) = (way(request), &request.coming) else { return false };
+        !self.newest.lock().unwrap()[way].ptr_eq(&Arc::downgrade(wish))
+    }
+
     /// Called by the thread that also saves corrections, so none can fall between this and [`Mix::regrid`].
     pub fn song(&self, request: Request, found: Result<(audio::Source, Song), String>) {
-        if let (Ok(at), Ok((_, song))) = (deck(&request), &found) {
+        if request.op == "mixLoad"
+            && let (Ok(at), Ok((_, song))) = (deck(&request), &found)
+        {
             self.songs.lock().unwrap().coming[at] = Some(song.id.clone());
         }
         self.send(Ask::Song(request, found));
@@ -165,6 +207,46 @@ impl Mix {
     }
 }
 
+/// A file is open. Its request gets an answer in any case.
+fn hand_over(asks: &mpsc::Sender<Ask>, ready: Ask) {
+    if let Err(e) = asks.send(ready)
+        && let Ask::Ready(request, ..) = e.0
+    {
+        request.reply(Err("The decks stopped. Reopen Decks to continue.".into()));
+    }
+}
+
+/// Where a listen begins, in seconds: at the place that the page gives, or on the first beat.
+fn place(request: &Request, song: &Song) -> Result<f64, String> {
+    match &request.args["start"] {
+        Value::Null => Ok(song.grid.map_or(0.0, |grid| grid.first)),
+        start => start.as_f64().filter(|n| (0.0..1e6).contains(n)).ok_or_else(|| "Choose a place in the song.".into()),
+    }
+}
+
+/// Waits until the decoder has come to this place, in seconds, or `gone` says that nobody waits for it any more.
+fn reach(sound: &Decoding, place: f64, gone: impl Fn() -> bool) {
+    // The engine starts with 50 ms.
+    let frames = ((place + 0.2) * f64::from(sound.track.rate())) as u64;
+    while sound.track.decoded() < frames && sound.track.len().is_none() && !gone() {
+        thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// Whether another program writes into the file before all of it has been read. Ends too when the song leaves the deck.
+fn changes(source: &audio::Source, track: &Weak<Track>) -> bool {
+    loop {
+        let read = track.upgrade().is_none_or(|track| track.len().is_some());
+        if source.rewritten() {
+            return true;
+        }
+        if read {
+            return false;
+        }
+        thread::sleep(Duration::from_millis(20));
+    }
+}
+
 fn answer(desk: &mut Desk, ask: Ask, asks: &mpsc::Sender<Ask>, waiting: &AtomicIsize) {
     match ask {
         Ask::Page(request, when) => {
@@ -174,28 +256,62 @@ fn answer(desk: &mut Desk, ask: Ask, asks: &mpsc::Sender<Ask>, waiting: &AtomicI
             }
             request.reply(result);
         }
+        Ask::Coming(at, load) => desk.coming(at, load),
+        Ask::Asked(listen) => desk.asked(listen),
+        Ask::Song(request, found) if request.op == "mixHear" => {
+            if request.coming.as_ref().is_some_and(|listen| !desk.waits(listen)) {
+                return request.reply(Ok(Value::Bool(false)));
+            }
+            let ready = desk.listen().and_then(|wish| {
+                let (source, song) = found?;
+                Ok((wish, source, place(&request, &song)?, song))
+            });
+            let (wish, source, start, song) = match ready {
+                Ok(all) => all,
+                Err(why) => return request.reply(Err(why)),
+            };
+            let (asks, listens) = (asks.clone(), desk.listens());
+            thread::spawn(move || {
+                let ready = audio::open(&source, FILES).map(|sound| {
+                    reach(&sound, start, || listens.load(Ordering::Acquire) != wish);
+                    (song, sound)
+                });
+                hand_over(&asks, Ask::Ready(request, wish, ready));
+            });
+        }
         Ask::Song(request, found) => {
             let song = found.as_ref().ok().map(|(_, song)| song);
             let wish = deck(&request).and_then(|at| desk.wish(at, song));
+            if wish == Ok(REPLACED) {
+                return request.reply(Ok(Value::Bool(false)));
+            }
             let (wish, (source, song)) = match wish.and_then(|wish| Ok((wish, found?))) {
                 Ok(both) => both,
                 Err(why) => return request.reply(Err(why)),
             };
             // Opening waits for the disk and for the first piece of sound. The knobs must not wait with it.
-            let asks = asks.clone();
+            let (asks, at) = (asks.clone(), deck(&request));
             thread::spawn(move || {
                 let ready = audio::open(&source, FILES).map(|sound| (song, sound));
-                if let Err(e) = asks.send(Ask::Ready(request, wish, ready))
-                    && let Ask::Ready(request, ..) = e.0
+                let track = ready.as_ref().ok().map(|(_, sound)| Arc::downgrade(&sound.track));
+                hand_over(&asks, Ask::Ready(request, wish, ready));
+                if let (Ok(at), Some(track)) = (at, track)
+                    && changes(&source, &track)
                 {
-                    request.reply(Err("The decks stopped. Reopen Decks to continue.".into()));
+                    let _ = asks.send(Ask::Changed(at, wish));
                 }
             });
+        }
+        Ask::Ready(request, wish, ready) if request.op == "mixHear" => {
+            let start = ready.as_ref().map_or(Ok(0.0), |(song, _)| place(&request, song));
+            let result = start.and_then(|start| desk.hear(wish, start, ready)).map(Value::Bool);
+            request.reply(result);
         }
         Ask::Ready(request, wish, ready) => {
             let result = deck(&request).and_then(|at| desk.load(at, wish, ready)).map(Value::Bool);
             request.reply(result);
         }
+        Ask::Changed(at, wish) => desk.changed(at, wish),
         Ask::Grid(id, grid) => desk.regrid(&id, grid),
         Ask::Interrupt => desk.release(),
     }

@@ -2,12 +2,15 @@
 //! connection and the Undo history. Preparation opens its own connection.
 #[cfg(test)]
 pub mod fixture;
+pub mod music;
+#[cfg(test)]
+mod music_tests;
 mod playlists;
 pub mod prepare;
 #[cfg(test)]
 mod tests;
 
-pub use prepare::{Look, News, listen, quick};
+pub use prepare::{Look, News, add, listen, quick};
 
 use base64::prelude::{BASE64_STANDARD, Engine};
 use decks_analyse::{DECODER, beats_version};
@@ -33,6 +36,8 @@ pub struct Catalog {
 enum Step {
     Correction(Undo),
     Playlists(Edit),
+    /// Songs without a file that the owner took out of the library.
+    TakenOut(Vec<AudioId>),
 }
 
 #[derive(Clone, Copy)]
@@ -93,6 +98,8 @@ impl Catalog {
             "undo" => self.undo(),
             "search" => self.search(args),
             "playlists" => self.playlists(),
+            "music" => self.music(),
+            "takeOut" => self.take_out(args),
             _ if op.starts_with("playlist") => self.playlist_request(op, args),
             "wave" | "edit" => {
                 let id = song_id(args["id"].as_str().unwrap_or_default())?;
@@ -118,7 +125,7 @@ impl Catalog {
             tracks.push(track(&entry, available(&entry), model));
             self.entries.insert(entry.song.id, entry);
         }
-        let folders: Vec<_> = prepare::folders(&self.dir, &self.home)?
+        let folders: Vec<_> = music::folders(&self.dir, &self.home)?
             .into_iter()
             .map(|path| path.to_string_lossy().into_owned())
             .collect();
@@ -213,6 +220,11 @@ impl Catalog {
                 return self.change(last.id, last.before, Some(last));
             }
             Step::Playlists(edit) => edit,
+            Step::TakenOut(ids) => {
+                let ids = ids.clone();
+                self.undo.pop();
+                return self.take_in(&ids);
+            }
         };
         let done = self.home.take_back(edit).map_err(message)?;
         // Also when it can't be taken back any more. Otherwise nothing before it ever could.
@@ -381,6 +393,19 @@ fn issues(entry: &Entry, available: bool, waiting: bool) -> (Option<&'static str
     if !available {
         warn("File missing", "The file is missing or its disk is disconnected.".into());
     }
+    // What is wrong with the file comes before every doubt: it is the only label that the list shows.
+    let damage = entry.song.damage;
+    if damage.cut {
+        warn("Cut short", "The file stops too early.".into());
+    }
+    if damage.silent > 0.0 {
+        warn("Damaged audio", format!("{:.2} seconds of damaged audio are silent.", damage.silent));
+    }
+    for (name, reason) in &entry.missing {
+        if let Some(reason) = reason {
+            warn("Analysis failed", format!("Missing {name}. {reason}"));
+        }
+    }
     // These doubts are only of the first pass, and the AI model will answer them. What the owner set stays as it is.
     let open = waiting && !shown.grid_by_owner;
     if shown.beats_doubt && !open {
@@ -408,18 +433,6 @@ fn issues(entry: &Entry, available: bool, waiting: bool) -> (Option<&'static str
     }
     if shown.grid_other_decoder {
         warn("Check timing", "These beats were corrected with a different decoder. Check their timing.".into());
-    }
-    let damage = entry.song.damage;
-    if damage.cut {
-        warn("Cut short", "The file stops too early.".into());
-    }
-    if damage.silent > 0.0 {
-        warn("Damaged audio", format!("{:.2} seconds of damaged audio are silent.", damage.silent));
-    }
-    for (name, reason) in &entry.missing {
-        if let Some(reason) = reason {
-            warn("Analysis failed", format!("Missing {name}. {reason}"));
-        }
     }
     (review, issues)
 }

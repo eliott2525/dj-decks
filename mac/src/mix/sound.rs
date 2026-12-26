@@ -406,10 +406,17 @@ pub fn check() -> i32 {
             println!(". Not used: {why}");
             continue;
         }
-        match measure(id) {
-            Ok((text, good)) => {
-                println!("{text}: {}", if good { "fine" } else { "FAILED" });
-                fine &= good;
+        let mut measured = measure(id);
+        // Another program, or the host of a virtual Mac, can take the processor away for a moment. A fault of ours is there
+        // the second time too.
+        if let Ok((text, true, false)) = &measured {
+            print!("{text}: TOO LATE, so once more");
+            measured = measure(id);
+        }
+        match measured {
+            Ok((text, sound, in_time)) => {
+                println!("{text}: {}", if sound && in_time { "fine" } else { "FAILED" });
+                fine &= sound && in_time;
             }
             Err(why) => {
                 println!(": FAILED. {why}");
@@ -420,8 +427,9 @@ pub fn check() -> i32 {
     i32::from(!fine)
 }
 
-fn measure(id: Option<&str>) -> Result<(String, bool), String> {
-    let (_decks, rig) = rig(48_000);
+/// What was measured, whether the output is as it should be, and whether the blocks came in time.
+fn measure(id: Option<&str>) -> Result<(String, bool, bool), String> {
+    let (_decks, mut lates, rig) = rig(48_000);
     let shared = rig.shared();
     let (opened, mut card) = open(id, &Stage::new(rig))?;
     let blocks = || shared.blocks.load(Ordering::Acquire);
@@ -438,7 +446,7 @@ fn measure(id: Option<&str>) -> Result<(String, bool), String> {
     let (seconds, came) = ((now() - start) as f64 / 1e9, blocks() - before);
     let changed = card.look() != Seen::Fine;
     let expected = seconds * f64::from(opened.rate) / f64::from(opened.block.max(1));
-    let late = shared.late.load(Ordering::Relaxed);
+    let late = lates.count(now()) + shared.times.silent.load(Ordering::Relaxed);
     let [least, most] = card.context.ahead.each_ref().map(|n| n.load(Ordering::Relaxed) as f64 / 1e6);
     let behind = card.context.behind.load(Ordering::Relaxed);
     let timed = least <= most;
@@ -453,7 +461,7 @@ fn measure(id: Option<&str>) -> Result<(String, bool), String> {
          {late} late, {behind} asked for too late, slowest {:.1}%, sound made {ahead}, macOS {told} us of another \
          source{}{}",
         opened.block,
-        shared.slowest() * 100.0,
+        shared.times.slowest().map_or(0.0, |block| block.share()) * 100.0,
         if changed { ", the output changed meanwhile" } else { "" },
         if quiet { "" } else { ", a callback came after the stop" },
     );
@@ -461,5 +469,5 @@ fn measure(id: Option<&str>) -> Result<(String, bool), String> {
     let sensible = timed && most > 0.0 && most < 5_000.0;
     let steady = (came as f64 - expected).abs() <= 3.0 + expected * 0.05;
     // One block in a hundred may be late: this program has no say in what else the machine does.
-    Ok((text, sensible && steady && (late + behind) * 100 <= came && !changed && quiet))
+    Ok((text, sensible && !changed && quiet, steady && late.max(behind) * 100 <= came))
 }

@@ -1,10 +1,10 @@
 # Where we are
 
-**Now: chapter 3, The music library.** Updated 2026-12-25.
+**Now: chapter 3, The music library.** Updated 2026-12-26.
 
 ## Next step
 
-Finish the [new Mac app layout](DECISIONS.md#decided). Once it supports making and exporting playlists, [try a playlist](chapters/03-the-music-library/README.md#try-a-playlist) with familiar tracks.
+The owner [tries a playlist](chapters/03-the-music-library/README.md#try-a-playlist) with familiar tracks in the [new Mac app](mac/README.md#try-it).
 
 ## Waiting for the owner
 
@@ -15,7 +15,7 @@ Finish the [new Mac app layout](DECISIONS.md#decided). Once it supports making a
 
 - Chapter 2 passed the [30-minute Mac test](chapters/02-the-sound-engine/README.md#the-30-minute-test).
 - **All finished programs are now in `main`.** A playlist goes the whole way in one version: made in the Mac app, exported, found on the player's screen, played. Everything below was tested with pretended hands, sticks, sound cards and songs. The full playlist test still needs real music. This version never ran on a real Raspberry Pi, a real button board or a real stick.
-- [The Mac app](mac/README.md) is getting its [new layout](DECISIONS.md#decided). New songs are ready first, and the AI model works [afterwards](mac/README.md#two-passes). It has [playlists and covers](mac/README.md#playlists-and-covers), a [large waveform that moves](mac/README.md#looking-listening-and-correcting), an [export into a folder](mac/README.md#test-export), and a trial with [two decks and the mixer](mac/README.md#mix). In Mix, a lost sound output now stays silent until you choose one, so the headphones mix doesn't move to the speakers by itself ([what it can't see](mac/README.md#when-an-output-changes)). In the song list, a drag on a waveform still moves the first beat, which the owner wants to stop.
+- [The Mac app](mac/README.md) has its [new window](mac/window/README.md): two decks on top, the music below, and a sidebar over the full height. Playlists, the copy to a stick, the mixer and the effects are in it, and it [asks nobody to check beats](DECISIONS.md#decided). A lost sound output stays silent until you choose one ([what it can't see](mac/README.md#when-an-output-changes)). It ran on Macs of GitHub only. The owner hasn't tried this version yet.
 - **The player was compared with the version 1 list and the manual of the CDJ-3000, and repaired.** On a paused track, the edge of the wheel [moves the track](screen/SPEC.md#the-button-board), so a cue point gets exactly on the kick. The screen [says why](screen/SPEC.md#when-something-goes-wrong) a song doesn't come. All players load songs [in the same way](engine/play/README.md#how-soon-a-song-can-play). Only tested with pretended hands, sticks and sound cards.
 - Two things of version 1 are still missing on the player: opening the song list without a keyboard, and moving beat lines that lie beside the kick by less than a beat.
 - [The screen of the player](screen/README.md), ahead of chapter 4: the approved design with the engine behind it. [The button board](board/README.md) and its program, ahead of chapters 6 and 7, [drive that screen](screen/README.md#with-the-button-board). A raw track now gets its beats [also when the finder isn't sure](screen/SPEC.md#loading-and-what-is-on-the-deck). A second program, [`wheel-check`](screen/wheel/README.md), waits for the first real wheel.

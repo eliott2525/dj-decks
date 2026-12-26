@@ -1,0 +1,46 @@
+name: Playlists on a Mac
+# playlist-check/RUN/... takes the app of that earlier run and makes playlists in it with a mouse. playlist-check/window/...
+# tries only the window.
+on:
+  push:
+    branches: ['playlist-check/**']
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: playlist-check-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  # The real window with a pretend program, on a Mac that is free at once. It can't start the app itself.
+  window:
+    if: ${{ startsWith(github.ref, 'refs/heads/playlist-check/window/') }}
+    runs-on: macos-26-intel
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+      - run: bash mac/tests/edge_on_a_mac.sh "$RUNNER_TEMP/pictures"
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: Window-pictures
+          path: ${{ runner.temp }}/pictures
+          retention-days: 7
+  mac:
+    if: ${{ !startsWith(github.ref, 'refs/heads/playlist-check/window/') }}
+    runs-on: macos-26
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v5
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          run=$(cut -d/ -f2 <<< "$GITHUB_REF_NAME")
+          gh run download "$run" -n Decks-Apple-Silicon -D "$RUNNER_TEMP/app"
+          cd "$RUNNER_TEMP/app" && shasum -a 256 Decks.zip && unzip -q Decks.zip
+      - run: mac/tests/playlist_on_a_mac.sh "$RUNNER_TEMP/app/Decks.app" "$RUNNER_TEMP/pictures"
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: Playlist-pictures
+          path: ${{ runner.temp }}/pictures
+          retention-days: 7

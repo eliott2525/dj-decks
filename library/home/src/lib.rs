@@ -7,6 +7,7 @@ mod busy;
 mod corrections;
 mod home;
 mod lists;
+mod missing;
 mod playlists;
 mod prepare;
 mod restore;
@@ -68,6 +69,8 @@ pub struct Scan {
     pub missing: Vec<(PathBuf, String)>,
     /// `stop` became true before every file was read. What was read is kept, and the next look goes on.
     pub stopped: bool,
+    /// The library isn't the same as before.
+    pub changed: bool,
 }
 
 /// How a run of the analyses went.
