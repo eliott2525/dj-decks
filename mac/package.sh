@@ -11,6 +11,10 @@ bundle="$work/Decks.app/Contents"
 mkdir -p "$bundle/MacOS" "$bundle/Resources/ui"
 install -m 755 "$exe" "$bundle/MacOS/Decks"
 cp native/Info.plist "$bundle"
+# "About Decks" says when this version was made, so that nobody has to guess which one is open.
+build=$(TZ=UTC git log -1 --format=%cd --date=format-local:%Y%m%d.%H%M 2>/dev/null || true)
+[[ -z $build ]] || sed -i.bak "/<key>CFBundleVersion</s|<string>.*</string>|<string>$build</string>|" "$bundle/Info.plist"
+rm -f "$bundle/Info.plist.bak"
 cp native/Decks.icns ../LICENSE ../engine/bar-finder/beat_this-LICENSE.txt "$bundle/Resources/"
 cp -L "$page"/*.html "$page"/*.css "$page"/*.js "$bundle/Resources/ui/"
 model="$bundle/Resources/beat_this.onnx"
