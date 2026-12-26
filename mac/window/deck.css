@@ -55,7 +55,7 @@
    narrow one the title is worth more than the key and the cover. */
 @container (max-width: 1300px) { .usual .wide { display: none } }
 @container (max-width: 1060px) {
-  .two .usual { flex-wrap: wrap; gap: 4px 6px; width: 222px } .two .usual .set:not(.pair) { order: -1 } .two .facts { gap: 14px }
+  .two .usual { flex-wrap: wrap; gap: 4px 6px; width: 17.1em } .two .usual .set:not(.pair) { order: -1 } .two .facts { gap: 14px }
   :is(.one, .two) .facts.repairing { display: none } :is(.one, .two) .tools.repairing { grid-column: 4 / 6 }
 }
 @container (max-width: 960px) { .art.repairing { display: none } :is(.one, .two) .name.repairing { grid-column: 2 / 4 } }

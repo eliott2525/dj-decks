@@ -672,9 +672,20 @@ app.part('deck', () => {
   /* ---------- what changes ---------- */
 
   const drawAll = () => { for (const side of sides) side.draw() }
-  // An empty deck is only a line. It grows when its song is there, and not before: one that doesn't come moves nothing.
-  const room = () => app.decks.forEach((on, deck) => document.getElementById('decks').classList.toggle('no-' + 'ab'[deck], !on))
-  app.on('loading', deck => sides[deck].loading())
+  // An empty deck is only a line. It grows at the press that brings its song. At the answer it would move the list later,
+  // under a hand that is already on the next song.
+  const box = document.getElementById('decks'), list = document.getElementById('list')
+  function room() {
+    const empty = app.decks.map((on, deck) => !on && !app.loading[deck])
+    if (empty.every((is, deck) => box.classList.contains('no-' + 'ab'[deck]) === is)) return
+    const row = document.getElementById(list.getAttribute('aria-activedescendant')), before = box.offsetHeight
+    const y = row ? row.getBoundingClientRect().top - list.getBoundingClientRect().top : -1, seen = y >= 0 && y < list.clientHeight
+    empty.forEach((is, deck) => box.classList.toggle('no-' + 'ab'[deck], is))
+    // The chosen song stays at its place in the window. One that the decks would cover goes down with the list.
+    const grown = box.offsetHeight - before
+    if (seen && grown) list.scrollTop += y >= grown ? grown : y + row.offsetHeight > list.clientHeight ? y : 0
+  }
+  app.on('loading', deck => { room(); sides[deck].loading() })
   app.on('stale', drawAll)
   app.on('decks', () => { room(); for (const side of sides) side.change() })
   app.on('state', asked => { for (const side of sides) side.state(asked) })
