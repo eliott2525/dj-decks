@@ -415,13 +415,13 @@ app.part('side', () => {
   lists.addEventListener('scroll', shut)
 
   lists.onclick = event => {
-    const key = listOf(event.target), item = event.target.closest('.item')
-    if (event.target.closest('.more')) {
-      const { left, bottom } = event.target.closest('.more').getBoundingClientRect()
+    // The whole page has the class `more` too while the line of the effects is open.
+    const key = listOf(event.target), item = event.target.closest('.item'), more = event.target.closest('#own .more')
+    if (more) {
+      const { left, bottom } = more.getBoundingClientRect()
       options(key, left, bottom + 4)
     } else if (!item) return
-    // A hand has begun one with its press already. A key and a screen reader only click.
-    else if (item === fresh) { if (!naming) make() }
+    else if (item === fresh) make()
     else if (item === gone) {
       gone.setAttribute('aria-expanded', gone.getAttribute('aria-expanded') !== 'true')
       draw()
@@ -434,22 +434,12 @@ app.part('side', () => {
   lists.onmousedown = event => { if (event.target.closest('button') || thrown.contains(event.target)) event.preventDefault() }
   lists.ondblclick = event => { if (own.contains(event.target) && event.target.closest('.item')) rename(listOf(event.target)) }
   lists.addEventListener('contextmenu', event => {
-    const row = event.target.closest('.pl'), { clientX: x, clientY: y } = event
     if (!own.contains(event.target) || event.target.matches('input')) return
-    const { left, right } = own.getBoundingClientRect()
-    // A Mac can send this by itself, with the corner of the window as its place. No hand is on a playlist then, so there is
-    // no menu. A name that is being typed goes on, and if even the press on "New playlist" got lost, one begins now.
-    if (!row || x < left || x > right || !hit(row, y)) {
-      if (!naming && fresh.matches(':hover')) make()
-      return
-    }
     finish(true)
-    options(listOf(row), x, y)
+    options(listOf(event.target), event.clientX, event.clientY)
   })
   lists.onpointerdown = event => {
     const item = event.target.closest('.item')
-    // At the press, and not at the click: on the owner's Mac the click after it never came, and a stray menu did.
-    if (item === fresh) return make()
     if (item && own.contains(item)) app.carry(event, { list: listOf(item), label: get(listOf(item))?.name ?? '' })
   }
   lists.addEventListener('focusin', event => { if (event.target.matches('.item')) stop(event.target) })
