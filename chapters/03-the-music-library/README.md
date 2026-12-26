@@ -12,7 +12,7 @@ The track plays at 120 beats per minute (BPM). That puts the kicks half a second
 
 ## Try a playlist
 
-This test waits for the [redesigned Mac app](../../DECISIONS.md#decided). Make a short playlist of familiar tracks and export it to a folder. The folder takes the place of a USB stick for this first test.
+The [redesigned Mac app](../../mac/README.md#try-it) is ready for this. Make a short playlist of familiar tracks. Choose **Copy to a stick**, then **Choose a folder instead…**. The folder takes the place of a USB stick for this first test.
 
 Open the folder in [Deck Screen](../../screen/README.md). Check that the tracks appear in the order you chose and that each one plays.
 

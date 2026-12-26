@@ -154,6 +154,7 @@ One line per choice. If we change our mind, the old line moves to "Replaced" wit
 | 2026-12-26 | The Mac app never asks the owner to check a beat, a first beat or a key. The list only marks a song that can't play well: a missing, cut short or damaged file, or a failed analysis. Who hears a wrong line corrects it with **Grid** | The owner found questions such as "Look on a deck" and "It's right" on every song senseless. In rekordbox you also correct only what you hear |
 | 2026-12-26 | In the Mac app, Delete works only on songs, and the space bar never presses the last button again | A newcomer's test deleted a whole playlist with one key, and opened dialogs with the space bar. A playlist is deleted in its own menu |
 | 2026-12-26 | The checks of Decks on a Mac run on macOS 26 only | The owner has no need for macOS 15. Free Macs are scarce at GitHub, so each check now waits for one and not for two |
+| 2026-12-26 | The redesigned Mac app is accepted: the new window, with playlists, folders, two decks and the mixer | The owner tried it on their Mac: "really good". They gave no count of late sound blocks |
 
 ## Still open
 
