@@ -188,6 +188,17 @@ keys "Last"
 code $RETURN
 check "New playlist in the sidebar once more, after the menus" "Last"
 
+echo "== With the line of the effects open"
+press "Effects"
+if reads "Reverb" 5; then result "the effects are open" yes; else shot no-effects; result "the effects are open" NO; fi
+press "New playlist"
+shot typing-with-effects
+keys "Wet"
+code $RETURN
+check "New playlist in the sidebar with the effects open" "Wet"
+press "All music"
+if reads "3 songs" 5; then result "All music opens with the effects open" yes; else shot all-with-effects; result "All music opens with the effects open" NO; fi
+
 script 'tell application "Decks" to quit' > /dev/null
 sleep 4
 echo "After quitting: $(saved)"

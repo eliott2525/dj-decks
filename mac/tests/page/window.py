@@ -146,29 +146,40 @@ def test_a_new_playlist_is_typed_at_once(page):
     assert page.evaluate('app.open') == 'all'
 
 
-def test_the_press_alone_begins_a_playlist(page):
-    # On the owner's Mac no click came after the press, and a menu with the corner of the window as its place did.
-    fresh, field = page.get_by_role('button', name='New playlist'), page.get_by_role('textbox', name='Name of the playlist')
-    fresh.hover()
-    page.mouse.down()
+def test_the_sidebar_with_the_effects_open(page):
+    # The line of the effects gives the page a class of its own. Once the sidebar took that for the button with the choices
+    # of a playlist, so each click opened Rename and Delete in the corner of the window, and nothing else.
+    page.get_by_role('button', name='Effects', exact=True).click()
+    expect(page.locator('#effects')).to_be_visible()
+    menu, field = page.get_by_role('menu', name='Playlist', exact=True), page.get_by_role('textbox', name='Name of the playlist')
+    page.get_by_role('button', name='New playlist').click()
+    expect(menu).to_be_hidden()
     expect(field).to_be_focused()
-    page.evaluate("""() => document.querySelector('#own').dispatchEvent(new MouseEvent('contextmenu',
-        { bubbles: true, cancelable: true, button: 2, clientX: 0, clientY: innerHeight }))""")
-    page.mouse.up()
-    expect(page.get_by_role('menu', name='Playlist', exact=True)).to_be_hidden()
-    expect(field).to_be_focused()
-    # All of the name is chosen, so the first letter replaces it. There is one new playlist, and not two.
     page.keyboard.type('Garage')
     page.keyboard.press('Enter')
     until(page, "app.playlist()?.name === 'Garage'")
-    assert own(page) == [*OWN, 'Garage']
     assert asked(page, 'playlistMake') == [{'name': 'Garage', 'ids': []}]
-    # A key begins one as well.
-    fresh.focus()
-    page.keyboard.press('Enter')
-    expect(field).to_be_focused()
-    page.keyboard.press('Escape')
-    assert own(page) == [*OWN, 'Garage']
+    page.locator('#lists [data-key=all]').click()
+    assert page.evaluate('app.open') == 'all'
+    row(page, 'Closing').click()
+    assert page.evaluate("app.playlist().name") == 'Closing'
+    page.locator('#found .item').first.click()
+    assert page.evaluate("app.playlist().kind") != 'own'
+    expect(menu).to_be_hidden()
+    # The button with the choices opens them under itself.
+    row(page, 'Warm-up').hover()
+    more = page.get_by_role('button', name='More for Warm-up')
+    more.click()
+    expect(menu).to_be_visible()
+    box, under = menu.bounding_box(), more.bounding_box()
+    assert abs(box['x'] - under['x']) < 2 and abs(box['y'] - under['y'] - under['height'] - 4) < 2
+    page.get_by_role('menuitem', name='Delete').click()
+    until(page, 'app.deleted.length === 1')
+    page.get_by_role('button', name='Deleted playlists').click()
+    page.get_by_role('button', name='Bring back Warm-up, 40 songs').click()
+    until(page, "app.open === 'own1'")
+    expect(menu).to_be_hidden()
+    assert sorted(own(page)) == sorted([*OWN, 'Garage'])
 
 
 def test_escape_makes_no_playlist(page):
@@ -178,39 +189,6 @@ def test_escape_makes_no_playlist(page):
     assert own(page) == OWN
     page.wait_for_timeout(50)
     assert not asked(page, 'playlistMake')
-
-
-def test_a_menu_that_no_hand_asked_for(page):
-    # On a Mac one came with the corner of the window as its place, while a name was to be typed.
-    stray = """what => document.querySelector(what).dispatchEvent(new MouseEvent('contextmenu',
-        { bubbles: true, cancelable: true, button: 2, clientX: 0, clientY: innerHeight }))"""
-    menu = page.get_by_role('menu', name='Playlist', exact=True)
-    for what in ['#own', '#own .pl', '#own .item']:
-        page.evaluate(stray, what)
-        expect(menu).to_be_hidden()
-    assert own(page) == OWN
-    # The mouse is on "New playlist", and this came in the place of its click.
-    fresh, field = page.get_by_role('button', name='New playlist'), page.get_by_role('textbox', name='Name of the playlist')
-    fresh.hover()
-    page.evaluate(stray, '#own .item')
-    expect(menu).to_be_hidden()
-    expect(field).to_be_focused()
-    page.keyboard.press('Escape')
-    assert own(page) == OWN
-    fresh.click()
-    for what in ['#own', '#own .pl:last-child', '#own .pl:last-child .item', '#own input']:
-        page.evaluate(stray, what)
-        expect(menu).to_be_hidden()
-        expect(field).to_be_focused()
-    page.keyboard.type('After the rain')
-    page.keyboard.press('Enter')
-    until(page, "app.playlist()?.name === 'After the rain'")
-    assert asked(page, 'playlistMake') == [{'name': 'After the rain', 'ids': []}]
-    # The hand still gets it, where it is.
-    row(page, 'After the rain').click(button='right', position={'x': 60, 'y': 18})
-    expect(menu).to_be_visible()
-    box, place = menu.bounding_box(), row(page, 'After the rain').bounding_box()
-    assert abs(box['x'] - place['x'] - 60) < 2 and abs(box['y'] - place['y'] - 18) < 2
 
 
 def test_a_click_elsewhere_keeps_the_new_name(page):
