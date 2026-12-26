@@ -68,7 +68,9 @@ async def test_the_hands_and_words_of_the_mac(s):
     }''')
     await s.until('app.playlists.some(one => one.name.startsWith("recent now=") && one.name.split(",").length === 20)')
     now = await s.page.evaluate('Date.now() / 1000')
-    await s.page.wait_for_timeout(1500)
+    # A busy machine writes them later. `until` gives up when they have really stopped.
+    await s.until(f'''["recent", "lates"].every(line => app.playlists.some(one => one.name.startsWith(line + " ")
+        && +one.name.match(/now=([\\d.]+)/)?.[1] >= {now}))''')
     gaps, recent = page(await s.page.evaluate('app.playlists.map(one => one.name)'), since=now)
     print(f'        {len(gaps)} gaps in the lines, and {len(recent)} looks')
     assert len([gap for gap in gaps if gap['ms'] == 12.34]) == 30 and len(recent) == 20
