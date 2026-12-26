@@ -26,7 +26,7 @@ Playlists of folders and M3U files follow your files, so you can't change them h
 
 The covers come out of the music files. Decks keeps a small copy of each one beside the library, up to 400 MB in all, so it unpacks a cover only once. When a music file changes, its cover is read again. JPEG and PNG pictures work, up to 16 MB and 6000 pixels on a side. While a disk isn't connected, its tracks show no cover.
 
-[This test](tests/playlists.py) sorts silent tracks in the real page with the real program, while the AI model works. Then it kills the program, and looks for the same order and covers. It passes in WebKit and Chromium on Linux. Nobody has tried it on a Mac or with real music yet.
+[This test](tests/playlists.py) sorts silent tracks in the real page with the real program, while the AI model works. Then it kills the program, and looks for the same order and covers. It passes in WebKit and Chromium on Linux. [Another one](tests/playlist_on_a_mac.sh) does it with a real mouse in the app on a Mac of GitHub, also with the effects open. Nobody has tried it with real music yet.
 
 Times on a busy server, usually: in a library of 50,000 made-up songs with 100 playlists, 23 ms to save a moved song and 98 ms to read all playlists again (`cargo run --release -p decks-home --example sorting` in `library/`). A cover takes 9 ms with 600 pixels on a side, 36 ms with 1400, and 107 ms with 3000.
 
@@ -48,16 +48,20 @@ Measured on 2026-12-24 with 32 made-up tracks of 5 to 7 minutes, half MP3 and ha
 
 The Mac is a virtual one at GitHub, an Apple M1 with 3 cores, so 2 songs at once. The Linux machine has 4 cores, so 3 at once. With 11 at once, on a Linux server, the quick pass took up to 1.2 GB of memory. Nobody has timed the new version on a real Mac yet. To do it, run `cargo run --release --example speed -- MODEL FOLDER` in this folder.
 
-## Test export
+## Copy to a stick
 
-**Test export…** copies tracks into a folder on this Mac, arranged as on a USB drive, with their beats, keys and your corrections. It is there to try the player before anyone writes to a real stick.
+**Copy to a stick**, at the foot of the sidebar, puts your music on a USB drive for the player, with its beats, keys, playlists and your corrections.
 
-1. Prepare a small folder and correct a beat. Choose **Test export…**.
-2. Choose all music, or one playlist or more. Your own playlists keep your order. The window shows how many tracks and bytes that is, and which tracks stay out because their file is gone or has changed.
-3. **Choose where…** opens the Mac's folder panel. The window then shows the name of the new folder: `Decks test`, or `Decks test 2` when that exists.
-   Or choose an earlier export, such as `Decks test` itself. Then the window shows how many tracks are new, how many stay, and which tracks and playlists will be removed.
-4. **Create folder** or **Update** starts. You can go on working and cancel at the bottom of the window. The AI model stops for the export and goes on by itself afterwards. While Decks prepares new songs, the export has to wait. After a cancel, an error or a power cut, a new folder isn't there at all, and an earlier export still has everything it had. [How that works](../library/SPEC.md) is rule S10a.
-5. Search and play the copy with [`deck-play`](../engine/play/README.md#a-stick-from-the-mac). It has no sound output on a Mac yet, so it writes what it plays into a sound file. This plays 8 seconds, and then loops 4 beats that begin on your grid:
+1. Put the stick in and choose **Copy to a stick**. Nothing starts yet.
+2. Tick **All music**, or one playlist or more. Your own playlists keep their order. The window shows how much that is, which songs stay out because their file is gone or has changed, and which songs go off the stick.
+3. **Copy** starts. Close the window and play on: the sidebar shows how far it is, and says when the stick is ready.
+4. When the stick is pulled out too early, put it in again and choose **Continue**.
+
+**Choose a folder instead…** makes the same copy in a folder on this Mac, to try the player without a stick. A new folder isn't there at all after a cancel, an error or a power cut, and an earlier copy still has everything it had. [How that works](../library/SPEC.md) is rule S10a.
+
+To try such a folder:
+
+1. Search and play it with [`deck-play`](../engine/play/README.md#a-stick-from-the-mac). It has no sound output on a Mac yet, so it writes what it plays into a sound file. This plays 8 seconds, and then loops 4 beats that begin on your grid:
 
 ```sh
 cd engine
@@ -68,7 +72,7 @@ printf '0 play\n8 loop 4\n24 end\n' |
 afplay ~/Desktop/heard.wav
 ```
 
-6. Or open it in [the screen of the player](../screen/README.md), which finds the same playlists and plays through the sound output of the Mac:
+2. Or open it in [the screen of the player](../screen/README.md), which finds the same playlists and plays through the sound output of the Mac:
 
 ```sh
 cd screen
@@ -77,7 +81,7 @@ cargo run --release -p deck-screen -- --stick "$HOME/Decks tests/Decks test"
 
 Close the player before you update that folder, and open it again afterwards. While it is open, it doesn't notice that the folder has changed.
 
-What it can't do to your files:
+What a copy to a folder can't do to your files:
 
 - It makes one new folder and touches nothing beside it. An update only changes the earlier export that you chose: copies of tracks and playlists that you didn't choose this time leave it, and the window names them before you say yes. When the newest list in that export is damaged, it can't name all of them, and says so. What a player had corrected in it comes to this Mac. Your music is only read.
 - It works on the Mac's own disk only. A USB drive, another disk, a disk image and a network disk are refused. So are your music folders, where the copies would come back as new music, and folders that go to iCloud or to another cloud that macOS manages. Decks doesn't notice a program that copies a folder in its own way, so choose a folder that no other program watches.
@@ -93,22 +97,21 @@ What it can't do to your files:
 
 ## Mix
 
-A trial of two decks in the same window. It is there to try one transition with your own prepared tracks, and it decides nothing about the standalone player. The decks are the [engine](../engine/SPEC.md) and the sound is the [mixer](../mixer/SPEC.md), not a copy of them. Prepare stays as it is: your search, filter and place in the list are the same when you come back, and a correction made there reaches a loaded deck.
+Two decks stand above your music, to try a transition with your own songs. They decide nothing about the standalone player. The decks are the [engine](../engine/SPEC.md) and the sound is the [mixer](../mixer/SPEC.md), not a copy of them.
 
-1. Prepare two tracks with a beat grid. Turn the volume of the Mac down. Choose **Mix**.
-2. Press **A** on the row of the first track and **B** on the row of the second. Each deck waits on the first beat.
-3. Play deck A. You hear the room: what an audience would hear.
-4. Press **Match tempo** on deck B. Now both have the same tempo.
-5. Turn **Cue/Room** to the middle, to hear both decks. Press the headphone button **Cue B** in the mixer. With **Room** chosen you can't hear it yet. Choose **Headphones mix**. Decks asks once if only your headphones play this output, because everyone on it hears that mix.
-6. Start deck B on a beat of deck A. Hold **−** or **+** until the beat lines stand above each other. When they are far apart, pause deck B, press its **Cue** and start again: that is faster. Go back to **Room**.
-7. Raise the fader of deck B, turn the low of deck A down, then lower the fader of deck A. Pause deck A, turn its low back to the middle, and load the next track.
-8. Tell us about clicks, the feel of Play and Cue, and anything that you looked for and didn't find.
+1. Turn the volume of the Mac down. Point at a song and press **A**, and at the next one and press **B**. Each deck waits on the first beat.
+2. Play deck A. You hear what an audience would hear.
+3. Press **Match tempo** on deck B. Now both have the same tempo.
+4. Press the headphone button of deck B in the mixer. Then open the sound output in the mixer and choose **Headphones mix**. Decks asks once if only your headphones play this output, because everyone on it hears that mix.
+5. Start deck B on a beat of deck A. Hold **−** or **+** until the beat lines stand above each other. Go back to **Master only**.
+6. Raise the volume of deck B, turn the low of deck A down, then lower its volume. Pause deck A, turn its low back to the middle, and load the next song.
+7. **Effects** opens one line: choose the effect and the channel, set the time and the level, and press the one button that turns it on and off.
 
 What you hear depends on the output:
 
-- One pair of headphones or speakers has one sound for everybody. **Room** is the start. **Headphones mix** and **Split** (cue left, room right) replace it for everyone on that output, and the window says so all the time.
-- **Separate outputs** needs a sound card with four outputs: the room on 1 and 2, the headphones on 3 and 4. An Aggregate Device from Audio MIDI Setup also counts as one, but nobody has tried that.
-- With four outputs or more, 1 and 2 always play the room, so only **Room** and **Separate outputs** can be chosen there. Speakers that macOS calls speakers never get the headphones mix. On a device from Audio MIDI Setup that is made of several others, **Headphones mix** and **Split** can't be chosen.
+- One pair of headphones or speakers has one sound for everybody. **Master only** is the start. **Headphones mix** and **Split** (left ear the headphones, right ear the master) replace it for everyone on that output, and the window says so all the time.
+- **Separate outputs** needs a sound card with four outputs: the master on 1 and 2, the headphones on 3 and 4. An Aggregate Device from Audio MIDI Setup also counts as one, but nobody has tried that.
+- With four outputs or more, 1 and 2 always play the master, so only **Master only** and **Separate outputs** can be chosen there. Speakers that macOS calls speakers never get the headphones mix. On a device from Audio MIDI Setup that is made of several others, **Headphones mix** and **Split** can't be chosen.
 - A headset in a call runs at 16 kHz. Decks refuses it and stays on the output before.
 
 ### When an output changes
@@ -118,9 +121,9 @@ This is a proposal. The owner hasn't tried it.
 | What happens | What Decks does |
 |---|---|
 | The output is gone, was gone for a moment, plays on another socket, or has another number of channels | Silent as soon as Decks knows it. Both decks pause. No output opens until you choose one, also when the same one comes back. |
-| You choose an output | It starts with **Room**, without Cue. Until Decks has seen that it is the one you chose, it is silent. |
+| You choose an output | It starts with **Master only**, without Cue. Until Decks has seen that it is the one you chose, it is silent. |
 | The Mac takes another output, for example new headphones | Decks stays where it is. It tells you once, unless you chose the output yourself. |
-| The same output runs at another rate, or stops asking for sound | Decks opens it again by itself. **Room** and **Separate outputs** go on. **Headphones mix** and **Split** go back to **Room**. |
+| The same output runs at another rate, or stops asking for sound | Decks opens it again by itself. **Master only** and **Separate outputs** go on. **Headphones mix** and **Split** go back to **Master only**. |
 | The Mac slept | Decks goes on, with the room in place of **Headphones mix** and **Split**. |
 
 This prints what came out of each pretend output in 13 such stories, with two decks that differ only in the cued track. The last story breaks the rule on purpose, to show that the measurement sees a leak:
@@ -129,17 +132,17 @@ This prints what came out of each pretend output in 13 such stories, with two de
 cargo test --locked pull_the_cable -- --nocapture
 ```
 
-**What Decks can't see.** Go back to **Room** before you pull a cable or plug something in.
+**What Decks can't see.** Go back to **Master only** before you pull a cable or plug something in.
 
-- **A change that nobody tells.** Some sound cards switch from their headphone socket to their speakers by themselves, and stay the same output for macOS. When macOS says that it happened, Decks is silent from the next block on. When macOS only shows it, Decks sees it within about 150 ms while the headphones mix goes out, and within about 600 ms while it doesn't. When nothing shows it, the speakers play the headphones mix until you choose **Room**.
+- **A change that nobody tells.** Some sound cards switch from their headphone socket to their speakers by themselves, and stay the same output for macOS. When macOS says that it happened, Decks is silent from the next block on. When macOS only shows it, Decks sees it within about 150 ms while the headphones mix goes out, and within about 600 ms while it doesn't. When nothing shows it, the speakers play the headphones mix until you choose **Master only**.
 - **What is on the cable.** Loudspeakers on a headphone socket, a splitter with headphones and loudspeakers, and a Bluetooth or USB device that is a loudspeaker all look like any other output. That is why Decks asks.
 - **What is on outputs 3 and 4.** On an amplifier for films they are loudspeakers. When a device that is made of several others changes the order of its parts and keeps the number of channels, 3 and 4 can become other wires.
 - **What a sound card does inside.** Some play outputs 1 and 2 on the headphone socket too, or have a knob or a switch that mixes 3 and 4 into the main outputs. Decks sends the right numbers, and the card can still mix them. Listen to each output before anyone else does.
-- **The preview in Prepare.** It goes through the output of the Mac, and none of this guards it.
+- **The short listen in the song list.** While no deck plays, it goes through the output of the Mac, and none of this guards it.
 
 Nobody has tried any of this with real outputs. It was tested with pretend ones only, on Linux.
 
-Effects, filter, hot cues, sync and recording aren't in this view.
+Hot cues, sync and recording aren't in this window.
 
 If you hear nothing, run `Decks.app/Contents/MacOS/Decks --sound-check` in Terminal. It opens each output for two seconds, in silence, and shows what came back.
 
