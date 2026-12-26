@@ -1069,10 +1069,10 @@ async def by_hand(w, slow=0):
             await w.keys.press('Control+z')
             await expect('Undo after a playlist was deleted', lambda own, order: len(own.get(name) or []) == 3 and order == before)
         else:
-            if not await w.press('button', '^bring back ' + name, True):
+            if not await w.press('button', '^restore ' + name, True):
                 await w.press('button', '^deleted playlists', True)
                 await asyncio.sleep(.1)
-                await w.press('button', '^bring back ' + name, True)
+                await w.press('button', '^restore ' + name, True)
             await expect('a deleted playlist was brought back', lambda own, _: len(own.get(name) or []) == 3)
     before = [one['name'] for one in await w.own()]
     first, last = await place(before[0]), await place(before[-1])
@@ -1461,7 +1461,7 @@ async def copying(run, case):
             # The way back: straight from the sidebar, or through the words about the copy that broke.
             if await w.press('button', '^show$', True):
                 await asyncio.sleep(.1)
-                await w.press('button', '^(go on|look again)$', True)
+                await w.press('button', '^(continue|try again)$', True)
                 for _ in range(40):
                     if await w.sent(since, 'exportStart'):
                         break

@@ -13,7 +13,7 @@
 #drop p { padding: 12px 20px; background: #29292c; color: #fff; border-radius: 13px; font-size: 15px; font-weight: 600 }
 
 /* The folders, the songs without a file, and one song. The top stays where it is when a row comes or goes. */
-.have { --top: max(40px, 13vh); width: 560px; margin-top: var(--top); max-height: calc(100vh - 40px - var(--top)) } .have:focus-visible { outline: none } #info { width: 420px }
+.have { --top: max(40px, 13vh); width: 560px; margin-top: var(--top); max-height: calc(100vh - 40px - var(--top)) } .have:focus-visible { outline: none } #songInfo { width: 420px }
 .have > .body { flex: 0 1 auto; gap: 0; overscroll-behavior: contain }
 .have .entry { gap: 12px; min-height: 60px; padding: 6px 0 } .have .entry button { flex: none } .have .entry button + button { margin-left: -4px }
 .have .entry b { display: block; font-weight: 600 } .have .entry small { display: block; font-size: 12px; line-height: 16px; white-space: pre-line; overflow-wrap: anywhere; font-weight: 400; color: var(--soft) }
@@ -27,5 +27,5 @@
 .have > footer > p { display: flex; align-items: center; gap: 8px; min-width: 0; overflow-wrap: anywhere } .dialog.have > footer p button { height: 24px; padding: 0 9px }
 
 /* One song: its cover, and what is known under it. Its name is there once, and a screen reader has it as the title too. */
-#info > header { position: absolute; opacity: 0; pointer-events: none } #info > .body { padding-top: 22px } #info .entry { padding: 0 0 14px } #info .cover { width: 64px; height: 64px; border-radius: 12px } #info .entry b { font-size: 15px; letter-spacing: -.01em }
+#songInfo > header { position: absolute; opacity: 0; pointer-events: none } #songInfo > .body { padding-top: 22px } #songInfo .entry { padding: 0 0 14px } #songInfo .cover { width: 64px; height: 64px; border-radius: 12px } #songInfo .entry b { font-size: 15px; letter-spacing: -.01em }
 .fact-of { display: grid; grid-template-columns: 64px minmax(0, 1fr); align-items: center; min-height: 36px } .fact-of > span { color: var(--soft) } .fact-of > div { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; font-weight: 500; overflow-wrap: anywhere } .fact-of small { font-size: 12px; font-weight: 400; color: var(--soft) } .fact-of small:empty { display: none } .fact-of:has(button + button) { align-items: start } .fact-of:has(button + button) > * { padding: 9px 0 } .fact-of > div:has(button + button) small { width: 100% }

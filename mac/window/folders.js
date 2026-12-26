@@ -510,7 +510,7 @@ app.part('folders', () => {
   const repair = (id, name = title(id)) => [button('Find…', 'find ' + id, () => find(id), `Find ${name}`),
     button('Remove', 'out ' + id, () => takeOut([id]), `Remove ${name}`)]
 
-  const absent = sheet('lost', () => [lost(), lost().map(one => app.songs.get(one.id).title)], () => {
+  const absent = sheet('absentSongs', () => [lost(), lost().map(one => app.songs.get(one.id).title)], () => {
     const all = lost(), n = all.length
     // One row for each folder that they were in. Whoever finds one of its songs finds them all.
     const parts = groups(all, one => one.places.length ? around(one.places[0]) : '').flatMap(([place, group]) => {
@@ -592,7 +592,7 @@ app.part('folders', () => {
     ...unusable(troubles.filter(one => inside(one.place, place)), place)]
   }
 
-  const places = sheet('places', () => [music, troubles, app.model, music.files.map(({ id }) => app.songs.get(id)?.title)], () => {
+  const places = sheet('musicFolders', () => [music, troubles, app.model, music.files.map(({ id }) => app.songs.get(id)?.title)], () => {
     const parts = music.folders.flatMap(folder)
     const alone = music.files.filter(({ id }) => app.songs.has(id))
     if (alone.length) {
@@ -652,7 +652,7 @@ app.part('folders', () => {
 
   let shown = null
   const song = () => app.songs.get(shown)
-  const info = sheet('info', () => [song(), music.missing.find(one => one.id === shown)], () => {
+  const info = sheet('songInfo', () => [song(), music.missing.find(one => one.id === shown)], () => {
     const { id, title, artist, album, seconds, key, keyEdited, grid, gridEdited, available, waiting, review, issues } = song()
     const at = music.missing.find(one => one.id === id), unready = waiting === 'analysis'
     const small = words => Object.assign(document.createElement('small'), { textContent: words })

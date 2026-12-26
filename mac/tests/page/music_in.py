@@ -30,7 +30,7 @@ def folders(page):
 def absent(page):
     """The songs without a file, from the line in the sidebar."""
     page.locator('#missing').click()
-    return page.locator('#lost')
+    return page.locator('#absentSongs')
 
 
 def no_file(page, n):
@@ -573,11 +573,11 @@ def test_the_keyboard_does_all_of_it(page):
     # The line about missing files goes with the last one, and the keys are on “Add music” then.
     page.locator('#missing').focus()
     page.keyboard.press('Enter')
-    expect(page.locator('#lost')).to_be_focused()
+    expect(page.locator('#absentSongs')).to_be_focused()
     page.evaluate("pretend.tracks[6].available = true; app.refresh()")
     no_file(page, 0)
     page.keyboard.press('Enter')
-    expect(page.locator('#lost')).to_be_hidden()
+    expect(page.locator('#absentSongs')).to_be_hidden()
     expect(add(page)).to_be_focused()
 
 
