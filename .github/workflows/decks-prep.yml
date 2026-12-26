@@ -299,8 +299,8 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     env:
-      # Everywhere else, package.sh chooses the page.
-      DECKS_PAGE: ${{ startsWith(github.ref, 'refs/heads/export-check/') && !contains(github.ref, '/old') && 'window' || '' }}
+      # The new window, except for a branch that asks for the old one.
+      DECKS_PAGE: ${{ startsWith(github.ref, 'refs/heads/export-check/') && contains(github.ref, '/old') && 'ui' || 'window' }}
     outputs:
       page: ${{ steps.pack.outputs.page }}
     steps:

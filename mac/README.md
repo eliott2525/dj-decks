@@ -4,27 +4,25 @@ Prepare tracks in a local window on Apple Silicon, macOS 13 or later. Decks shar
 
 ## Try it
 
-Download the **Decks-Apple-Silicon** artifact from a successful [Linux build](../.github/workflows/decks-prep.yml). Expand the archive, then open `Decks.zip` and double-click **Decks**. This test build has no Developer ID or notarization. If macOS blocks it, leave the security settings in place and use the local build below.
+The app opens [the new window](window/README.md): the sidebar on the left, two decks on top, the music below.
 
-1. Choose **Add folder** and pick a small folder of music you can use. Decks reads the files and saves each result in the [library on the Mac](../library/README.md#where-things-are). [First every song gets its BPM, beat lines, key and waveform](#two-passes), and you can use it at once. Cancel during analysis and choose **Rescan & resume**. After quitting, Decks goes on by itself.
-2. Open **To check**. Search by title, artist or album. Click a title to select its row. The red line marks the first beat of a bar. A dashed line means the bar is unknown. Drag the waveform to line up a different beat while staying in the list. Left and Right move by one beat. Hold Option for milliseconds.
-3. **Click any waveform** to open that track, or press Return on a selected row. Space plays or pauses. While it plays, the waveform moves and the playhead stands still. [Look around and click to seek](#looking-listening-and-correcting), then zoom in and check the attack against the beat lines. During playback press T on beat one to mark the nearest grid line as the start of a bar. **Loop 4 beats** repeats a bar from the marked beat. Set the first beat at the playhead, correct tempo or key, or create a missing grid by entering BPM.
-4. Edits save as you make them. Command-Z undoes the last correction or the last change of a playlist in this session. Reset a field to use the analyser's answer again. **Next to check** stays in the editor. Escape or the back arrow restores your place in the list. Checked rows stay in place until the next search or filter change.
-5. Quit, reopen and rescan. Check the same beat at the beginning and end of the track. Tell us where the grid first drifts off the kick.
+1. Choose **Add music** and pick a small folder of music you can use. [Every song gets its BPM, beat lines, key and waveform](#two-passes), and you can use it at once. After quitting, Decks goes on by itself. **Edit** next to **Folders** in the sidebar shows your music folders, and removes one or finds one that has moved. Your files stay on the disk.
+2. Search by title or artist, or click a column head to sort. A click on it again turns the order around.
+3. Point at a song and press **A** or **B** to put it on a deck, or drag it there. Space plays and pauses, C is Cue.
+4. Click or drag a waveform to move in the song. That never changes its beats.
+5. Decks doesn't ask you to check anything. When you hear that the beat lines are wrong, open **Grid** on the deck and move them. A wrong key is corrected in **Song info**, in the menu of a right click on the song. Command-Z takes a correction back.
 
-**USB preview** compares the entire Mac library with the selected drive. It lists proposed track additions and removals. It does not import, repair, write, eject or format anything. Review the [disconnect risk on FAT32](../library/README.md#your-first-evening-with-it) before using a stick.
+The list only marks a song when its file is missing, cut short or damaged, or when the analysis failed.
 
 ## Playlists and covers
 
-The window for this is as plain as possible, and it decides nothing about how the library will look. [The messages](BRIDGE.md#playlists) stay the same with another window.
-
-1. Choose **New playlist** and type its name.
-2. Go to **All music** and drag tracks by their title onto the playlist. Or select a track and choose **Add to playlist…** at the top right. A track that is there already stays where it is.
-3. Open the playlist. Drag a track to another place, or press Option with Up or Down. Backspace takes it out. The track stays in your library.
-4. Drag a playlist in the sidebar to put it before another one. Its name is a field at the top. **Deleted playlists…** brings one back.
+1. Choose **New playlist** in the sidebar, or press Command-N, and type its name.
+2. Drag songs onto the playlist, or press **+** on a song and choose the playlist.
+3. Open the playlist and drag a song to another place. Backspace removes it from the playlist. The song stays in your library.
+4. The **···** button of a playlist renames or deletes it. **Deleted playlists** in the sidebar brings one back.
 5. Command-Z takes back each of these steps.
 
-Playlists of folders and M3U files stand under **From your folders**. They follow your files, so you can't change them here. When a file is gone, its track keeps its place in your own playlist and says **File missing**.
+Playlists of folders and M3U files follow your files, so you can't change them here. When a file is gone, its song keeps its place in your own playlist and says **File is missing**.
 
 The covers come out of the music files. Decks keeps a small copy of each one beside the library, up to 400 MB in all, so it unpacks a cover only once. When a music file changes, its cover is read again. JPEG and PNG pictures work, up to 16 MB and 6000 pixels on a side. While a disk isn't connected, its tracks show no cover.
 
@@ -35,9 +33,9 @@ Times on a busy server, usually: in a library of 50,000 made-up songs with 100 p
 ## Two passes
 
 1. **The quick one.** Decks finds the BPM, the beat lines, the key and the waveform of all new songs, several at once. While a deck or the preview plays, it works on two at most.
-2. **The AI model.** Then it listens to the songs one by one, to find the first beat of the bar. A song on a deck or in the editor comes next. A line at the bottom left says how many are left, with **Stop** and **Go on**.
+2. **The AI model.** Then it listens to the songs one by one, to find the first beat of the bar. A song on a deck or in the editor comes next. The sidebar says how many are left.
 
-You can add a folder at any moment. The AI model waits until the new songs are ready, and then goes on. A song that only waits for the model isn't in **To check**. When the model is still not sure, it is. A deck takes the better beats without a jump: its place, cue point and loop stay. What you set by hand always wins.
+You can add a folder at any moment. The AI model waits until the new songs are ready, and then goes on. When the model isn't sure, Decks keeps its best answer and doesn't ask you. A deck takes the better beats without a jump: its place, cue point and loop stay. What you set by hand always wins.
 
 When a deck starts during the quick pass, each song that is being worked on first ends the step it is in. So for a moment there are still more than two.
 
@@ -161,17 +159,15 @@ Packaging fetches the same checksum-verified Beat This! model as the library. Se
 
 ## Looking, listening and correcting
 
-In the editor these are three things, and only the last one saves something.
+A waveform only moves you in the song. Only **Grid** changes the beat lines.
 
 | | How |
 |---|---|
-| Look | Drag the large waveform, or move two fingers to the side. Pinch to zoom: what is under the pointer stays there. With a mouse, hold Command and turn the wheel. The sound goes on. **Back to playhead** returns |
-| Listen | Click either waveform. The sound goes on from there. Left and Right go from one beat line to the next, and with Option by 1 ms |
-| Correct | Press **Edit beats** or E. Now a drag, and Left and Right, move the beat. E or Escape ends it, and each track opens without it. The buttons of the row First beat, and T while it plays, work at any time |
+| Look | Pinch to zoom, or use **−** and **+** on the large waveform |
+| Move | Drag the large waveform, or click the small one of the whole song |
+| Correct | Open **Grid** on the deck. It moves the lines, sets the BPM, and **Bar starts here** puts the start of a bar at the blue line. Close it with Grid |
 
-A loop of four beats that fits into the window runs in a picture that stands still. In the list nothing changed: a drag there still moves the first beat.
-
-[The component](ui/scroll.js) draws both waveforms and moves them. It can't change a beat: a click only asks for another place in the sound.
+[scroll.js](window/scroll.js) draws both waveforms and moves them. It can't change a beat.
 
 ## Tests
 

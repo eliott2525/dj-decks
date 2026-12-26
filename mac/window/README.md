@@ -1,6 +1,6 @@
 # The new window
 
-Two decks on top, the music below, and the sidebar over the full height. The app still opens [the old page](../ui/index.html). This one takes its place when it can do the same.
+Two decks on top, the music below, and the sidebar over the full height. The app opens this page. [The old one](../ui/index.html) is only in a build of `export-check/app/old...`.
 
 Plain JavaScript and CSS, without a build step. [The messages](../BRIDGE.md) to the program are the same for both pages.
 

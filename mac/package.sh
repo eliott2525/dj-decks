@@ -4,7 +4,7 @@ set -euo pipefail
 cd "$(dirname "$0")"
 exe=${1:-target/aarch64-apple-darwin/release/decks-prep}
 # The page that the app opens: `ui` is the old one, and `window` the new one. This is the only place that chooses it.
-page=${DECKS_PAGE:-ui}
+page=${DECKS_PAGE:-window}
 mkdir -p target
 work=$(mktemp -d target/bundle.XXXXXX)
 bundle="$work/Decks.app/Contents"
