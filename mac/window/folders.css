@@ -1,39 +1,31 @@
-/* Music in, at the bottom of the sidebar. A row and its work have the same height. */
-#in .icon { margin: 0 3px; color: var(--soft) } #in .pair { position: relative; display: flex; align-items: center }
-#side #add { flex: 1; min-width: 0; height: 44px; padding-right: 0 }
-#side #folders { position: relative; flex: none; width: auto; height: 22px; padding: 0 10px 0 6px; border-radius: 6px; color: var(--soft); font-size: 12px; font-weight: 400 }
-#side #folders:hover { background: none; color: var(--ink) } #folders::after { content: ""; position: absolute; inset: -11px 0 }
-/* What only the owner can do. It stands under the word. “Add music” makes room for it, and the row keeps its height. */
-#in .pair:has(#missing:not([hidden])) { padding-bottom: 14px } #side #add:has(~ #missing:not([hidden])) { height: 30px }
-#side #missing { position: absolute; z-index: 1; right: 0; bottom: 0; width: auto; height: 14px; padding: 0 10px; border-radius: 5px; color: var(--soft); font-size: 11px; font-weight: 400; line-height: 14px; white-space: nowrap } #side #missing:hover { background: none; color: var(--ink) }
+/* Music in, at the bottom of the sidebar. What is wrong stands above the button, and only while something is wrong. */
+#in .icon { margin: 0 3px; color: var(--soft) } #side #add { height: 40px }
+#side :is(#missing, #refused) { font-weight: 500 } #side :is(#missing, #refused) .icon { color: var(--ink) }
 #in .job { height: 44px; padding: 0 2px 2px 13px; align-content: center } #in .job .line { margin-right: 10px }
 #side .job button { width: auto; height: 24px; padding: 0 8px; border-radius: 8px; color: var(--soft) } #side .job button:hover { color: var(--ink) }
 .unseen { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap }
 
 /* The place of the list, as long as there are no songs */
-#first { grid-area: 3 / 2; z-index: 1; display: flex; min-height: 0; overflow: auto; background: #fff } #first .nothing { margin: 0 auto; align-content: start; overflow-wrap: anywhere }
+#first { grid-area: 3 / 2; z-index: 1; display: flex; min-height: 0; overflow: auto; background: #fff } #first .nothing { margin: 0 auto; align-content: start; overflow-wrap: anywhere } #first p { text-wrap: balance }
 
 /* Finder holds something over the window */
 #drop { position: fixed; inset: 0; z-index: 9; display: grid; place-items: center; background: var(--veil); pointer-events: none } #drop::before { content: ""; position: absolute; inset: 12px; border: 2px dashed var(--faint); border-radius: 18px }
 #drop p { padding: 12px 20px; background: #29292c; color: #fff; border-radius: 13px; font-size: 15px; font-weight: 600 }
 
-/* The folders, and the songs that need the owner. It lies over the songs only, and what opens on a deck lies over it. */
-#have { grid-area: 3 / 2; align-self: end; z-index: 1; width: min(500px, 100% - 16px); min-height: 0; max-height: calc(100% - 20px); margin: 0 8px 10px; display: flex; flex-direction: column; background: var(--float); border: 1px solid var(--line); border-radius: var(--round); box-shadow: var(--shade); outline: none }
-#have header { display: flex; align-items: center; gap: 4px; padding: 12px 12px 6px 18px } #have h2 { flex: 1; min-width: 0; font-size: 15px; font-weight: 650; letter-spacing: -.01em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
-#have .back { margin-left: -10px }
-#have .body { overflow: auto; overscroll-behavior: contain; min-height: 0; padding: 0 12px 14px }
-#have section + section { margin-top: 18px; padding-top: 14px; border-top: 1px solid var(--line) }
-#have h3 { margin: 0 6px 4px; font-size: 13px; font-weight: 650 } #have .about { margin: 0 6px 6px; color: var(--soft) } #have h3:empty { display: none }
-#have .have { display: flex; align-items: center; gap: 12px; min-height: 40px; padding: 5px 6px } #have .have > div { flex: 1; min-width: 0 }
-#have .have b { display: block; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap } #have .have small { display: block; font-size: 12px; color: var(--soft); white-space: pre-line; overflow-wrap: anywhere } #have small:empty { display: none }
-#have .have p { display: flex; flex: none; gap: 6px }
-/* Two questions about one song need a line of their own. */
-#have .have:has(p > :nth-child(3)) { display: grid; gap: 6px }
-#have .group { margin-top: 6px } #have .group b { font-weight: 500; color: var(--soft); direction: rtl; text-align: left }
-#have .alarm { margin: 4px 0 } #have .alarm b { font-weight: 600; overflow-wrap: anywhere }
-#have .do { display: flex; gap: 6px; margin: 8px 6px 0 } #have .alarm .do { margin: 0 } #have .rest { margin: 6px }
-#have details { padding: 5px 6px; color: var(--soft) } #have summary { color: var(--ink); cursor: pointer; border-radius: 6px } #have summary:focus-visible { outline: 2px solid var(--head); outline-offset: 1px } #have details .about { margin: 4px 0 0 16px }
-#have ul { margin: 4px 0 0; padding: 0 0 0 16px; list-style: none; max-height: 160px; overflow: auto; font-size: 12px } #have li { padding: 1px 0; overflow-wrap: anywhere }
+/* The folders, the songs without a file, and one song. The top stays where it is when a row comes or goes. */
+.have { --top: max(40px, 13vh); width: 560px; margin-top: var(--top); max-height: calc(100vh - 40px - var(--top)) } .have:focus-visible { outline: none } #info { width: 420px }
+.have > .body { flex: 0 1 auto; gap: 0; overscroll-behavior: contain }
+.have .entry { gap: 12px; min-height: 60px; padding: 6px 0 } .have .entry button { flex: none } .have .entry button + button { margin-left: -4px }
+.have .entry b { display: block; font-weight: 600 } .have .entry small { display: block; font-size: 12px; line-height: 16px; white-space: pre-line; overflow-wrap: anywhere; font-weight: 400; color: var(--soft) }
+.have .cover { display: grid; place-items: center; width: 44px; height: 44px; overflow: hidden; border-radius: 9px; background: var(--up); color: var(--faint) } .have .cover img { width: 100%; height: 100%; object-fit: cover } .have .cover .icon { stroke-width: 1.5 }
+.have details { margin: 0 0 10px 56px; color: var(--soft) } .have details .entry { color: var(--ink) } .have .body > p { padding: 8px 0 }
+.have summary { width: fit-content; list-style: none; cursor: pointer; border-radius: 6px; font-size: 12px } .have summary::-webkit-details-marker { display: none } .have summary:hover { color: var(--ink) } .have summary:focus-visible { outline: 2px solid var(--head); outline-offset: 2px }
+.have summary::after { content: ""; display: inline-block; width: 5px; height: 5px; margin: 0 3px 2px 8px; border: solid; border-width: 0 1.5px 1.5px 0; transform: rotate(-45deg) } .have [open] > summary::after { transform: rotate(45deg) }
+.have details p { margin-top: 8px; font-size: 12px } .have details p b { font-weight: 600; color: var(--ink) }
+.have ul { margin: 4px 0 0; padding: 0; list-style: none; max-height: 160px; overflow: auto; overscroll-behavior: contain; font-size: 12px } .have li { padding: 1px 0; overflow-wrap: anywhere }
+.have .alarm { margin: 6px 0; overflow-wrap: anywhere } .have .do { display: flex; gap: 6px } .have .rest { justify-self: start; margin: 6px 0 10px }
+.have > footer > p { display: flex; align-items: center; gap: 8px; min-width: 0; overflow-wrap: anywhere } .dialog.have > footer p button { height: 24px; padding: 0 9px }
 
-/* A question about a song, at the words in the list that say it */
-#question { position: fixed; z-index: 8; right: auto; outline: none } #question .entry { justify-content: flex-start }
+/* One song: its cover, and what is known under it. Its name is there once, and a screen reader has it as the title too. */
+#info > header { position: absolute; opacity: 0; pointer-events: none } #info > .body { padding-top: 22px } #info .entry { padding: 0 0 14px } #info .cover { width: 64px; height: 64px; border-radius: 12px } #info .entry b { font-size: 15px; letter-spacing: -.01em }
+.fact-of { display: grid; grid-template-columns: 64px minmax(0, 1fr); align-items: center; min-height: 36px } .fact-of > span { color: var(--soft) } .fact-of > div { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; font-weight: 500; overflow-wrap: anywhere } .fact-of small { font-size: 12px; font-weight: 400; color: var(--soft) } .fact-of small:empty { display: none } .fact-of:has(button + button) { align-items: start } .fact-of:has(button + button) > * { padding: 9px 0 } .fact-of > div:has(button + button) small { width: 100% }

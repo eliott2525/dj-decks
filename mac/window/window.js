@@ -94,14 +94,14 @@ app.part('side', () => {
     <h2 id="ownTitle">Playlists</h2>
     <div id="own" role="group" aria-labelledby="ownTitle"></div>
     <button class="item" id="fresh">${icon('M11 5v12M5 11h12')}<span class="cut">New playlist</span></button>
-    <h2 id="foundTitle">From folders and files</h2>
+    <div class="head"><h2 id="foundTitle">Folders</h2><button id="folders" tabindex="0" aria-haspopup="dialog" aria-label="Edit folders">Edit</button></div>
     <div id="found" role="group" aria-labelledby="foundTitle"></div>
     <button class="item" id="gone" aria-expanded="false">${icon('M4 6h14M9 6V4h4v2M6 6l1 12h8l1-12')}<span class="cut">Deleted playlists</span><em></em></button>
     <div id="thrown" role="group" aria-label="Deleted playlists"></div>`
   const [everything] = lists.children
-  const [own, fresh, foundTitle, found, gone, thrown] = ['own', 'fresh', 'foundTitle', 'found', 'gone', 'thrown']
+  const [own, fresh, folders, found, gone, thrown] = ['own', 'fresh', 'folders', 'found', 'gone', 'thrown']
     .map(id => document.getElementById(id))
-  const menu = app.element(`<div class="menu" role="menu" aria-label="Playlist" hidden>
+  const menu = app.element(`<div class="menu" role="menu" aria-label="Playlist" tabindex="-1" hidden>
     <button role="menuitem" tabindex="-1">Rename</button><button role="menuitem" tabindex="-1">Delete</button></div>`, document.body)
 
   const mine = one => one?.kind === 'own'
@@ -287,7 +287,7 @@ app.part('side', () => {
   // A playlist is a link and no button. A button that was clicked takes the space bar, and that has to stay Play.
   function build(box) {
     const row = app.element(`<div class="pl"><div class="item" role="${box === thrown ? 'button' : 'link'}" tabindex="-1">
-      <span class="quilt"></span><span class="cut"></span><em></em></div></div>`)
+      <span class="quilt"></span><span class="cut"></span><em>${box === thrown ? 'Restore' : ''}</em></div></div>`)
     if (box === own) app.element(`<button class="more" tabindex="-1" aria-haspopup="menu">${icon('M5 11h.01M11 11h.01M17 11h.01')}</button>`, row)
     if (box !== thrown) watch.observe(row)
     return row
@@ -310,10 +310,10 @@ app.part('side', () => {
       name(row, one.key)
       const [picture, words, number] = row.firstElementChild.children, songs = one.ids?.length ?? one.count
       if (words.textContent !== one.name) words.textContent = one.name
-      number.textContent = songs.toLocaleString()
+      if (box !== thrown) number.textContent = songs.toLocaleString()
       row.firstElementChild.title = box === own ? one.name : box === found
-        ? `${one.name}\nFrom a ${one.kind}. It can’t be changed here.` : `Bring back “${one.name}”`
-      if (box === thrown) row.firstElementChild.setAttribute('aria-label', `Bring back ${one.name}, ${count(songs)}`)
+        ? `${one.name}\nFrom a ${one.kind}. It can’t be changed here.` : `${one.name}\n${count(songs)}`
+      if (box === thrown) row.firstElementChild.setAttribute('aria-label', `Restore ${one.name}, ${count(songs)}`)
       if (box === own) row.children[1].setAttribute('aria-label', 'More for ' + one.name)
       const first = one.ids?.slice(0, LOOK).join()
       if (row.first !== first) Object.assign(row, { first, ids: one.ids?.slice(0, LOOK), drawn: false })
@@ -332,7 +332,7 @@ app.part('side', () => {
     fill(own, all.filter(mine))
     fill(found, all.filter(one => !mine(one)))
     fill(thrown, deleted)
-    foundTitle.hidden = !found.children.length
+    folders.parentElement.hidden = !app.songs.size && !app.folders.length && !found.children.length
     gone.hidden = !deleted.length
     gone.lastElementChild.textContent = deleted.length.toLocaleString()
     thrown.hidden = !deleted.length || gone.getAttribute('aria-expanded') !== 'true'
@@ -388,7 +388,7 @@ app.part('side', () => {
     menu.hidden = false
     menu.style.left = Math.min(x, innerWidth - menu.offsetWidth - 8) + 'px'
     menu.style.top = Math.min(y, innerHeight - menu.offsetHeight - 8) + 'px'
-    menu.firstElementChild.focus()
+    menu.focus()
   }
   function shut() {
     if (menu.hidden) return
@@ -405,7 +405,8 @@ app.part('side', () => {
   menu.onkeydown = event => {
     if (event.key === 'Escape' || event.key === 'Tab') shut()
     else if (['ArrowDown', 'ArrowUp'].includes(event.key)) {
-      (event.target === menu.firstElementChild ? menu.lastElementChild : menu.firstElementChild).focus()
+      const last = event.target === menu.firstElementChild || event.target === menu && event.key === 'ArrowUp'
+      ;(last ? menu.lastElementChild : menu.firstElementChild).focus()
     } else return
     event.preventDefault()
     event.stopPropagation()
@@ -416,7 +417,8 @@ app.part('side', () => {
 
   lists.onclick = event => {
     const key = listOf(event.target), item = event.target.closest('.item')
-    if (event.target.closest('.more')) {
+    if (event.target === folders) app.sources()
+    else if (event.target.closest('.more')) {
       const { left, bottom } = event.target.closest('.more').getBoundingClientRect()
       options(key, left, bottom + 4)
     } else if (!item) return

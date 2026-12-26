@@ -83,10 +83,10 @@ def test_two_playlists_go_to_a_new_stick(page):
     # All music was open, and a playlist takes its place.
     expect(panel.get_by_role('checkbox', name='All music')).not_to_be_checked()
     expect(panel.get_by_role('radio', name='MY STICK')).to_be_checked()
-    expect(panel).to_contain_text('28 GB free · FAT32, files up to 4 GB')
-    expect(panel).to_contain_text(re.compile(r'\d+\s*songs are new\s*\d+ MB to copy'))
-    expect(panel).to_contain_text('song can’t come along: its file is missing or has changed')
-    expect(panel).to_contain_text(re.compile(r'\d+ songs, \d+ MB on the stick · \d+ GB stay free'))
+    expect(panel).to_contain_text('28 GB free')
+    expect(panel).to_contain_text(re.compile(r'\d+\s*new songs · \d+ MB'))
+    expect(panel).to_contain_text('song isn’t copied: its file is missing or has changed')
+    expect(panel).to_contain_text(re.compile(r'\d+ songs, \d+ MB on the stick · \d+ GB free'))
     seen(panel.get_by_role('checkbox', name='All music'), panel.get_by_role('radio', name='MY STICK'), panel.locator('.sums'))
     picture(page, 'plan')
     panel.get_by_role('button', name=COPY).click()
@@ -104,8 +104,7 @@ def test_two_playlists_go_to_a_new_stick(page):
     assert start['quiet'] and start['chosen'] == {'all': False, 'keys': ['own0', 'own1']}, start
     done = ended(page, 'Stick is ready')
     expect(done).to_contain_text('Eject it before you pull it out.')
-    expect(done).to_contain_text(re.compile(r'\d+\s*songs in 2 playlists'))
-    seen(done.locator('.end .sums'))
+    expect(done).to_contain_text(re.compile(r'\d+ songs in 2 playlists\.'))
     picture(page, 'ready')
     assert page.evaluate('pretend.sticks[0].had.lists') == ['Friday at the Cellar', 'Warm-up']
     done.get_by_role('button', name='Eject').click()
@@ -129,10 +128,10 @@ def test_the_second_time_it_says_what_goes(page):
     panel = look(page)
     # What it had is chosen, as far as it is still there.
     expect(panel.get_by_role('checkbox', name='Friday at the Cellar')).to_be_checked()
-    expect(panel).to_contain_text(re.compile(r'17\s*songs go away from the stick'))
-    expect(panel).to_contain_text(re.compile(r'1\s*playlist goes away from the stick\s*Old party'))
+    expect(panel).to_contain_text(re.compile(r'17\s*songs go off the stick'))
+    expect(panel).to_contain_text(re.compile(r'1\s*playlist goes off the stick\s*Old party'))
     expect(panel.locator('li')).to_have_count(0)
-    panel.get_by_role('button', name='Show all: 17 songs go away').click()
+    panel.get_by_role('button', name='Show all: 17 songs go off the stick').click()
     expect(panel.locator('li')).to_have_count(17)
     picture(page, 'goes')
     panel.get_by_role('button', name='Update').click()
@@ -181,7 +180,7 @@ def test_pulled_out_in_the_middle(page):
     expect(page.locator('#send')).to_be_hidden()
     panel = ended(page, 'Not finished')
     expect(panel).to_contain_text(re.compile(r'\d+ of \d+ songs were copied\. A player still finds on it what was there before\.'))
-    go = panel.get_by_role('button', name='Go on')
+    go = panel.get_by_role('button', name='Continue')
     expect(go).to_be_disabled()
     seen(panel.locator('.alarm').filter(visible=True))
     picture(page, 'pulled')
@@ -201,8 +200,8 @@ def test_it_asks_again_when_more_would_go_than_before(page):
     panel = ended(page, 'Not finished')
     # Another one with the same name, with songs that nobody has agreed to lose.
     plug(page, more=HAS)
-    panel.get_by_role('button', name='Go on').click()
-    expect(page.locator('#send')).to_contain_text('songs go away from the stick')
+    panel.get_by_role('button', name='Continue').click()
+    expect(page.locator('#send')).to_contain_text('songs go off the stick')
     page.wait_for_timeout(300)
     assert len(asked(page, 'exportStart')) == 1
 
@@ -215,7 +214,7 @@ def test_it_asks_again_on_an_empty_stick_with_the_same_name(page):
     panel = ended(page, 'Not finished')
     # Many sticks have this name. Nothing would go from this one, but it never got what the other one did.
     plug(page, 'NO NAME')
-    panel.get_by_role('button', name='Go on').click()
+    panel.get_by_role('button', name='Continue').click()
     expect(page.locator('#send').get_by_role('button', name=COPY)).to_be_enabled()
     page.wait_for_timeout(300)
     assert len(asked(page, 'exportStart')) == 1
@@ -347,14 +346,13 @@ def test_a_stick_that_cant_be_used_says_why(page):
     # The next one that comes is taken at once.
     plug(page, 'GOOD', "{format: 'exFAT'}")
     expect(panel.get_by_role('radio', name='GOOD')).to_be_checked()
-    expect(panel).to_contain_text('exFAT, holds large files')
 
 
 def test_a_folder_on_this_mac(page):
     panel = look(page, 'Warm-up')
-    expect(panel).to_contain_text('Put a stick in. It appears here by itself.')
+    expect(panel).to_contain_text('Put a stick in. It appears here.')
     expect(panel.get_by_role('button', name='Copy', exact=True)).to_be_disabled()
-    panel.get_by_role('button', name='Another folder…').click()
+    panel.get_by_role('button', name='Choose a folder instead…').click()
     expect(panel.get_by_role('radio', name='Decks test')).to_be_checked()
     expect(panel).to_contain_text('A new folder in /Volumes/Work/Sets')
     panel.get_by_role('button', name=COPY).click()
@@ -482,7 +480,7 @@ def test_nothing_moves_under_the_hand(page):
     assert [one.bounding_box() for one in boxes.all()[:5]] == was
     page.mouse.click(aim['x'] + aim['width'] / 2, aim['y'] + aim['height'] / 2)
     expect(panel.get_by_role('checkbox', name='All music')).to_be_checked()
-    expect(panel).to_contain_text('to copy')
+    expect(panel).to_contain_text(' MB')
     # Copy has the name of thousands of songs now, and isn't where Cancel was.
     expect(panel.get_by_role('button', name=re.compile(r'^Copy [\d.,]{4,} songs$'))).to_be_visible()
     assert cancel.bounding_box()['x'] == left
@@ -497,7 +495,7 @@ def test_nothing_moves_under_the_hand(page):
 def test_it_fits_in_a_small_window(page):
     plug(page, more=HAS)
     panel = look(page, 'Warm-up')
-    expect(panel).to_contain_text('to copy')
+    expect(panel).to_contain_text(' MB')
     for screen in ['one', 'two', 'music']:
         page.evaluate('view => app.show(view)', screen)
         at, foot = panel.bounding_box(), panel.locator('footer').bounding_box()

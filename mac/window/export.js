@@ -228,7 +228,7 @@ app.part('export', () => {
     const copied = stage === 'Copying' && total ? `${count(done)} of ${songs(total)} ${of(total, 'was', 'were')} copied. ` : ''
     end({ title: 'The copy isn’t finished', side: 'Not finished', small: out ? 'Stick pulled out' : 'Something is wrong', said: title, do: 'Show', draw() {
       const back = id ? again(name, id) : null
-      const next = [out ? 'Go on' : 'Look again', () => sheet.choose(back?.id, wish, out), id && !back && `Put ${name} in first`]
+      const next = [out ? 'Continue' : 'Try again', () => sheet.choose(back?.id, wish, out), id && !back && `Put ${name} in first`]
       sheet.end('The copy isn’t finished', '', [alarm([title, copied + rest])], ['Close', sheet.close], next)
     } })
   }
@@ -239,7 +239,7 @@ app.part('export', () => {
       if (wish.inParts && done.there !== undefined && !done.never) {
         const title = `${name} has only a part`
         return end({ title, side: 'Copied a part', small: `${count(done.there)} of ${songs(done.of)}`, do: 'Show', draw: () => sheet.end(title, '',
-          [alarm([`${count(done.there)} of ${songs(done.of)} are on it`, 'Copy again, and it goes on from there.'])], ['Close', sheet.close], ['Go on', ...next]) })
+          [alarm([`${count(done.there)} of ${songs(done.of)} are on it`, 'Continue, and the others follow.'])], ['Close', sheet.close], ['Continue', ...next]) })
       }
       drawSide()
       sheet.close()
@@ -249,16 +249,15 @@ app.part('export', () => {
     const title = `${name} is ready` + (failed.length ? `, without ${songs(failed.length)}` : done.missing ? ', without a part of it' : '')
     end({ title: `${name} is ready`, side: id ? 'Stick is ready' : 'Copy is ready', small: failed.length ? `Without ${songs(failed.length)}` : songs(done.tracks), do: id && !failed.length ? 'Eject' : 'Show', id, draw() {
       const where = id ? 'Eject it before you pull it out.' : `It is in ${update ? folder : done.folder.slice(0, done.folder.lastIndexOf('/'))}.`
-      const sums = [[done.tracks, of(done.tracks, 'song') + (done.playlists ? ` in ${count(done.playlists)} ${of(done.playlists, 'playlist')}` : '')],
-        [done.new, 'of them ' + of(done.new, 'is new', 'are new')], [done.went, 'went away'],
-        [done.corrections, `${of(done.corrections, 'correction')} from a player came back to this Mac`]].filter(([n], i) => n || !i)
+      const all = songs(done.tracks) + (done.playlists ? ` in ${count(done.playlists)} ${of(done.playlists, 'playlist')}` : '')
+      const sums = done.corrections ? [[done.corrections, `${of(done.corrections, 'correction')} from a player came back to this Mac`]] : []
       if (done.unchecked) sums.push(['', 'Not all of it was read again'])
       const alarms = []
       if (failed.length) alarms.push(['These stayed out', ...failed.slice(0, 20), ...failed.length > 20 ? [`And ${count(failed.length - 20)} more.`] : []])
       if (done.missing) alarms.push(['The rest doesn’t fit', `${size(done.missing)} more must be free.`])
       if (done.lost) alarms.push(sentence(done.lost))
       const actions = [failed.length && ['Try these again', ...next], ['Done', sheet.close], id && ['Eject', () => stick(id) ? takeOff(id) : sheet.close()]]
-      sheet.end(title, (failed.length ? 'Everything else is on it. ' : '') + where, [table(sums), alarms.length && alarm(...alarms)], ...actions.filter(Boolean))
+      sheet.end(title, `${all}. ${where}`, [sums.length && table(sums), alarms.length && alarm(...alarms)], ...actions.filter(Boolean))
     } })
   }
 
@@ -320,7 +319,7 @@ app.part('export', () => {
       <header><h1 id="sendtitle"></h1><p></p></header>
       <div class="choice-of"><div class="halves">
         <div><h2 id="sendwhat">What</h2><div class="ticks" role="group" aria-labelledby="sendwhat"></div></div>
-        <div><h2 id="sendwhere">Where</h2><div class="where" role="radiogroup" aria-labelledby="sendwhere"></div><button class="folder" tabindex="0">Another folder…</button></div>
+        <div><h2 id="sendwhere">Where</h2><div class="where" role="radiogroup" aria-labelledby="sendwhere"></div><button class="folder quiet" tabindex="0">Choose a folder instead…</button></div>
       </div><div class="plan" role="status"></div></div>
       <div class="runs"><div class="job"><span class="cut"></span><small class="cut"></small>${bar()}</div></div>
       <div class="end"></div>
@@ -415,7 +414,7 @@ app.part('export', () => {
       to = id && stick(id) ? theStick(id) : !wish && usable().length === 1 ? theStick(usable()[0].id) : null
       waits = !wish && !usable().length
       lost = null
-      go = draw('choice', 'Copy to a stick', 'The player reads this stick. Your own files stay as they are.', ['Cancel', close], ['Copy', () => copyNow(false), true])[1]
+      go = draw('choice', 'Copy to a stick', 'It gets what you tick here, and nothing else. Your files on this Mac stay as they are.', ['Cancel', close], ['Copy', () => copyNow(false), 'Nothing to copy yet'])[1]
       // With a longer name it would come to where Cancel was.
       go.classList.add('wide')
       drawWhere()
@@ -440,17 +439,15 @@ app.part('export', () => {
 
     function drawWhere() {
       const had = where.contains(document.activeElement)
-      const all = sticks.map(({ id, name, format, free, why }) => {
-        const holds = { FAT32: 'FAT32, files up to 4 GB', exFAT: 'exFAT, holds large files' }[format] ?? format
-        return option(name, why ?? `${size(free)} free · ${holds}`, to?.id === id, why ? null : () => pick(theStick(id)))
-      })
+      const all = sticks.map(({ id, name, free, why }) =>
+        option(name, why ?? `${size(free)} free`, to?.id === id, why ? null : () => pick(theStick(id))))
       if (folder) {
         const words = folder.update ? `Updates it. It is in ${folder.folder}` : `A new folder in ${folder.folder}`
         all.push(option(folder.name, words, to?.folder === folder, () => pick({ folder })))
       }
       const free = all.filter(one => !one.disabled)
       if (free.length && !free.some(one => one.tabIndex === 0)) free[0].tabIndex = 0
-      if (!sticks.length) all.unshift(app.element('<p class="none">Put a stick in. It appears here by itself.</p>'))
+      if (!sticks.length) all.unshift(app.element(`<p class="none">${STICK}<span>Put a stick in. It appears here.</span></p>`))
       where.replaceChildren(...all)
       if (had) (free.find(one => one.tabIndex === 0) ?? folderButton).focus()
     }
@@ -554,7 +551,7 @@ app.part('export', () => {
 
     async function work(n) {
       const some = all || keys.size
-      if (!to) return nothing((lost ? `${lost} was pulled out. ` : '') + (some ? 'Choose a stick.' : 'Choose playlists and a stick.'))
+      if (!to) return nothing((lost ? `${lost} was pulled out. ` : '') + (!some ? 'Tick what to copy.' : usable().length ? 'Choose a stick.' : ''))
       if (!place) {
         const found = to.folder ?? await app.call('exportStick', { id: to.id })
         if (n !== turn) {
@@ -570,7 +567,7 @@ app.part('export', () => {
           if (n !== turn) return
         }
       }
-      if (!all && !keys.size) return nothing('Choose playlists.')
+      if (!all && !keys.size) return nothing('Tick what to copy.')
       const names = all ? null : app.playlists.filter(one => keys.has(one.key)).map(one => one.name)
       const found = await app.call('exportTracks', { playlists: names })
       if (n !== turn) return
@@ -587,22 +584,21 @@ app.part('export', () => {
       drawPlan()
     }
 
-    const leftOut = ({ missing, tooLong, withoutBeats }) => [
-      [missing.length, `${of(missing.length, 'song')} can’t come along: ${of(missing.length, 'its file is missing or has changed', 'their files are missing or have changed')}`, missing],
-      [tooLong.length, `${of(tooLong.length, 'song')} can’t come along: longer than 4 GB, which is too much for a stick`, tooLong],
-      [withoutBeats, of(withoutBeats, 'song has no beats yet, and comes without them', 'songs have no beats yet, and come without them')],
+    const leftOut = ({ missing, tooLong }) => [
+      [missing.length, `${of(missing.length, 'song isn’t', 'songs aren’t')} copied: ${of(missing.length, 'its file is missing or has changed', 'their files are missing or have changed')}`, missing],
+      [tooLong.length, `${of(tooLong.length, 'song isn’t', 'songs aren’t')} copied: larger than 4 GB, which is too much for a stick`, tooLong],
     ].filter(([n]) => n)
 
     function drawPlan() {
-      const { copy: more, bytes, waiting, stay, going, listsGoing, lost, same, free, short, shortAfter } = changes
+      const { copy: more, bytes, waiting, going, listsGoing, lost, same, free, short, shortAfter } = changes
       const { name, damaged, update, other, repair, corrections, chosen } = place
       const home = !to.id, thing = home ? 'the folder' : 'the stick'
+      // What stays as it is needs no line.
       const sums = [
-        [more, of(more, 'song is new', 'songs are new'), size(bytes) + ' to copy'],
+        [more, `new ${of(more, 'song')} · ${size(bytes)}`],
         [waiting, of(waiting, 'song is', 'songs are') + ' there already from the last try'],
-        [stay, of(stay, 'song stays', 'songs stay')],
-        [going.length, of(going.length, 'song goes', 'songs go') + ' away from ' + thing, going],
-        [listsGoing.length, of(listsGoing.length, 'playlist goes', 'playlists go') + ' away from ' + thing, listsGoing],
+        [going.length, of(going.length, 'song goes', 'songs go') + ' off ' + thing, going],
+        [listsGoing.length, of(listsGoing.length, 'playlist goes', 'playlists go') + ' off ' + thing, listsGoing],
         [corrections, of(corrections, 'correction') + ' from a player came back to this Mac'],
         ...leftOut(tracks),
       ].filter(([n]) => n)
@@ -625,10 +621,10 @@ app.part('export', () => {
         const button = app.element('<button tabindex="0">Take the old songs off first</button>', warning)
         button.onclick = () => copyNow(true)
       }
-      plan.replaceChildren(...[warning, table(sums)].filter(Boolean))
+      plan.replaceChildren(...[warning, sums.length && table(sums)].filter(Boolean))
 
       text(note, same && !repair ? 'Everything is on it already.'
-        : `${songs(tracks.tracks)}, ${size(tracks.bytes)} on ${thing}` + (short ? '' : ` · ${size(Math.max(0, free - bytes))} stay free`))
+        : `${songs(tracks.tracks)}, ${size(tracks.bytes)} on ${thing}` + (short ? '' : ` · ${size(Math.max(0, free - bytes))} free`))
       text(go, repair ? 'Repair' : more + waiting ? `Copy ${songs(more + waiting)}` : 'Update')
       go.disabled = same && !repair || short > 0
 

@@ -17,7 +17,8 @@
 #send .job .line { grid-column: 1 / 3 } #send .job { column-gap: 0 }
 /* It ends in the middle of a row, which says that more of them follow. */
 #send .ticks { max-height: 208px; overflow: auto; overscroll-behavior: contain; padding: 0 8px; margin: 0 -8px }
-#send .folder { margin-top: 8px } #send .none { margin-bottom: 4px }
+#send .where { display: grid; gap: 4px } #send .where .choice { min-height: 48px; margin: 0; width: 100%; padding: 6px 12px; border-radius: 11px } #send .where .choice[aria-checked=true] { background: var(--up) } #send .where .choice b { font-weight: 600 }
+#send .folder { margin: 8px 0 0 -1px } #send .none { display: flex; align-items: center; gap: 12px; padding: 14px; border-radius: 11px; background: var(--side) } #send .none .icon { width: 22px; height: 22px; color: var(--faint) }
 #send .plan, #send .end { display: grid; gap: 14px } #send .plan:empty { display: none } #send .halves ~ .plan { min-width: 0 }
 #send .sums { display: grid; gap: 8px; padding: 14px; border-radius: 12px; background: var(--side) }
 #send .sums > div { display: grid; grid-template-columns: 56px minmax(0, 1fr) auto; gap: 0 12px } #send .sums b { text-align: right; font-weight: 650 } #send .sums small { grid-area: 2 / 2 / 3 / 4; font-size: 12px; color: var(--faint) }
