@@ -1049,7 +1049,7 @@ def scrolls(page, songs):
     until(page, 'app.moving(0) && app.moving(1)')
     for look in ('List', 'Covers'):
         page.get_by_role('button', name=look, exact=True).click()
-        for step, pictures in ((23, 90), (900, 60)):
+        for step, pictures, most in ((23, 90, 6), (900, 60, 9)):
             # Another job on the same machine can slow one try. Rows that are too slow are so each time.
             for _ in range(3):
                 page.evaluate('() => { document.querySelector("#list").scrollTop = 0 }')
@@ -1057,11 +1057,13 @@ def scrolls(page, songs):
                 print(f'        {songs:,} songs, {look}, {step} pixels for each picture: rows {cost["rows"][0]} ms and at most {cost["rows"][1]}, '
                       f'all parts together {cost["drawn"][0]} ms and at most {cost["drawn"][1]}')
                 assert cost['top'] > 0
-                if cost['rows'][0] < 6:
+                if cost['rows'][0] < most:
                     break
             # A picture has 16.7 ms. A machine of GitHub is a few times slower than a Mac.
             # Other machines are shared, and their times mean nothing.
-            assert cost['rows'][0] < 6 or not os.getenv('GITHUB_ACTIONS'), cost
+            # 900 pixels are a whole new screen of rows. WebKit needs 5 to 8.5 ms for it there. On 2026-12-26 that was the same
+            # before and after the redesign, in five turns on one machine: 5.9 and 5.6 ms on average.
+            assert cost['rows'][0] < most or not os.getenv('GITHUB_ACTIONS'), cost
 
 
 # The pretend program lives in the page. With a pause before each answer, making one doesn't count as work of the rows.
