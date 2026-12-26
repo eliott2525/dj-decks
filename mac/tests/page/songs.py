@@ -695,7 +695,7 @@ def test_the_plus_shows_where_a_song_already_is(page):
     menu = page.locator('#listMenu')
     lines = lambda: page.evaluate('() => [...document.querySelectorAll("#listMenu button")].map(one => [one.textContent, one.getAttribute("aria-checked")])')
     assert dict(lines()) == {'Friday at the Cellar': 'true', 'Warm-up': 'true', 'Closing': 'false',
-                             'Everything from the last three summers that still works': 'false', 'Empty': 'false', 'Make a new playlist…': None, 'About this song': None}
+                             'Everything from the last three summers that still works': 'false', 'Empty': 'false', 'Make a new playlist…': None, 'Song info': None}
     picture(page, 'menu')
     menu.get_by_text('Closing').click()
     quiet(page)
@@ -725,7 +725,7 @@ def test_the_plus_shows_where_a_song_already_is(page):
     line = lambda: page.evaluate('document.activeElement.textContent')
     page.keyboard.press('Home')
     page.keyboard.press('ArrowUp')
-    assert line() == 'About this song'
+    assert line() == 'Song info'
     page.keyboard.press('ArrowDown')
     assert line() == 'Friday at the Cellar'
     page.keyboard.press('e')
@@ -842,15 +842,15 @@ def test_the_other_mouse_button_shows_what_is_possible(page):
     page.locator('#listMenu').get_by_text('Load on deck B').click()
     until(page, f'app.decks[1]?.id === "{ids[1]}"')
     row(page, 1).click(button='right', position={'x': 200, 'y': 20})
-    page.locator('#listMenu').get_by_text('Take out of “Closing”').click()
+    page.locator('#listMenu').get_by_text('Remove from “Closing”').click()
     quiet(page)
     assert playlist(page, 'Closing') == [ids[0], *ids[2:]]
-    expect(page.locator('#say')).to_contain_text('taken out of “Closing”. ⌘Z brings it back.')
+    expect(page.locator('#say')).to_contain_text('removed from “Closing”. ⌘Z brings it back.')
     # The + has the way out too, and the playlist that is open isn't offered.
     row(page, 0).hover()
     row(page, 0).get_by_text('+', exact=True).click()
     assert 'Closing' not in page.evaluate('() => [...document.querySelectorAll("#listMenu .lines button")].map(one => one.textContent)')
-    page.locator('#listMenu').get_by_text('Take out of “Closing”').click()
+    page.locator('#listMenu').get_by_text('Remove from “Closing”').click()
     quiet(page)
     assert playlist(page, 'Closing') == ids[2:]
 

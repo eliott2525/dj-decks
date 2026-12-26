@@ -66,7 +66,7 @@ app.part('list', () => {
       return take(want, { ids: from ? from.ids : [...app.songs.keys()], items: from?.items ?? null })
     }
     wanted = want
-    asking ??= ask().finally(() => { asking = null })
+    asking ??= ask()
   }
 
   // One question at a time. A hand types faster than a large library answers, and only its last word counts.
@@ -83,6 +83,8 @@ app.part('list', () => {
         if (mine === turn && want.open === app.open) app.say(error.message)
       }
     }
+    // In the same breath as the last look at `wanted`, so that no wish falls between the two and gets no answer.
+    asking = null
   }
 
   // Around the wheel: 8A stands beside 8B, and before 9A. So songs that go together stand together.
@@ -779,8 +781,8 @@ app.part('list', () => {
     }
     rows.push({ name: 'Make a new playlist…', sign: 'plus', fresh: true, run: button => naming(button, held) })
     const last = []
-    if (held.items) last.push({ name: `Take out of “${app.playlist(held.from)?.name}”`, run() { remove(held) } })
-    if (app.about && app.songs.has(one)) last.push({ name: 'About this song', run() { app.about(one) } })
+    if (held.items) last.push({ name: `Remove from “${app.playlist(held.from)?.name}”`, run() { remove(held) } })
+    if (app.about && app.songs.has(one)) last.push({ name: 'Song info', run() { app.about(one) } })
     if (last.length) rows.push(null, ...last)
     popup(near, `Add ${held.label} to a playlist`, rows, mouse)
   }
@@ -810,7 +812,7 @@ app.part('list', () => {
     }).then(answer => { if (answer) left(held, name) }, () => {})
   }
 
-  const left = (held, name) => app.say(`${held.label} taken out of “${name}”. ⌘Z brings ${held.ids.length === 1 ? 'it' : 'them'} back.`)
+  const left = (held, name) => app.say(`${held.label} removed from “${name}”. ⌘Z brings ${held.ids.length === 1 ? 'it' : 'them'} back.`)
 
   function naming(button, held) {
     const row = app.element(`<div class="naming"><input aria-label="Name of the new playlist" placeholder="Name of the playlist" maxlength="200" spellcheck="false" autocomplete="off">
