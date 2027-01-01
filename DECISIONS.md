@@ -157,6 +157,7 @@ One line per choice. If we change our mind, the old line moves to "Replaced" wit
 | 2026-12-26 | The redesigned Mac app is accepted: the new window, with playlists, folders, two decks and the mixer | The owner tried it on their Mac: "really good". They gave no count of late sound blocks |
 | 2027-01-01 | Use round buttons in the 3D player study. Put Beat Jump below the two loop rows on the left. | The previous pair crowded the screen corner. This puts the three pairs in line above Cue. The physical layout stays open until chapter 8. |
 | 2027-01-01 | Try Back and Browse above the selector in the upper right of the 3D study. Leave Search to the touchscreen and omit a separate Waveform button. | Browse already returns from the library to the waveform. Back does the same from Search. This keeps the space between the screen and wheel clear. |
+| 2027-01-01 | Remove the two Nudge buttons from the 3D player study. | Turning the rim of the wheel already moves the track slightly forward or back. |
 
 ## Still open
 
