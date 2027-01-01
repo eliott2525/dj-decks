@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test'
 import { read } from './content'
-import { checkHandoff, checkControls, compare, studyControls } from './records'
+import { checkHandoff, checkControls, compare, pendingTopics, studyControls } from './records'
 
 const state = '**Now: chapter 5, Pi.** Updated 2027-01-01.\n## Next step\nTry a stick.'
 const row = '| 2026-12-26 | Use a homemade wheel | Choose the fit <a id="wheel"></a> |'
@@ -69,6 +69,17 @@ test('legacy migration still protects the Mac rows', () => {
   expect(compare(log.replace(row,replacement),state,prior).join()).toContain('Lost')
 })
 
+test('worktrees report changed evidence, deleted and replaced topics, including history', () => {
+  for (const other of [log.replace('Choose','Inspect'), log.replace(row,''), log.replace('id="wheel"', 'id="rim"'), changed])
+    expect(pendingTopics(log, other, log)).toContain('wheel')
+  expect(pendingTopics(changed, changed.replace('See','Try'), changed)).toContain('wheel')
+  expect(pendingTopics(log, changed, changed)).toEqual([])
+  expect(pendingTopics(log, log, changed)).toEqual([])
+  const legacy = log.replace(' <a id="wheel"></a>', '')
+  expect(pendingTopics(legacy,legacy.replace('Choose','Inspect'),log).join()).toContain('homemade')
+  expect(pendingTopics(legacy,legacy,log)).toEqual([])
+})
+
 test('the 3D study accounts for every switch and each unwired proposal exactly once', () => {
   const model = studyControls()
   const guide = read('prototypes/player-3d/README.md')
@@ -77,11 +88,18 @@ test('the 3D study accounts for every switch and each unwired proposal exactly o
   expect(checkControls(model,pins,buttons,guide)).toEqual([])
   expect(checkControls([...model,'nudge'],pins,buttons,guide).join()).toContain('nudge')
   expect(checkControls(model,pins.replace('Key(Button::Play)','Free'),buttons,guide).join()).toContain('protocol')
+  const swapped = buttons.replace('JumpBack = 7','JumpBack = 8').replace('JumpAhead = 8','JumpAhead = 7')
+  expect(checkControls(model,pins,swapped,guide).join()).toContain('JumpBack')
+  expect(checkControls(model,pins,buttons.replace('Hand = 31','Hand = 30'),guide).join()).toContain('Hand')
   expect(checkControls(model,pins,buttons,guide.replace('`back`','')).join()).toContain('back')
 })
 
 test('player changes need a record while unrelated tooling can move independently', () => {
   expect(checkHandoff(['screen/src/lib.rs'])).toHaveLength(1)
   expect(checkHandoff(['screen/src/lib.rs','screen/SPEC.md'])).toEqual([])
+  expect(checkHandoff(['screen/src/lib.rs','mixer/SPEC.md'])).toHaveLength(1)
+  expect(checkHandoff(['screen/src/lib.rs','mixer/src/lib.rs','mixer/SPEC.md']).join()).toContain('screen')
+  expect(checkHandoff(['screen/src/lib.rs','STATE.md'],'[result](../../screen/SPEC.md#trial)')).toEqual([])
+  expect(checkHandoff(['screen/src/lib.rs','STATE.md'],'[result](mixer/SPEC.md)')).toHaveLength(1)
   expect(checkHandoff(['site/build.ts'])).toEqual([])
 })

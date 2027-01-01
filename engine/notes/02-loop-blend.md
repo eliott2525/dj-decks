@@ -1,6 +1,6 @@
 # Why a loop can sound rough
 
-**Use 10 ms, ending on the beat.** The owner chose it by ear. Let the two volumes add up to one.
+**Use [10 ms](../../DECISIONS.md#d-062), ending on the beat.** The owner chose it by ear. Let the two volumes add up to one.
 Our score had said 40 ms, and 50 ms second.
 Both leave a kick on the beat whole. The drawing already avoids a click above 3 kHz.
 Lower down, a sudden change of bass can make a thump. A chord can also die faster than it does in the track.

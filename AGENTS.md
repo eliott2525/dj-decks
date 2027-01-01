@@ -44,7 +44,7 @@ Never copy a fact into a second file. Link to it.
 
 1. Update `STATE.md`.
 2. Add any new decision to `DECISIONS.md`.
-3. Include the affected record with program, board or model changes. Run `bun run check` and `bunx tsc -p .`. Reconcile failures before merging. Review proposals, pending trials and evidence with the coordinator.
+3. Include a Markdown record in each changed component or add a link to that component in the decision log, state or chapter. Run `bun run check` and `bunx tsc -p .`. Reconcile failures before merging. Review proposals, pending trials and evidence with the coordinator.
 4. Commit these files together with the work.
 
 ## Writing a chapter

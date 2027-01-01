@@ -116,6 +116,32 @@ export function compare(log: string, state: string, base?: { log: string; state:
   return problems
 }
 
+// Compare only what the other checkout changed since its fork. Older checkouts
+// predate IDs, so match those by date and choice and ignore added link markup.
+export function pendingTopics(fork: string, other: string, here: string) {
+  const problems: string[] = []
+  const legacy = !fork.includes('<a id=') && !other.includes('<a id=')
+  function index(text: string) {
+    const topics = new Map<string,string>()
+    const { rows } = parse(text, problems, (legacy || text === fork) && !text.includes('<a id='))
+    const unlinked = (value: string) => value.replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
+    for (const { id, date, choice, reason, retired } of rows) {
+      if (legacy) topics.set(date+' '+unlinked(choice), JSON.stringify([unlinked(reason),retired]))
+      else if (id) topics.set(id, JSON.stringify([date,choice,reason,retired]))
+    }
+    if (!legacy) for (const line of text.split('## Still open')[1]?.split('## Replaced')[0].split('\n') ?? []) {
+      const id = line.match(/<a id="([^"]+)">/)?.[1]
+      if (id) topics.set(id, line)
+    }
+    return topics
+  }
+  const before = index(fork), theirs = index(other), ours = index(here)
+  for (const id of new Set([...before.keys(), ...theirs.keys()])) {
+    if (theirs.get(id) !== before.get(id) && theirs.get(id) !== ours.get(id)) problems.push(id)
+  }
+  return problems
+}
+
 // Execute the actual layout. Groups own all geometry, so skip their drawing callbacks.
 export function studyControls(): string[] {
   const groups: { control?: string }[] = []
@@ -128,11 +154,23 @@ export function studyControls(): string[] {
   return groups.flatMap(g => g.control && !['wheel','tempo'].includes(g.control) ? [g.control] : [])
 }
 
-export function checkControls(model: string[], pins: string, buttons: string, guide: string) {
+export function checkControls(model: string[], pins: string, buttons: string, guide: string, spec = read('board/SPEC.md')) {
   const errors: string[] = []
   const aliases: Record<string,string> = { LoopIn: 'in', LoopOut: 'out_exit', Four: 'four_half', Eight: 'eight_double' }
   const wires = [...pins.matchAll(/Use::Key\(Button::(\w+)\)/g)].map(m => m[1])
-  const protocol = [...buttons.matchAll(/^\s+(\w+) = \d+,/gm)].map(m => m[1]).filter(b => b !== 'Hand')
+  const protocol: string[] = []
+  const labels: Record<string,string> = { LoopIn: 'Loop in', LoopOut: 'Loop out / Exit', Four: '4 beat', Eight: '8 beat',
+    Knob: 'Browse push', JumpBack: 'Jump back', JumpAhead: 'Jump ahead', Hand: 'A hand on the wheel' }
+  const cells = (name: string) => spec.split('\n').find(line => line.startsWith('| '+name+' |'))?.split('|').slice(2,-1).map(s => s.trim()) ?? []
+  const numbers = cells('Number'), names = cells('Button')
+  const assigned = new Set<string>()
+  for (const [,button,number] of buttons.matchAll(/^\s+(\w+) = (\d+),/gm)) {
+    if (assigned.has(number) || names[numbers.indexOf(number)] !== (labels[button] ?? button))
+      errors.push('Check the button number against board/SPEC.md: '+button+' = '+number)
+    assigned.add(number)
+    if (button !== 'Hand') protocol.push(button)
+  }
+  if (assigned.size !== numbers.length || numbers.length !== names.length) errors.push('Incomplete button protocol table.')
   if (!wires.length || wires.sort().join() !== protocol.sort().join()) errors.push('The board pin table and button protocol disagree.')
   const wired = wires.map(b => aliases[b] ?? b.replace(/([a-z])([A-Z])/g,'$1_$2').toLowerCase())
   const proposed = [...(guide.match(/^Proposed switches without a dedicated pin: (.*)$/m)?.[1] ?? '').matchAll(/`([\w-]+)`/g)].map(m => m[1])
@@ -146,11 +184,15 @@ export function checkControls(model: string[], pins: string, buttons: string, gu
 
 const git = (...args: string[]) => execFileSync('git', args, { cwd: root, encoding: 'utf8' }).trimEnd()
 const records = ['STATE.md','DECISIONS.md']
-export function checkHandoff(paths: string[]) {
-  // A test report or a spec can record a change without inventing a new decision.
-  const affectsPlayer = paths.some(p => /^(board|engine|library|link|mac|mixer|screen|three|prototypes)\//.test(p) && !p.endsWith('.md'))
-  const recorded = paths.some(p => records.includes(p) || /^(chapters|board|engine|library|link|mac|mixer|screen|three|prototypes)\/.+\.md$/.test(p))
-  return affectsPlayer && !recorded ? ['Record the result, limitation or decision in the affected project record with this change.'] : []
+export function checkHandoff(paths: string[], addedLinks = '') {
+  const affected = new Set<string>()
+  for (const path of paths) {
+    const area = path.match(/^(board|engine|library|link|mac|mixer|screen|three|prototypes\/[^/]+)\//)?.[1]
+    if (area && !path.endsWith('.md')) affected.add(area)
+  }
+  const linked = [...addedLinks.matchAll(/\]\((?:\.\.?\/)*([^\s)#]+)[^)]*\)/g)].map(m => m[1])
+  return [...affected].filter(area => !paths.some(p => p.startsWith(area+'/') && p.endsWith('.md')) &&
+    !linked.some(target => target.startsWith(area+'/'))).map(area => 'Record the result, limitation or decision for '+area+'.')
 }
 
 const tracked = [...records, 'AGENTS.md', ':(glob)**/SPEC.md','board/MIXER.md']
@@ -167,7 +209,13 @@ export function checkRecords(files: string[]) {
   const fork = git('merge-base',base,head)
   const changed = git('diff','--name-only',fork,base,'--',...tracked)
   if (changed) errors.push('Newer records on main. Reconcile before merging: ' + changed)
-  errors.push(...checkHandoff(git('diff','--name-only',fork).split('\n')))
+  // CI checks the merged files, but only the PR head can supply its handoff.
+  const range = process.env.RECORDS_HEAD ? [fork,head] : [fork]
+  const paths = git('diff','--name-only','--no-renames',...range).split('\n')
+    .filter(p => !p.endsWith('.md') || files.includes(p))
+  const links = git('diff','-U0',...range,'--',...records,':(glob)chapters/**/*.md')
+    .split('\n').filter(line => line.startsWith('+')).join('\n')
+  errors.push(...checkHandoff(paths,links))
   errors.push(...checkControls(studyControls(), read('board/watch/src/pins.rs'), read('board/message/src/button.rs'), read('prototypes/player-3d/README.md')))
   return errors
 }
@@ -195,10 +243,8 @@ if (import.meta.main) {
       if (!changes && !dirty) continue
       console.log(name,oid.slice(0,8),dirty ? 'uncommitted edits' : 'branch edits',changes.split('\n').join(', '))
       const other = readFileSync(join(path,'DECISIONS.md'),'utf8')
-      const issues: string[] = []
-      const pending = parse(other,issues,!other.includes('<a id=')).rows.filter(r => !r.retired && !log.includes('| '+r.choice+' |'))
-      if (issues.length) errors.push('Incomplete decision log in ' + name)
-      for (const row of pending) console.log('  review', row.choice)
+      const pending = pendingTopics(git('show',fork+':DECISIONS.md'), other, log)
+      for (const id of pending) console.log('  review', id)
       if (dirty.split('\n').some(f => f && f !== 'AGENTS.md') || pending.length) errors.push('Review pending records in ' + name)
     } catch { errors.push('Could not compare ' + name) }
   }
