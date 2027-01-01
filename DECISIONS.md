@@ -187,23 +187,24 @@ One line per choice. If we change our mind, the old line moves to [Replaced](#re
 
 | Question | Decided in chapter |
 |---|---|
-| Which light beat finder runs on the player? | 3 |
-| Which panel meets the [screen size decision](#panel-size) and fits beside the controls? | 4 and 5 |
-| Which sound card? | 5 |
-| Which chip reads the buttons? | 6 |
-| How do we support the [homemade wheel](#wheel-build), set its resistance, measure rotation and detect a hand on top? | 7 |
-| Where do Cue and Play go? | 8 |
-| When a sound output is lost: do both decks pause, or run on in silence? The Mac app [pauses them for now](mac/README.md#when-an-output-changes) | 9 |
-| Which computer runs the mixer, and which cables carry the sound? | 10 |
-| Can both players share one USB stick? | 11 |
-| How much do we want to spend in total? | 5, before the first purchase |
+| Which light beat finder runs on the player? <a id="beat-finder"></a> | 3 |
+| Which panel meets the [screen size decision](#panel-size) and fits beside the controls? <a id="panel-model"></a> | 4 and 5 |
+| Which sound card? <a id="sound-card"></a> | 5 |
+| Which chip reads the buttons? <a id="control-chip"></a> | 6 |
+| How do we support the [homemade wheel](#wheel-build), set its resistance, measure rotation and detect a hand on top? <a id="wheel-mechanics"></a> | 7 |
+| Where do Cue and Play go? <a id="transport-position"></a> | 8 |
+| When a sound output is lost: do both decks pause, or run on in silence? The Mac app [pauses them for now](mac/README.md#when-an-output-changes) <a id="output-loss"></a> | 9 |
+| Which computer runs the mixer, and which cables carry the sound? <a id="mixer-computer"></a> | 10 |
+| How much memory does the second player need, based on measurements from the [first Pi](#pi-first)? <a id="second-player-memory"></a> | 11 |
+| Can both players share one USB stick? <a id="shared-usb"></a> | 11 |
+| How much do we want to spend in total? <a id="total-budget"></a> | 5, before the first purchase |
 
 ## Replaced
 
 | Date | We had chosen | Replaced on, and why |
 |---|---|---|
-| 2026-12-24 | The [Mac app](mac/README.md) uses Line, a list with the first beats lined up, with a way to focus on one track | 2026-12-25: the owner chose two decks on top and the music below. The app still has the old screens until the new ones are built <a id="mac-line"></a> |
-| 2027-01-01 | Switchable LINE and PHONO inputs on both outer channels | 2027-01-01. Defer direct vinyl input and cartridge selection. Line inputs keep the first mixer simpler and avoid two phono preamps and input switches. <a id="mixer-phono"></a> |
+| 2026-12-24 | The [Mac app](mac/README.md) uses Line, a list with the first beats lined up, with a way to focus on one track | 2026-12-25: the owner chose [two decks on top and the music below](#d-140). The app still has the old screens until the new ones are built <a id="mac-line"></a> |
+| 2027-01-01 | Switchable LINE and PHONO inputs on both outer channels | 2027-01-01. Defer direct vinyl input and cartridge selection. [Line inputs](#mixer-layout) keep the first mixer simpler and avoid two phono preamps and input switches. <a id="mixer-phono"></a> |
 | 2026-12-21 | A Raspberry Pi 5 with 4 GB of memory in each player | 2026-12-25. [Use the available Pi](#pi-first) for the first tests. Check memory use before choosing the second one. <a id="d-004"></a> |
 | 2026-12-24 | Click a waveform to open its track. Drag it to adjust the first beat in the list | 2026-12-24. The owner chose [seeking with the waveform](#mac-seek) to avoid accidental beat edits. <a id="d-125"></a> |
 | 2026-12-25 | Try the playlist export with real tracks once the redesigned Mac app supports it | 2026-12-26. [Mac check accepted](#mac-acceptance). The physical stick still needs a Pi test. <a id="d-145"></a> |

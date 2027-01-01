@@ -10,13 +10,14 @@ const dateOK = (s: string) => /^\d{4}-\d\d-\d\d$/.test(s) && Number.isFinite(Dat
   new Date(s).toISOString().slice(0, 10) === s
 const plain = (s: string) => s.replace(/\[([^\]]+)\]\([^)]+\)/g, '$1').replace(/\s+/g,' ').trim().toLowerCase()
 
-function parse(log: string, problems: string[], legacy = false): Decision[] {
+function parse(log: string, problems: string[], legacy = false) {
+  const rows: Decision[] = []
+  const open = new Set<string>()
   const sections = log.split(/^## /m).slice(1)
   if (sections.map(s => s.split('\n')[0]).join('/') !== 'Decided/Still open/Replaced') {
     problems.push('DECISIONS.md needs Decided, Still open and Replaced in that order.')
-    return []
+    return { rows, open }
   }
-  const rows: Decision[] = []
   const ids = new Set(['decided', 'still-open', 'replaced', 'decisions'])
   const choices = new Set<string>()
   for (const index of [0, 2]) {
@@ -43,14 +44,38 @@ function parse(log: string, problems: string[], legacy = false): Decision[] {
       rows.push({ id, date, choice, reason, retired })
     }
   }
+  if (!legacy) for (const line of sections[1].split('\n').slice(1)) {
+    if (!line.trim() || line.startsWith('| Question |') || /^\|[-|]+$/.test(line)) continue
+    const match = line.match(/^\| ([^|]+) <a id="([a-z][a-z0-9-]*)"><\/a> \| ([^|]+) \|$/)
+    if (!match || !match[1].trim() || !match[3].trim() || match[1].includes('<a id=')) {
+      problems.push('Incomplete question, topic ID or chapter: ' + line.slice(0, 90))
+      continue
+    }
+    if (ids.has(match[2]) || open.has(match[2])) problems.push('Duplicate topic ID: ' + match[2])
+    open.add(match[2])
+  }
   if (!choices.size) problems.push('Missing active decisions.')
-  return rows
+  return { rows, open }
 }
 
 export function compare(log: string, state: string, base?: { log: string; state: string }, docs: Record<string,string> = {}) {
   const problems: string[] = []
-  const rows = parse(log, problems)
+  const { rows, open } = parse(log, problems)
   const active = new Set(rows.filter(r => !r.retired).map(r => r.id))
+  // Follow the first decision link, keeping earlier replacements intact.
+  const link = /\]\(#([a-z][a-z0-9-]*)\)/g
+  const retired = new Map(rows.filter(r => r.retired).map(r => [r.id, r.reason.matchAll(link).next().value?.[1]]))
+  const replacement = new Map<string,string>()
+  for (const id of retired.keys()) {
+    const seen = new Set<string>()
+    let target: string | undefined = id
+    while (target && retired.has(target) && !seen.has(target)) {
+      seen.add(target)
+      target = retired.get(target)
+    }
+    if (target && active.has(target)) replacement.set(id, target)
+    else problems.push('Missing or circular replacement link for ' + id)
+  }
   const chapter = (s: string) => Number(s.match(/Now: chapter (\d+)/)?.[1])
   const updated = (s: string) => s.match(/Updated (\d{4}-\d\d-\d\d)/)?.[1] ?? ''
   if (!state.match(/^## Next step\n+[^#\s]/m) || !dateOK(updated(state))) problems.push('STATE.md needs a dated next step.')
@@ -59,17 +84,29 @@ export function compare(log: string, state: string, base?: { log: string; state:
   if (base) {
     if (chapter(state) < chapter(base.state) || updated(state) < updated(base.state)) problems.push('STATE.md moved backwards.')
     const old = parse(base.log, problems, !base.log.includes('<a id='))
-    for (const before of old) {
+    for (const id of old.open) if (!open.has(id) && !active.has(id))
+      problems.push('Lost open question. Move its ID to the dated answer when settled: ' + id)
+    // A surviving row may follow a replacement named by the retired row. Preserve
+    // every other character, including labels, measurements and evidence URLs.
+    function sameRecord(before: string, after: string, historical: boolean) {
+      if (before === after || historical) return before === after
+      const targets = after.matchAll(link)
+      return before.replace(link, (original, id) => {
+        const next = targets.next().value
+        return next && replacement.get(id) === next[1] ? next[0] : original
+      }) === after
+    }
+    for (const before of old.rows) {
       // The first migration can identify old rows only by their original date and choice.
       const after = rows.find(row => before.id ? row.id === before.id : row.choice === before.choice && row.date === before.date)
-      if (!after || after.date !== before.date || after.choice !== before.choice || (before.retired && !after.retired)) {
+      if (!after || after.date !== before.date || !sameRecord(before.choice, after.choice, after.retired) || (before.retired && !after.retired)) {
         problems.push('Lost or rewrote a decision. Keep its original row in Replaced: ' + (before.id || before.choice))
-      } else if (before.id && after.retired === before.retired && before.reason !== after.reason) {
+      } else if (before.id && after.retired === before.retired && !sameRecord(before.reason, after.reason, after.retired)) {
         problems.push('Reason changed in place. Preserve the evidence and record a replacement: ' + before.id)
       }
     }
   }
-  const anchors = new Set(['decided','still-open','replaced','decisions', ...active])
+  const anchors = new Set(['decided','still-open','replaced','decisions', ...active, ...open])
   for (const [file, text] of Object.entries({ ...docs, 'STATE.md': state, 'DECISIONS.md': log.split('## Replaced')[0] })) {
     for (const [, path, id] of text.matchAll(/\]\(([^)#]*)#([\w-]+)\)/g)) {
       if ((path.endsWith('DECISIONS.md') || (!path && file === 'DECISIONS.md')) && !anchors.has(id))
@@ -98,7 +135,7 @@ export function checkControls(model: string[], pins: string, buttons: string, gu
   const protocol = [...buttons.matchAll(/^\s+(\w+) = \d+,/gm)].map(m => m[1]).filter(b => b !== 'Hand')
   if (!wires.length || wires.sort().join() !== protocol.sort().join()) errors.push('The board pin table and button protocol disagree.')
   const wired = wires.map(b => aliases[b] ?? b.replace(/([a-z])([A-Z])/g,'$1_$2').toLowerCase())
-  const proposed = [...(guide.match(/^Study only, no dedicated pin: (.*)$/m)?.[1] ?? '').matchAll(/`([\w-]+)`/g)].map(m => m[1])
+  const proposed = [...(guide.match(/^Proposed switches without a dedicated pin: (.*)$/m)?.[1] ?? '').matchAll(/`([\w-]+)`/g)].map(m => m[1])
   const expected = [...wired, ...proposed]
   for (const id of new Set([...model,...expected])) {
     if (model.filter(x => x === id).length !== 1 || expected.filter(x => x === id).length !== 1)
@@ -159,7 +196,7 @@ if (import.meta.main) {
       console.log(name,oid.slice(0,8),dirty ? 'uncommitted edits' : 'branch edits',changes.split('\n').join(', '))
       const other = readFileSync(join(path,'DECISIONS.md'),'utf8')
       const issues: string[] = []
-      const pending = parse(other,issues,!other.includes('<a id=')).filter(r => !r.retired && !log.includes('| '+r.choice+' |'))
+      const pending = parse(other,issues,!other.includes('<a id=')).rows.filter(r => !r.retired && !log.includes('| '+r.choice+' |'))
       if (issues.length) errors.push('Incomplete decision log in ' + name)
       for (const row of pending) console.log('  review', row.choice)
       if (dirty.split('\n').some(f => f && f !== 'AGENTS.md') || pending.length) errors.push('Review pending records in ' + name)

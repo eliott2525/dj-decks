@@ -21,9 +21,11 @@ The first player used the [existing Pi 5](../../DECISIONS.md#pi-first) with its 
 
 ## Next run
 
-1. Check the supply and repeat the [Pi checks](../../engine/pi/README.md#the-first-start) before adding the display load. Keep the installed system.
-2. Follow the [trial order](../../DECISIONS.md#pi-order). Check the display and touch, then insert a separate [music stick](../../library/SPEC.md) with the exported `DECKS` folder. Try Browse, Play and Cue. Check [automatic start](../../engine/pi/startup/README.md#put-it-on-the-pi).
-3. Identify the local sound card. Complete power and output checks before listening. Record the installed revision, startup time, load time and any interruptions.
+The [trial order](../../DECISIONS.md#pi-order) starts with the screen, then the music stick. The [Mac preview](../../DECISIONS.md#pi-preview) covers that first step. We can try a stick before choosing a touchscreen or finishing the standalone power and audio tests.
+
+1. The two voltage dips warrant an early check on the existing setup. One available charger lists 3 A at 5 V. We don't know which supply was connected during the preview or what caused the dips. Look for an available 5 A Pi supply and repeat the [Pi checks](../../engine/pi/README.md#the-first-start). Resolve the warnings before adding a powered display.
+2. Keep the installed system. Use the Mac as the screen and keyboard. Insert a separate [music stick](../../library/SPEC.md) with the exported `DECKS` folder. Try Browse, Play and Cue.
+3. Check touch on the actual panel when available. Identify the local sound card, complete power and output checks before listening and test [automatic start](../../engine/pi/startup/README.md#put-it-on-the-pi). Record the installed revision, startup time, load time and any interruptions.
 
 ## The decision and the test
 

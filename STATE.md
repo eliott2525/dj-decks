@@ -4,7 +4,7 @@
 
 ## Next step
 
-Resolve the [voltage warnings](chapters/05-onto-the-raspberry-pi/README.md#first-run). Try the screen and then a prepared USB music stick on the existing player. Check the audio adapter separately. Keep the working card intact.
+Check the [voltage warnings](chapters/05-onto-the-raspberry-pi/README.md#next-run) on the existing setup. The Mac preview already works as the screen. Try a prepared USB music stick with it. Check the audio adapter separately and keep the working card intact.
 
 ## Waiting for evidence
 

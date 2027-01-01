@@ -13,7 +13,41 @@ test('a dated replacement preserves the decision and retires its incoming links'
   expect(compare(changed, state, base)).toEqual([])
   expect(compare(changed, state, base, { 'board/SPEC.md': '[wheel](../DECISIONS.md#wheel)' }).join()).toContain('retired')
   expect(compare(changed.replace('2027-01-01. See', 'See'), state, base).join()).toContain('replacement date')
+  expect(compare(changed.replace('[new design](#support)', 'later study'), state, base).join()).toContain('replacement link')
+  expect(compare(changed.replace('#support', '#wheel'), state, base).join()).toContain('replacement link')
   expect(compare(log + replacement.replace('Simplify', '2027-01-01. Simplify'), state, {log:changed,state}).join()).toContain('rewrote')
+})
+
+test('a question can be clarified or answered but its topic cannot disappear', () => {
+  const question = '| Which support? <a id="support"></a> | 7 |'
+  const asked = log.replace('## Still open', '## Still open\n' + question)
+  const prior = {log:asked, state}
+  expect(compare(asked.replace('Which', 'What kind of'), state, prior)).toEqual([])
+  expect(compare(log.replace(row, row+'\n'+replacement), state, prior)).toEqual([])
+  expect(compare(log, state, prior).join()).toContain('Lost open question')
+  expect(compare(asked.replace('id="support"', 'id="wheel"'), state).join()).toContain('Duplicate')
+  expect(compare(asked.replace(' <a id="support"></a>', ''), state).join()).toContain('Incomplete question')
+})
+
+test('historical replacements can form a chain but cannot point in a circle', () => {
+  const latest = '| 2027-01-01 | Use a bearing | Test the fit <a id="bearing"></a> |'
+  const chain = changed.replace(replacement, latest) + '\n' +
+    replacement.replace('Simplify assembly','2027-01-01. Use a [bearing](#bearing)')
+  expect(compare(chain, state, {log:changed,state})).toEqual([])
+  expect(compare(chain.replace('#bearing', '#wheel'), state).join()).toContain('circular')
+  expect(compare(chain.replace('#support', '#bearing'), state, {log:changed,state}).join()).toContain('Reason changed')
+})
+
+test('dependent decisions can follow a replacement without rewriting evidence', () => {
+  const dependent = '| 2026-12-27 | Test the [wheel](#wheel) | Measure the [wheel](#wheel) using [this method](test.md) <a id="trial"></a> |'
+  const withTrial = (s: string) => s.replace('## Still open', dependent + '\n## Still open')
+  const prior = { state, log: withTrial(log) }
+  const updated = withTrial(changed).replaceAll('](#wheel)', '](#support)')
+  expect(compare(updated, state, prior)).toEqual([])
+  expect(compare(withTrial(changed), state, prior).join()).toContain('retired')
+  expect(compare(updated.replace('Measure', 'Ignore'), state, prior).join()).toContain('Reason changed')
+  expect(compare(updated.replace('test.md', 'other.md'), state, prior).join()).toContain('Reason changed')
+  expect(compare(updated.replace('](#support)', '](#trial)'), state, prior).join()).toContain('rewrote')
 })
 
 test('drops, edits in place, duplicate IDs and repeated choices fail', () => {
