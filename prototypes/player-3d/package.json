@@ -1,0 +1,6 @@
+{
+  "name": "dj-decks-viewer",
+  "private": true,
+  "scripts": { "build": "bash build.sh" },
+  "dependencies": { "three": "0.180.0" }
+}

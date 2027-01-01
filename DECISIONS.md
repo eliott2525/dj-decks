@@ -158,6 +158,8 @@ One line per choice. If we change our mind, the old line moves to "Replaced" wit
 | 2027-01-01 | Use round buttons in the 3D player study. Put Beat Jump below the two loop rows on the left. | The previous pair crowded the screen corner. This puts the three pairs in line above Cue. The physical layout stays open until chapter 8. |
 | 2027-01-01 | Try Back and Browse above the selector in the upper right of the 3D study. Leave Search to the touchscreen and omit a separate Waveform button. | Browse already returns from the library to the waveform. Back does the same from Search. This keeps the space between the screen and wheel clear. |
 | 2027-01-01 | Remove the two Nudge buttons from the 3D player study. | Turning the rim of the wheel already moves the track slightly forward or back. |
+| 2027-01-01 | Put Back on the left and Browse on the right in one row centred above Select. | This keeps both buttons together and leaves 14 mm between the nearest button seat and the display in the model. |
+| 2027-01-01 | Publish the [3D viewer](prototypes/player-3d/README.md) with simulated screens. | Anyone can inspect the layout and download the models without an account. |
 
 ## Still open
 
