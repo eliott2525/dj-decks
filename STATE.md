@@ -14,6 +14,7 @@ Resolve the [voltage warnings](chapters/05-onto-the-raspberry-pi/README.md#first
 
 ## Last things done
 
+- [Mac window checks](mac/README.md#tests) cover keyboard focus after closing Music folders and a page reload while playing.
 - [First run on the Pi](chapters/05-onto-the-raspberry-pi/README.md#first-run). The tested build is recorded there. Later software trials need separate verification before installation.
 - [Playlist](chapters/03-the-music-library/README.md#the-decision-and-the-test) and [screen](chapters/04-the-screen/README.md#the-decision-and-the-test) accepted on the Mac. The engine passed the [30-minute test](chapters/02-the-sound-engine/README.md#the-30-minute-test).
 - [Explore the player in 3D](https://eliott2525.github.io/dj-decks/#player). The [layout study](DECISIONS.md#study-buttons) and [mixer target](DECISIONS.md#mixer-layout) are separate from the [first build](DECISIONS.md#tabletop).
