@@ -113,7 +113,11 @@ class Session(Program):
 
     async def receive(self, message):
         try:
-            await self.page.evaluate('message => window.decks?.receive(message)', message)
+            # During reload the HTML section named "decks" can appear on window before bridge.js.
+            # A reply from the old session has no listener then. Still fail on a broken bridge.
+            await self.page.evaluate("""message => {
+                if (window.decks !== document.getElementById('decks')) window.decks?.receive(message)
+            }""", message)
         except Exception as error:
             # A page that is being replaced can't listen.
             if not any(word in str(error) for word in ('navigat', 'destroyed', 'closed')):

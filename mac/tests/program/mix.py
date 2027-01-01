@@ -99,6 +99,16 @@ async def test_the_place_that_is_shown_is_the_one_that_is_heard(s):
     await s.quit()
 
 
+async def test_reply_before_the_new_page_installs_its_bridge(s):
+    # Hold the page between the section and the script, independent of browser timing.
+    await s.page.goto('about:blank')
+    await s.page.set_content('<section id="decks"></section>')
+    assert await s.page.evaluate('window.decks instanceof HTMLElement')
+    await s.receive({'session': 0, 'number': 1})
+    await s.load_page()
+    await s.quit()
+
+
 async def test_a_page_that_begins_again_while_a_deck_plays(s):
     await s.load(0, 'Alpha')
     await s.page.evaluate('app.press(0, "play")')
