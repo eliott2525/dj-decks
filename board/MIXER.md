@@ -13,6 +13,8 @@ This is the contract between the board and the mixer for chapters 9 and 10 of th
 
 What the mixer does with the news is in [the hands](../mixer/SPEC.md#the-hands), and the program that opens the cable in [`mixer/program`](../mixer/program/README.md).
 
+> **Two-channel prototype.** The [default mixer layout](../chapters/01-what-the-deck-does/README.md#on-the-mixer) follows the [channel decision](../DECISIONS.md#mixer-layout), [EQ and Send](../DECISIONS.md#mixer-eq) and [echo tempo](../DECISIONS.md#mixer-tempo). The channel count, EQ, effects controls and manual tempo options below describe the current prototype.
+
 ## What is on the panel
 
 | Kind | How many | Which |

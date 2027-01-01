@@ -46,15 +46,22 @@ We agreed on this list on 21 December 2026, and added five functions the day aft
 | Sync | Let the player match the speeds for you | Later |
 | Hot cues | Jump to saved points in the track | Later |
 
-| On the mixer | What it does | Version 1 |
+## On the mixer
+
+The [default design](../../DECISIONS.md#mixer-layout) has four stereo channels. The exercise above uses the two in the middle. The [software prototype](../../mixer/SPEC.md) still handles two channels.
+
+| Control | What it does | Version 1 |
 |---|---|---|
-| Two channels with a slider | Set how loud each player is in the room | Yes |
-| Bass, mid and treble knobs | Swap the bass of two tracks, so they don't fight | Yes |
+| Four vertical faders | Set each source’s volume in the room. Player A uses channel 2 and B uses 3 | Yes |
+| LINE on channels 1 and 4 | Plug in a guest CDJ or another line-level source on either side | Yes |
+| Gain | Match the incoming levels before mixing | Yes |
+| Low, Low Mid, High Mid, High | Adjust the four frequency bands separately on each channel | Yes |
 | Headphones button on each channel | Choose what you hear in private | Yes |
 | Headphones blend and volume | Hear the next track over what the room hears | Yes |
 | Main volume and level lights | Set the room volume and see if it's too loud | Yes |
 | Filter | Fade a track by removing its bass or treble | Yes |
-| Effects | Echo, reverb | Yes |
+| SEND on each channel | Set how much of that source goes into the shared effect | Yes |
+| Shared echo and reverb controls | Choose the effect and its settings. Echo tempo comes only from a player | Yes |
 | Crossfader | Slide from one player to the other in one move | Later |
 
 Leaving something out of version 1 doesn't rule it out for later. It keeps the first player small enough to finish.

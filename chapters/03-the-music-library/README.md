@@ -12,12 +12,14 @@ The track plays at 120 beats per minute (BPM). That puts the kicks half a second
 
 ## Try a playlist
 
-The [redesigned Mac app](../../mac/README.md#try-it) is ready for this. Make a short playlist of familiar tracks. Choose **Copy to a stick**, then **Choose a folder instead…**. The folder takes the place of a USB stick for this first test.
+Make a playlist of three familiar tracks in an order that is easy to recognise, for example C, A, B. Export just that playlist. On the Mac you can use a new folder for a rehearsal. On the Pi use a [prepared USB stick](../../engine/pi/startup/README.md#when-something-is-missing).
 
-Open the folder in [Deck Screen](../../screen/README.md). Check that the tracks appear in the order you chose and that each one plays.
+Open the export in [Deck Screen](../../screen/README.md). Check the order, find a track by name and play each song. On one track with a steady tempo, try a four-beat loop near the start and again near the end. Does the loop start on the kick both times? If it drifts, note the track and time.
 
 ## The decision and the test
 
 We [prepare songs on the Mac](../../DECISIONS.md#decided). We still have to choose how the player will find beats for songs the Mac has never seen.
 
-**Chapter 3 is finished when** you can quickly find any of your tracks on the stick and the beat grid lands on the kick.
+**The test:** find any of your tracks quickly on the stick and check that the beat grid lands on the kick.
+
+The owner [confirmed the playlist check](../../DECISIONS.md#mac-acceptance) on the Mac on 26 December. The result did not specify a folder or a stick. Check the physical stick with the [first Pi player](../05-onto-the-raspberry-pi/README.md).

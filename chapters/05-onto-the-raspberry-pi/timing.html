@@ -1,0 +1,29 @@
+<figure id="load-demo">
+  <style>
+    #load-demo { background:var(--light); padding:1.3rem; border-radius:14px }
+    #load-demo label { display:block; font-weight:bold; margin-bottom:1rem }
+    #load-demo input { display:block; width:100%; margin:.7rem 0; accent-color:var(--blue) }
+    #load-demo output { float:right }
+  </style>
+  <p>Example times from selecting a track. Move either marker.</p>
+  <label>First sound <output></output><input type="range" min="0" max="3" step=".05" value=".35"></label>
+  <label>Full track <output></output><input type="range" min="0" max="3" step=".05" value="2.3"></label>
+  <figcaption aria-live="polite"></figcaption>
+  <script>
+    const timing = document.getElementById('load-demo')
+    function compareTimes() {
+      const results = [...timing.querySelectorAll('input')].map((input, i) => {
+        const seconds = input.valueAsNumber
+        input.previousElementSibling.textContent = seconds.toFixed(2) + ' s'
+        return seconds <= [0.5, 2][i]
+      })
+      timing.querySelector('figcaption').textContent = [
+        results[0] ? 'Sound starts on time.' : 'Sound starts late.',
+        results[1] ? 'Loading finishes on time.' : 'Loading finishes late.',
+        'The two-hour run is a separate test.'
+      ].join(' ')
+    }
+    timing.oninput = compareTimes
+    compareTimes()
+  </script>
+</figure>

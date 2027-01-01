@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 600 159" font-family="sans-serif" font-size="18" fill="#212932">
+  <rect width="600" height="159" rx="14" fill="#eef0f0"/>
+  <path d="M40 89H560" stroke="#98a5ac" stroke-width="6"/>
+  <path d="M40 89H170" stroke="#2558d6" stroke-width="6"/>
+  <path d="M40 76v26m130-26v26m390-26v26" stroke="#212932" stroke-width="3"/>
+  <text x="40" y="54">Select</text><text x="170" y="54" text-anchor="middle">Sound</text><text x="560" y="54" text-anchor="end">Full track</text>
+  <text x="40" y="130">0 s</text><text x="170" y="130" text-anchor="middle">0.5 s</text><text x="560" y="130" text-anchor="end">2 s</text>
+</svg>

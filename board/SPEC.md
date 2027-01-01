@@ -51,7 +51,9 @@ One change: bits 0 to 4 are the number of the button, bit 7 is 1 for down, and t
 |---|---|---|---|---|---|---|---|---|---|---|
 | Button | Play | Cue | Loop in | Loop out / Exit | 4 beat | 8 beat | Browse push | Jump back | Jump ahead | A hand on the wheel |
 
-The hand is slower than the buttons: the chip that is planned for it needs about 10 ms to be sure of it, by calculation. The board gives the time at which the chip said it.
+See the [study controls](../prototypes/player-3d/README.md#controls) for the gap between the model and this pin table.
+
+The hand is slower than the buttons: the chip in the firmware trial needs about 10 ms to be sure of it, by calculation. The board gives the time at which the chip said it.
 
 The board only says that a button went down. What `4 beat` does while a loop is on is up to the player.
 
@@ -156,7 +158,7 @@ The tapes in `recordings/` come from pretended hands on the same rules as in the
 
 - A USB number of our own, before a board leaves the house.
 - 2 ms instead of 1 for a press that comes late, in the engine's rule 2: after the first measurement with a real board and a loaded Raspberry Pi.
-- The wheel is planned with an AS5048A for the angle and an AT42QT1011 for the hand. Nobody has tried either. Which way the AS5048A counts isn't in its datasheet: one line in the pin table turns it round.
+- The [wheel will be homemade](../DECISIONS.md#wheel-build). The firmware trial assumes an AS5048A for the angle and an AT42QT1011 for the hand. The sensors are still open. Neither has been tested on the wheel. Which way the AS5048A counts isn't in its datasheet: one line in the pin table turns it round.
 - A sensor without power whose wire lies at 0 V looks like a wheel that stands still at 0.
 - If a hang really starts the whole chip again. The program asks for it as Raspberry Pi's own code does, and only a real board can show it.
 - Which end of the slider is faster.

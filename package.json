@@ -5,7 +5,8 @@
   "type": "module",
   "scripts": {
     "build": "bun site/build.ts",
-    "check": "bun site/check.ts"
+    "records": "bun site/records.ts",
+    "check": "bun test site/records.test.ts && bun site/check.ts"
   },
   "devDependencies": {
     "@fontsource/b612": "^5.3.1",

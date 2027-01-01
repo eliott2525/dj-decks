@@ -6,7 +6,7 @@ Building a DJ setup from zero, in the open: two standalone players and a digital
 
 [Explore the decks in 3D](https://eliott2525.github.io/dj-decks/) · [See the player from above](https://eliott2525.github.io/dj-decks/#player)
 
-**Status:** just started. Nothing is built yet. [See where we are](STATE.md).
+[Current build, test results and next step](STATE.md) · [Decisions and open questions](DECISIONS.md)
 
 ## The plan
 

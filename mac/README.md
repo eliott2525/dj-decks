@@ -162,7 +162,7 @@ Packaging fetches the same checksum-verified Beat This! model as the library. Se
 
 ## Looking, listening and correcting
 
-A waveform only moves you in the song. Only **Grid** changes the beat lines.
+[A waveform only moves you in the song](../DECISIONS.md#mac-seek). Only **Grid** changes the beat lines.
 
 | | How |
 |---|---|

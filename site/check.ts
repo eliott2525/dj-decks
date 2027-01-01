@@ -2,6 +2,7 @@
 import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import { dirname, join, normalize } from 'node:path'
 import { $ } from 'bun'
+import { checkRecords } from './records'
 import { chapterFolders, read, readRoadmap, readState, root, slug } from './content'
 
 const problems: string[] = []
@@ -19,7 +20,11 @@ for (const folder of chapterFolders) {
 }
 
 const files = (await $`git ls-files --cached --others --exclude-standard`.cwd(root).text()).trim().split('\n').filter((f) => existsSync(join(root, f)))
-const anchors = (file: string) => [...read(file).matchAll(/^#+ (.+)$/gm)].map((m) => slug(m[1]))
+problems.push(...checkRecords(files))
+const anchors = (file: string) => [
+  ...[...read(file).matchAll(/^#+ (.+)$/gm)].map((m) => slug(m[1])),
+  ...[...read(file).matchAll(/<a id="([^"]+)"><\/a>/g)].map((m) => m[1]),
+]
 for (const file of files.filter((f) => f.endsWith('.md'))) {
   for (const [, href] of read(file).matchAll(/\]\(([^)\s]+)\)/g)) {
     if (/^https?:/.test(href)) continue
