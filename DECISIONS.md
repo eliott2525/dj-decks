@@ -155,6 +155,7 @@ One line per choice. If we change our mind, the old line moves to "Replaced" wit
 | 2026-12-26 | In the Mac app, Delete works only on songs, and the space bar never presses the last button again | A newcomer's test deleted a whole playlist with one key, and opened dialogs with the space bar. A playlist is deleted in its own menu |
 | 2026-12-26 | The checks of Decks on a Mac run on macOS 26 only | The owner has no need for macOS 15. Free Macs are scarce at GitHub, so each check now waits for one and not for two |
 | 2026-12-26 | The redesigned Mac app is accepted: the new window, with playlists, folders, two decks and the mixer | The owner tried it on their Mac: "really good". They gave no count of late sound blocks |
+| 2027-01-01 | Use round buttons in the 3D player study. Put Beat Jump below the two loop rows on the left. | The previous pair crowded the screen corner. This puts the three pairs in line above Cue. The physical layout stays open until chapter 8. |
 
 ## Still open
 

@@ -13,7 +13,7 @@ The owner [takes a playlist to the player](chapters/03-the-music-library/README.
 
 ## Last things done
 
-- The 3D study now follows the [player board](board/SPEC.md#from-the-board-to-the-player-64-bytes). We checked that all 11 controls have the same positions on both players and in the single-player view. The lights are a preview. We still need to try the layout by hand.
+- The [player layout study](DECISIONS.md#decided) gives each [software button](screen/controls/src/lib.rs) a place on the panel. Nine of those presses still have no switch on the [first board](board/SPEC.md#from-the-board-to-the-player-64-bytes). We still need to try the spacing by hand.
 - Chapter 2 passed the [30-minute Mac test](chapters/02-the-sound-engine/README.md#the-30-minute-test).
 - **All finished programs are now in `main`.** A playlist goes the whole way in one version: made in the Mac app, exported, found on the player's screen, played. Everything below was tested with pretended hands, sticks, sound cards and songs. The full playlist test still needs real music. This version never ran on a real Raspberry Pi, a real button board or a real stick.
 - [The Mac app](mac/README.md) has its [new window](mac/window/README.md): two decks on top, the music below, and a sidebar over the full height. Playlists, the copy to a stick, the mixer and the effects are in it, and it [asks nobody to check beats](DECISIONS.md#decided). A lost sound output stays silent until you choose one ([what it can't see](mac/README.md#when-an-output-changes)). The owner tried it on their Mac and [accepted it](DECISIONS.md#decided) on 2026-12-26.
