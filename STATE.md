@@ -1,6 +1,6 @@
 # Where we are
 
-**Now: chapter 3, The music library.** Updated 2026-12-26.
+**Now: chapter 3, The music library.** Updated 2027-01-01.
 
 ## Next step
 
@@ -9,10 +9,11 @@ The owner [takes a playlist to the player](chapters/03-the-music-library/README.
 ## Waiting for the owner
 
 - On a CDJ, with a loop on: pull the first kick back with the wheel. Do you hear what is before the loop, or its end?
-- How does the song list open on a player without a keyboard? A touch on the source tile, or a button of its own. Until then nobody can load a first song there.
+- Try the [navigation layout](DECISIONS.md#decided) by hand before choosing the switches for the first player.
 
 ## Last things done
 
+- [Open the public 3D player](https://eliott2525.github.io/dj-decks/#player). Its [proposed layout](DECISIONS.md#decided) has five buttons beyond the [first board](board/SPEC.md#from-the-board-to-the-player-64-bytes). We still need to test opening the library and search without a keyboard.
 - Chapter 2 passed the [30-minute Mac test](chapters/02-the-sound-engine/README.md#the-30-minute-test).
 - **All finished programs are now in `main`.** A playlist goes the whole way in one version: made in the Mac app, exported, found on the player's screen, played. Everything below was tested with pretended hands, sticks, sound cards and songs. The full playlist test still needs real music. This version never ran on a real Raspberry Pi, a real button board or a real stick.
 - [The Mac app](mac/README.md) has its [new window](mac/window/README.md): two decks on top, the music below, and a sidebar over the full height. Playlists, the copy to a stick, the mixer and the effects are in it, and it [asks nobody to check beats](DECISIONS.md#decided). A lost sound output stays silent until you choose one ([what it can't see](mac/README.md#when-an-output-changes)). The owner tried it on their Mac and [accepted it](DECISIONS.md#decided) on 2026-12-26.

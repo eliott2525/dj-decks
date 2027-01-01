@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="icon" href="data:,">
+<title>DJ decks · Four-channel study</title>
+<link rel="stylesheet" href="style.css?v=moad">
+<script type="importmap">{"imports":{"three":"./three.module.min.js"}}</script>
+<script type="module" src="viewer.js?v=pair-9"></script>
+</head>
+<body>
+<header>
+  <a href="https://github.com/eliott2525/dj-decks">‹ &nbsp; DJ decks</a>
+  <h1>DJ decks · 04</h1>
+  <a class="source" href="https://assets.teenage.engineering/_img/629f08ce9915ab0004f7bc22_2048.jpg" target="_blank" rel="noopener">Workshop photo ↗</a>
+</header>
+<main>
+  <nav aria-label="Section" id="sections"></nav>
+  <section id="stage" aria-label="Interactive model">
+    <img id="fallback" src="thumbs/decks.webp?v=pair-9" alt="Two players and four mixer channels">
+    <canvas aria-label="Drag to rotate. Scroll or pinch to zoom."></canvas>
+    <div id="status" role="status">Loading 3D…</div>
+  </section>
+  <div id="controls">
+    <div class="switch" id="angles" role="group" aria-label="Camera">
+      <button data-angle="angle">Angle</button><button data-angle="top">Top</button><button data-angle="low">Front</button><button data-angle="back">Rear</button>
+    </div>
+    <button id="power" aria-pressed="false">Stage lights</button>
+    <button id="save" disabled>GLB ↓</button>
+  </div>
+  <div id="caption"><p id="description"></p><span>Drag to rotate &nbsp; / &nbsp; Pinch or scroll to zoom</span></div>
+</main>
+<footer>
+  <span>Four-channel concept based on <a href="https://teenage.engineering/now/2022#moad" target="_blank" rel="noopener">Teenage Engineering’s MOAD</a>. The players and mixer follow our control layout. The surrounding equipment is a visual reference.</span>
+  <a href="https://assets.teenage.engineering/_img/629f08db9915ab0004f7bc36_2048.jpg" target="_blank" rel="noopener">Control detail ↗</a>
+</footer>
+</body></html>
