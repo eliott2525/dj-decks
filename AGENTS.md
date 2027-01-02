@@ -8,7 +8,22 @@ The owner is building DJ decks from zero and learning everything on the way. Thi
 2. Read [DECISIONS.md](DECISIONS.md): what is settled and what is open.
 3. Open the current chapter in `chapters/`.
 
-Don't rely on an old chat. If it isn't in these files, it isn't decided.
+Run `git fetch origin main` and `bun run records` before editing and again before handoff. The local report uses cached refs. It cannot see another machine’s unpushed work or messages. Compare the private handoff and any available second checkout, including unsent changes. Inspect changes to STATE.md, DECISIONS.md and the relevant spec on active branches and in open pull requests. Check for pending evidence from other worktrees and the private project if available. Compare commit IDs even when the branch names match. Say which sources were unavailable. Treat a disagreement as unresolved and continue independent work.
+
+## Record changes as they happen
+
+- Do this even in a discussion without code. Record an explicit choice the same day. Give it a stable topic name, date, scope, reason and link to the affected spec or test. Close the matching open question. Move a replaced choice to Replaced with the date and reason. Keep an owner's preference distinct from an implementation choice.
+- Keep suggestions and trials labelled as proposals. A question, a drawing or silence cannot approve a design. Preserve conflicting evidence. Ask the owner only for unresolved preferences or required approval.
+- Record a result in the relevant chapter or spec with the exact revision, method, observation, limitation and next check. Record a failure as promptly as a pass. Separate calculations, simulations, physical tests and owner acceptance. Link the evidence instead of repeating it.
+- Recheck dependent specifications, software, hardware, price assumptions and instructions. Identify each mismatch that remains. If the next action changes, rewrite STATE.md. Keep private details out of the public record.
+- When several agents work together, one coordinator writes the shared state and decision log. Workers return their evidence and proposed changes immediately. The coordinator re-reads both files before editing and compares with the latest main before integration. No worker overwrites another team's update.
+- Report the record path and revision at handoff. Distinguish local, pushed, merged and installed work. If the record is pending, explain why. Never claim an unmerged change is available to every agent. Honour explicit read-only requests.
+
+Use one permanent, unique topic ID per choice. In the Decided table end the reason with `<a id="topic-name"></a>`. Link directly to it from affected documents, as in the [panel decision](DECISIONS.md#panel-size). For a replacement, keep the old ID, date and choice under Replaced. Start the last column with the replacement date. Make its first internal link point to the new ID. Give the new choice its own ID. Update the linked documents in the same change. The checks catch structural conflicts. Read the actual wording for changes in meaning.
+
+Give each question in Still open a topic ID at the end of its first cell. Keep it when clarifying the question. When the question is settled, move its ID to the dated answer in Decided. This keeps links working and makes a dropped question visible in review.
+
+If working on an older checkout, read the current instructions from main first. Keep simulations and unfinished trials on their own branches until tested against main. If a conversation produces a choice without code, the decision and affected records are the work. Finish the same handoff.
 
 ## One place for each thing
 
@@ -29,7 +44,7 @@ Never copy a fact into a second file. Link to it.
 
 1. Update `STATE.md`.
 2. Add any new decision to `DECISIONS.md`.
-3. Run `bun run check`.
+3. Include a Markdown record in each changed component or add a link to that component in the decision log, state or chapter. Run `bun run check` and `bunx tsc -p .`. Reconcile failures before merging. Review proposals, pending trials and evidence with the coordinator.
 4. Commit these files together with the work.
 
 ## Writing a chapter

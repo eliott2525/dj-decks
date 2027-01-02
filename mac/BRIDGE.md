@@ -189,6 +189,9 @@ means as for the test export in the first section.
   to do. The program also tells it as `sticks(list)` in `decks.on` when one comes or
   goes. A stick that comes back can have another id. During a copy to a stick this
   list stands still. `"stickEject", {id}` takes one off, so that it can be pulled out.
+  Success removes that id from the window and the worker's last published list.
+  Reinserting the same stick between scans must restore it in the window, even
+  when its id and free space are unchanged.
 - A copy to a stick begins with `"exportTracks"`, as above. `"exportStick", {id}` takes
   the place of `exportTo` and returns {number,name,update,other,damaged,repair,chosen,
   corrections,lost}. It writes nothing on the stick, but it takes the corrections of

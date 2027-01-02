@@ -6,6 +6,8 @@ This is the plan for the "We do" part of chapter 4 of the [roadmap](../ROADMAP.m
 
 **The drawing of record** is the approved prototype, [`prototypes/deck-screen/screen/`](../prototypes/deck-screen/screen/). Every place, size, colour and word comes from its `screen.css` and its scripts, as the 7 inch panel shows it: 1280 x 720. Where this file says nothing, the prototype counts. Where both say nothing, do what a CDJ-3000 does, and write it down here.
 
+The prototype above is a layout reference. The [first panel size](../DECISIONS.md#panel-size) and [landscape resolution](../DECISIONS.md#panel-resolution) set the hardware target. The [installed build](../chapters/05-onto-the-raspberry-pi/README.md#first-run) centres 1080 rows on a 1200-row display. A separate full-height touch trial still needs integration and a physical test.
+
 ## The parts
 
 | Folder | Is | May not |

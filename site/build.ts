@@ -19,7 +19,7 @@ function link(href: string) {
   const chapter = path.match(/(\d\d)-[^/]+\/README\.md$/)
   if (chapter) return `chapter-${Number(chapter[1])}.html${end}`
   if (path.endsWith('ROADMAP.md') || path.endsWith('STATE.md')) return `index.html${end}`
-  if (path.endsWith('SPEC.md')) return `engine.html${end}`
+  if (/(^|\/)engine\/SPEC\.md$/.test(path) || path === 'SPEC.md') return `engine.html${end}`
   if (path.endsWith('DECISIONS.md')) return `decisions.html${end}`
   return `${repo}/blob/main/${path.replace(/^(\.\.\/)+/, '')}${end}`
 }
@@ -80,7 +80,7 @@ const drawing = read('site/decks.svg')
     `<a class="tag" data-chapter="${n}" href="#chapter-${n}" aria-label="Chapter ${n}, ${all[n - 1].name}">${inner}</a>`)
 
 const home = `<h1>Building DJ decks from zero</h1>
-<p class="lead">Two players and a mixer that work without a laptop. There are ${all.length} chapters, in order. Each one ends with something that works.</p>
+<p class="lead">Two players and a four-channel mixer that work without a laptop. There are ${all.length} chapters, in order. Each one ends with something that works.</p>
 <section class="here"><h2>You are at chapter ${state.chapter}: ${state.name}</h2>${markdown(state.next)}<a class="button" href="chapter-${state.chapter}.html">Open chapter ${state.chapter}</a></section>
 <figure class="decks">${drawing}<figcaption>Dashed parts don’t exist yet. They turn solid when their chapter is finished. <span class="wide">Each number is the chapter that builds the part. Click one to read about it.</span></figcaption></figure>
 <div id="roadmap">${stages.map((s) => `<section class="stage"><div class="about"><h2>${s.name}</h2>${markdown(s.intro)}<p class="result"><b>You end up with</b> ${s.result}</p></div><div>${s.chapters.map(chapterRow).join('\n')}</div></section>`).join('\n')}</div>

@@ -549,6 +549,21 @@ def test_a_song_without_an_artist_leaves_no_empty_line(page):
     assert words and words == words.strip() and '\n\n' not in words, words
 
 
+def test_close_does_not_take_focus_back_after_the_next_move(page):
+    page.locator('#folders').focus()
+    page.keyboard.press('Enter')
+    dialog = page.get_by_role('dialog', name='Music folders')
+    expect(dialog).to_be_focused()
+    no_file(page, 1)
+    # Move in the same turn so the browser cannot deliver the queued close event first.
+    focused = dialog.evaluate("""dialog => new Promise(resolve => {
+        dialog.addEventListener('close', () => resolve(document.activeElement.id), { once: true })
+        dialog.close()
+        document.querySelector('#missing').focus()
+    })""")
+    assert focused == 'missing', focused
+
+
 def test_the_keyboard_does_all_of_it(page):
     page.locator('#folders').focus()
     page.keyboard.press('Enter')

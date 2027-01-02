@@ -10,7 +10,7 @@ text{font:700 20px B612,Helvetica,Arial,sans-serif;fill:#23292c;text-anchor:midd
 </style>
 <rect width="960" height="400" fill="#d5d9da"/>
 <rect class="box" x="40" y="190" width="240" height="170" rx="14"/><circle class="o" cx="160" cy="290" r="52"/><text x="160" y="222">Player A</text>
-<rect class="box" x="360" y="190" width="240" height="170" rx="14"/><text x="480" y="222">Mixer</text>
+<rect class="box" x="360" y="190" width="240" height="170" rx="14"/><text x="480" y="222">Mixer · 2 + 3</text>
 <rect class="box" x="680" y="190" width="240" height="170" rx="14"/><circle class="o" cx="800" cy="290" r="52"/><text x="800" y="222">Player B</text>
 <path class="a" d="M280 290h140v-160h-60"/>
 <path class="b" d="M680 290h-140v-160h60"/>

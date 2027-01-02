@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 174" font-family="sans-serif" font-size="17" fill="#ecf1f8">
+  <rect width="640" height="174" rx="14" fill="#212932"/>
+  <text x="24" y="35">Playing A</text><text x="402" y="35">Playing A</text>
+  <path d="M24 91h14l5-23 6 46 8-61 7 76 8-60 6 34 8-17 8 6h20l5-17 7 29 6-50 6 71 8-62 6 47 7-25 7 6h62" stroke="#77c2ff" stroke-width="4" fill="none"/>
+  <path d="M129 48v86" stroke="#ffb745" stroke-width="3"/>
+  <path d="M255 70h123l-8-8m8 8-8 8M378 112H255l8 8m-8-8 8-8" stroke="#ccd7e4" stroke-width="2" fill="none"/>
+  <text x="316" y="57" text-anchor="middle">Search</text><text x="316" y="139" text-anchor="middle">Return</text>
+  <rect x="398" y="61" width="216" height="38" fill="#26589a" rx="5"/>
+  <text x="410" y="86">Track B</text><text x="410" y="128">Track C</text>
+</svg>

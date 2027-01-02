@@ -370,8 +370,15 @@ app.part('folders', () => {
       ask()
     }
     function shut() { root.close() }
-    // Its button can be gone, because nothing is missing any more.
-    root.addEventListener('close', () => { if (from && from !== document.body) (from.getClientRects().length ? from : from.closest('#side') ? add : document.getElementById('list')).focus({ preventScroll: true }) })
+    root.addEventListener('close', () => {
+      // The browser queues close. Tab may already have moved on from the opener.
+      if (root.open || !from || from === document.body) return
+      const active = document.activeElement
+      if (active && active !== document.body && active !== from && !root.contains(active)) return
+      // The opener disappears when the last missing file comes back.
+      const target = from.getClientRects().length ? from : from.closest('#side') ? add : document.getElementById('list')
+      target.focus({ preventScroll: true })
+    })
 
     function note(words, back = false) {
       text(line.firstChild, words)

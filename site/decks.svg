@@ -1,5 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="-10 0 1220 540" role="img" aria-labelledby="decks-title">
-<title id="decks-title">Two players with a mixer between them, seen from above. The numbers are the roadmap chapters that build each part.</title>
+<title id="decks-title">Two players with a four-channel mixer between them, seen from above. The numbers are the roadmap chapters that build each part.</title>
 <style>
 .bg{fill:#d5d9da}
 .part{fill:none;stroke:#5d666b;stroke-width:1.6;stroke-dasharray:5 4;stroke-linecap:round;stroke-linejoin:round}
@@ -22,7 +22,22 @@
 <g class="part" data-chapter="5"><rect x="318" y="100" width="76" height="56" rx="4"/><rect x="344" y="118" width="22" height="22"/><path d="M328 106v5M334 106v5M340 106v5M346 106v5M352 106v5M358 106v5M364 106v5M370 106v5M376 106v5M382 106v5M394 114h5v12h-5M394 134h5v12h-5"/></g>
 <g class="part" data-chapter="7"><circle cx="214" cy="356" r="110"/><circle cx="214" cy="356" r="82"/><circle cx="260" cy="316" r="15"/><circle cx="214" cy="356" r="5"/></g>
 <g class="part" data-chapter="6"><circle cx="72" cy="404" r="17"/><circle cx="72" cy="450" r="17"/><path class="solid" d="M67 442l13 8l-13 8z"/><rect x="362" y="264" width="10" height="182" rx="5"/><rect x="352" y="342" width="30" height="20" rx="4"/><path d="M384 274h6M384 294h6M384 314h6M384 334h6M384 354h10M384 374h6M384 394h6M384 414h6M384 434h6"/><circle cx="356" cy="200" r="20"/><path d="M356 180v10"/></g>
-<g class="part" data-chapter="10"><circle cx="528" cy="128" r="18"/><path d="M528 110v11"/><circle cx="528" cy="178" r="18"/><path d="M528 160v11"/><circle cx="528" cy="228" r="18"/><path d="M528 210v11"/><rect x="513" y="268" width="30" height="16" rx="8"/><rect x="523" y="306" width="10" height="146" rx="5"/><circle cx="672" cy="128" r="18"/><path d="M672 110v11"/><circle cx="672" cy="178" r="18"/><path d="M672 160v11"/><circle cx="672" cy="228" r="18"/><path d="M672 210v11"/><rect x="657" y="268" width="30" height="16" rx="8"/><rect x="667" y="306" width="10" height="146" rx="5"/><rect x="506" y="324" width="44" height="22" rx="4"/><rect x="650" y="412" width="44" height="22" rx="4"/></g>
+<g class="part" data-chapter="10">
+<defs><g id="channel-strip">
+<circle cy="110" r="11"/><path d="M0 99v6"/>
+<circle cy="142" r="11"/><path d="M0 131v6"/>
+<circle cy="174" r="11"/><path d="M0 163v6"/>
+<circle cy="206" r="11"/><path d="M0 195v6"/>
+<circle cy="238" r="11"/><path d="M0 227v6"/>
+<circle cy="270" r="11"/><path d="M0 259v6"/>
+<circle cy="302" r="11"/><path d="M0 291v6"/>
+<rect x="-13" y="324" width="26" height="13" rx="4"/>
+<rect x="-4" y="350" width="8" height="99" rx="4"/></g></defs>
+<use href="#channel-strip" x="498"/><rect x="481" y="437" width="34" height="16" rx="3"/>
+<use href="#channel-strip" x="550"/><rect x="533" y="362" width="34" height="16" rx="3"/>
+<use href="#channel-strip" x="650"/><rect x="633" y="404" width="34" height="16" rx="3"/>
+<use href="#channel-strip" x="702"/><rect x="685" y="437" width="34" height="16" rx="3"/>
+</g>
 <g class="part" data-chapter="9"><path class="wave" d="M586 120h10M604 120h10M586 133h10M604 133h10M586 146h10M604 146h10M586 159h10M604 159h10M586 172h10M604 172h10M586 185h10M604 185h10M586 198h10M604 198h10M586 211h10M604 211h10M586 224h10M604 224h10M586 237h10M604 237h10"/><path d="M528 466h144M600 466v-20M594 452l6 -7l6 7"/></g>
 <g class="part" data-chapter="11"><path d="M828 74v-20h24v20M834 54v-14h12v14"/></g>
 <g class="part" data-chapter="11"><rect x="808" y="96" width="236" height="122" rx="5"/><path d="M820 196h70M820 206h44M1032 201h-40"/></g>

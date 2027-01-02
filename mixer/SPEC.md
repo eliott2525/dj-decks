@@ -6,6 +6,8 @@ This is the plan for [chapter 9](../ROADMAP.md), started early, as software with
 
 What is marked **ours** below is our own choice, because no maker publishes it. The owner decides by ear.
 
+> **Two-channel prototype.** The [default mixer layout](../chapters/01-what-the-deck-does/README.md#on-the-mixer) follows the [channel decision](../DECISIONS.md#mixer-layout), [EQ and Send](../DECISIONS.md#mixer-eq) and [echo tempo](../DECISIONS.md#mixer-tempo). The channel count, EQ, effects controls and manual tempo options below describe the current prototype.
+
 ## The way of the sound
 
 The order matters more than any single control. It decides who can hear what.

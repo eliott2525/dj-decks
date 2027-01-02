@@ -162,7 +162,7 @@ Packaging fetches the same checksum-verified Beat This! model as the library. Se
 
 ## Looking, listening and correcting
 
-A waveform only moves you in the song. Only **Grid** changes the beat lines.
+[A waveform only moves you in the song](../DECISIONS.md#mac-seek). Only **Grid** changes the beat lines.
 
 | | How |
 |---|---|
@@ -173,6 +173,14 @@ A waveform only moves you in the song. Only **Grid** changes the beat lines.
 [scroll.js](window/scroll.js) draws both waveforms and moves them. It can't change a beat.
 
 ## Tests
+
+In [the stick test at `77088cea`](https://github.com/eliott2525/dj-decks/actions/runs/53218976270/job/164804940025), WebKit missed a reinserted folder after eject. The FAT32 and exFAT runs passed. The [regression test](src/drives.rs) puts the folder back before the next scan with exactly the same free space. The old worker sent no update because the list looked identical.
+
+On 2027-01-02 the [eject reply](BRIDGE.md#copy-to-a-stick) began updating the worker's record of what is visible. The regression test then received exactly one update. Both Rust drive tests and all 11 stick export tests passed on Linux. A quick reconnect on a Mac with a physical stick remains to be tested.
+
+On 2027-01-01 [the keyboard test at `1832c739`](https://github.com/eliott2525/dj-decks/actions/runs/53214129895/job/164789616357) lost focus after closing Music folders. The [regression test](tests/page/music_in.py) moves focus before the browser delivers the close event. Both Chromium and WebKit returned focus to Edit before the fix. Both now keep it on the missing files button. The keyboard test also checks the fallback to Add music when the last file comes back.
+
+The [reload test](tests/program/mix.py) exercises a reply arriving before the new window installs its bridge. In the [first run](https://github.com/eliott2525/dj-decks/actions/runs/53212975306/job/164785915559), Chromium exposed the HTML section named `decks` before the script ran. The test driver mistook it for a listener and stopped reading. The separate playback test checks that the track, position and sound survive a page reload.
 
 [The Linux workflow](../.github/workflows/decks-prep.yml) runs Rust checks, drives the local page in WebKit and Chromium, and connects it to the actual Rust program over pipes with temporary silent WAV files. [One test](tests/passes.py) takes made-up songs through [both passes](#two-passes) with the real AI model. It adds a folder, plays and corrects songs in between, and stops and kills the program in each pass. [Another one](tests/journey.py) goes the whole way: it makes a playlist in the window, exports it while the AI model works, and lets a script press the buttons of the real [screen program](../screen/README.md). That finds the playlist in the same order, and loops the corrected song on its beats. A separate job cross-compiles the bundle and checks the executable, model and archive permissions. [The interface](BRIDGE.md) describes the messages that cross the window boundary.
 

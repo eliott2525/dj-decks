@@ -1,0 +1,32 @@
+<figure id="browse-demo">
+  <style>
+    #browse-demo { background:#212932; color:white; padding:1.3rem; border-radius:14px }
+    #browse-demo button { font:inherit; border:0; border-radius:8px; padding:.45rem 1rem; cursor:pointer }
+    #browse-demo .display { margin:1rem 0; height:7rem; display:grid; align-items:center }
+    #browse-demo svg { width:100%; height:100% }
+    #browse-demo [hidden] { display:none }
+    #browse-demo select { font:inherit; padding:.5rem }
+  </style>
+  <strong>Playing A</strong>
+  <div class="display">
+    <svg viewBox="0 0 400 90" role="img" aria-label="Waveform of track A">
+      <path d="M0 45h28l4-16 5 36 6-57 7 72 8-56 4 33 8-18 6 6h21l5-11 5 21 5-43 7 66 8-53 6 37 8-23 5 6h42l5-18 5 37 7-58 6 77 6-47 8 19 5-10h36l7-21 6 49 6-59 8 59 7-46 6 32 7-14h83" fill="none" stroke="#77c2ff" stroke-width="4"/>
+      <path d="M200 1v88" stroke="#ffb745" stroke-width="3"/>
+    </svg>
+    <select hidden size="3" aria-label="Highlight another track"><option>Track B</option><option>Track C</option><option>Track D</option></select>
+  </div>
+  <button type="button">Search</button>
+  <figcaption aria-live="polite">Silent example. Try highlighting another track.</figcaption>
+  <script>
+    const demo = document.getElementById('browse-demo')
+    const list = demo.querySelector('select')
+    const toggle = demo.querySelector('button')
+    toggle.onclick = () => {
+      list.hidden = !list.hidden
+      demo.querySelector('svg').toggleAttribute('hidden', !list.hidden)
+      toggle.textContent = list.hidden ? 'Search' : 'Return to waveform'
+      demo.querySelector('figcaption').textContent = list.hidden
+        ? 'Track A is still playing.' : 'Highlight a song. Only loading it would replace A.'
+    }
+  </script>
+</figure>
