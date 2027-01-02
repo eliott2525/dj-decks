@@ -4,6 +4,7 @@ import json
 import re
 import subprocess
 import tempfile
+from hashlib import sha256
 from pathlib import Path
 
 total = 0
@@ -51,7 +52,11 @@ with tempfile.TemporaryDirectory() as temp:
         mass = float(re.search(r"; filament used \[g\] = ([0-9.]+)", text)[1])
         layers = text.count(";LAYER_CHANGE")
         assert layers and mass > 0, stl
-        results[stl.name] = {"layers": layers, "grams": mass}
+        results[stl.name] = {
+            "layers": layers,
+            "grams": mass,
+            "sha256": sha256(stl.read_bytes()).hexdigest(),
+        }
         print(stl.name, layers, "layers,", mass, "g")
         if stl.name.startswith("J1-"):
             total += mass

@@ -159,17 +159,27 @@ export function createViewer(canvas, parts, state, pick) {
     }
     ctx.putImageData(img, 0, 0)
     // An on-screen azimuth indicator, only while the demonstration is running.
-    if (turning && (!selected || selected.id === '01') && elevation > 0) {
+    delete canvas.dataset.marker
+    if (turning && (!selected || ['01', '02'].includes(selected.id))) {
       const theta = yaw + angle - Math.PI / 2
-      const surface = parts[0].box[5] + (solo ? 0 : parts[0].explode * amount) - tz
-      const x = width / 2 + scale * 62 * Math.cos(theta)
-      const y = height / 2 - scale * (ce * surface + se * 62 * Math.sin(theta))
-      ctx.save()
-      ctx.fillStyle = '#ff632e'
-      ctx.beginPath()
-      ctx.ellipse(x, y, scale * 4, scale * 4 * se, 0, 0, Math.PI * 2)
-      ctx.fill()
-      ctx.restore()
+      const mark = selected || parts[0]
+      const radius = mark.id === '02' ? 83 : 62
+      const face = mark.id === '02' && elevation < 0 ? 1.6 : mark.box[elevation >= 0 ? 5 : 2]
+      const surface = face + (solo ? 0 : mark.explode * amount) - tz
+      const x = width / 2 + scale * radius * Math.cos(theta)
+      const y = height / 2 - scale * (ce * surface + se * radius * Math.sin(theta))
+      if (keys[Math.round(y) * width + Math.round(x)] === parts.indexOf(mark)) {
+        canvas.dataset.marker = mark.id
+        ctx.save()
+        ctx.fillStyle = '#ff632e'
+        ctx.strokeStyle = '#ffffff'
+        ctx.lineWidth = side
+        ctx.beginPath()
+        ctx.ellipse(x, y, scale * 4, scale * 4 * Math.abs(se), 0, 0, Math.PI * 2)
+        ctx.fill()
+        ctx.stroke()
+        ctx.restore()
+      }
     }
     if (
       !solo &&
@@ -192,7 +202,9 @@ export function createViewer(canvas, parts, state, pick) {
         ['04b', 'Roulement'],
         ['06', 'Aimant'],
         ['09', 'Support'],
+        ['12', 'Tactile'],
         ['13', 'Feutre', true],
+        ['18', 'Ressort', true],
         ['17', 'Frein', true],
         ['05', 'Flasque', true],
         ['08', 'Capteur', true],
@@ -209,7 +221,7 @@ export function createViewer(canvas, parts, state, pick) {
             }
           }
         if (py == null) continue
-        const label = id.slice(0, 2) + (width / side >= 580 ? '  ' + title : '')
+        const label = (id === '04b' ? '04' : id) + (width / side >= 580 ? '  ' + title : '')
         const end = right ? width - side * 14 : side * 14
         const tick = end + (right ? -1 : 1) * (ctx.measureText(label).width + side * 6)
         if (right ? tick <= px + 8 : tick >= px - 8) continue
@@ -269,10 +281,10 @@ export function createViewer(canvas, parts, state, pick) {
       magnify(Math.exp(-e.deltaY * 0.01))
     }
   }
-  let spinFrame
+  let spinFrame, savedCamera
   function animate(t) {
     if (!state().turning) return
-    if (last) angle -= Math.min(100, t - last) * 0.0014
+    if (last) angle -= Math.min(0.028, (t - last) * 0.00072)
     last = t
     draw()
     spinFrame = requestAnimationFrame(animate)
@@ -280,6 +292,12 @@ export function createViewer(canvas, parts, state, pick) {
   new ResizeObserver(() => fit()).observe(canvas)
   return {
     fit,
+    saveCamera: () => {
+      savedCamera = { yaw, elevation, zoom }
+    },
+    restoreCamera: () => {
+      if (savedCamera) ({ yaw, elevation, zoom } = savedCamera)
+    },
     flip: () => fit(true, elevation >= 0),
     update: fit,
     zoom: magnify,

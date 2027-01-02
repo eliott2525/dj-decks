@@ -68,7 +68,7 @@
       color: var(--active);
       text-underline-offset: 3px;
     }
-    input {
+    input[type='range'] {
       accent-color: #2874bf;
       min-width: 55px;
     }
@@ -196,6 +196,9 @@
       padding: 9px 0;
       gap: 10px;
       font-size: 13px;
+    }
+    #legend {
+      flex: 1;
     }
     .slider input {
       flex: 1;
@@ -355,11 +358,14 @@
       .toolbar {
         gap: 4px;
       }
+      nav {
+        gap: 3px;
+      }
       .toolbar button,
       .mode button,
       .slider button {
         font-size: 12px;
-        padding: 7px;
+        padding: 7px 5px;
       }
       .stamp,
       .hint {
@@ -397,8 +403,9 @@
     </div>
     <div class="toolbar">
       <nav aria-label="Vues">
-        <button data-view="whole">Montée</button><button data-view="open">Éclatée</button
-        ><button data-view="cut">Coupe</button><button data-view="axis">Le centre</button>
+        <button data-view="axis">Le centre</button><button data-view="whole">Montée</button
+        ><button data-view="open">Éclatée</button><button data-view="cut">Coupe</button
+        ><button data-view="brake">Frein</button>
       </nav>
       <span class="grow"></span>
       <div class="mode">
@@ -425,10 +432,12 @@
           ><input id="explode" type="range" min="0" max="100" step="1" value="65" /><span
             class="mono"
             id="amount"
-          ></span
-          ><button id="motion" aria-pressed="false">Fixe / mobile</button>
+          ></span>
         </div>
-        <div id="legend"></div>
+        <div class="line">
+          <div id="legend"></div>
+          <button id="motion" aria-pressed="false">Fixe / mobile</button>
+        </div>
       </div>
       <div>
         <div id="detail" aria-live="polite">
@@ -464,28 +473,34 @@
     </details>
     <details id="how">
       <summary>Dans quel ordre monter la roue ?</summary>
+      <p>
+        Avant le montage, essayer le roulement sur les deux formes de TEST-fit et tester le toucher à plat. Le
+        gabarit reste hors de la roue. Suivre GUIDE.md pour les contrôles.
+      </p>
       <ol>
         <li>
-          <b>Vérifier l’impression.</b> Imprimer seulement TEST-fit, puis essayer les deux bagues du roulement
-          avec les deux formes. Un ajustement à la main, sans jeu sensible ni effort sur les billes, est
-          indispensable. Voir le guide avant de continuer.
+          <b>Préparer la roue 02.</b> Tarauder les trois avant-trous de l’axe au pas M3. Vérifier la position
+          de l’aimant 06, puis sa retenue après collage.
         </li>
         <li>
-          <b>Préparer le socle 03.</b> Former les filets M3, poser le cuivre 11, faire descendre le fil par la
-          fente. Présenter la carte 12 en dessous. Garder les pieds libres le temps du montage.
+          <b>Préparer le socle 03.</b> Poser les trois écrous 19 côté dessus. Poser le cuivre 11, faire
+          descendre le fil par la fente. Présenter la carte 12 en dessous. Garder les pieds libres.
         </li>
         <li>
-          <b>Poser le frein.</b> Mettre 15 par le haut, visser 17 avec 16 par le bas. Poser 14 puis 13 par le
-          haut. Reculer la vis pour garder le feutre libre.
+          <b>Poser le frein.</b> Mettre 15 par le haut et visser 17 avec 16 par le bas. Poser le ressort 18
+          sur le bout de 17. Coiffer le ressort avec le poussoir 14 muni du feutre 13. Reculer la vis pour
+          libérer le feutre.
         </li>
         <li>
-          <b>Monter l’axe.</b> Introduire 04 sous le socle et le soutenir. Descendre 02 dans la bague
-          intérieure. Par dessous, serrer légèrement 05 avec les trois vis 07. Vérifier la rotation. Centrer
-          06 et contrôler sa trajectoire avant collage.
+          <b>Retourner ensemble 02 et 03.</b> Placer les trois cales amovibles comme dans le guide. Poser le
+          dessus de la roue sur une surface plane. Enfiler le roulement 04 autour de l’axe, dans le socle.
+          Serrer légèrement le flasque 05 sur la bague intérieure avec les trois vis courtes 07.
         </li>
         <li>
-          <b>Présenter la carte 08.</b> Sur 09, centrer la puce sur l’aimant. Sortir les fils par la fente.
-          Fixer 09 avec 10. Contrôler l’écart sur un tour entier, puis vérifier que la roue tourne librement.
+          <b>Fermer le logement du roulement.</b> Placer 08 sur les quatre pions de 09. Sortir les fils par la
+          fente. Engager la collerette de 09 dans 03. Serrer les trois vis longues 10 dans les écrous 19.
+          Contrôler l’écart entre l’aimant et la puce par les deux fenêtres. Remettre à l’endroit et retirer
+          les cales.
         </li>
         <li>
           <b>Fixer les quatre pieds.</b> Passer un collier dans chaque pied et sous le tasseau. Brider les
@@ -533,8 +548,9 @@
     <details>
       <summary>Ce qu’il reste à prouver</summary>
       <p>
-        Les STL décrivent les cinq pièces rigides à imprimer. Les détails internes du roulement, les cartes,
-        la visserie et le cuivre sont représentés par leurs volumes utiles. Les fils et les colles figurent au
+        Les cinq STL numérotés décrivent les pièces à imprimer. La carte 12 sert à mesurer le toucher. Le
+        logiciel actuel du lecteur ne sait pas la lire. Les détails internes du roulement, les cartes, la
+        visserie et le cuivre sont représentés par leurs volumes utiles. Les fils et les colles figurent au
         budget. Ils ne sont pas dessinés. L’éclaté sépare les pièces pour les lire, sans simuler le trajet de
         montage.
       </p>
@@ -544,6 +560,7 @@
         branchement à ce stade.
       </p>
     </details>
+    <p class="quiet mono" id="revision"></p>
     <script id="data" type="application/json">
       __DATA__
     </script>

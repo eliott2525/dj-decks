@@ -6,7 +6,7 @@ export function shopping(parts) {
   const goods = [
     [
       '01',
-      'Alu 5052 · Uxcell P-2114956',
+      'Alu 5052 Ø150 × 3 mm · Uxcell P-2114956',
       count('01'),
       2,
       21.48,
@@ -49,10 +49,40 @@ export function shopping(parts) {
       10,
       10.14,
       'https://www.vis-express.fr/vis-metaux-laiton-tete-cylindrique-tc-fendue-din-84/22539-2371734-vis-metaux-laiton-tete-cylindrique-tc-fendue-m3x12.html',
-      'Laiton non magnétique. Pour deux roues, un lot de 100 revient moins cher que deux lots de 10.',
+      'Laiton non magnétique. Réservées au flasque 05.',
       'u',
       2,
-      [100, 12.18],
+    ],
+    [
+      '10',
+      'Vis laiton M3 × 25 · DIN 84',
+      count('10'),
+      10,
+      10.14,
+      'https://www.vis-express.fr/vis-metaux-laiton-tete-cylindrique-tc-fendue-din-84/22545-2371412-vis-metaux-laiton-tete-cylindrique-tc-fendue-m3x25.html',
+      'Vis traversantes pour le support 09.',
+      'u',
+      2,
+    ],
+    [
+      '19',
+      'Écrous laiton M3 · DIN 934',
+      count('19'),
+      10,
+      4.44,
+      'https://www.vis-express.fr/ecrou-laiton-hexagonal-hu-din-934-din-934/33001-ecrou-laiton-hexagonal-hu-m3.html',
+      '5,5 mm sur plats. Vérifier la hauteur de 2,4 mm.',
+      'u',
+      2,
+    ],
+    [
+      '18',
+      'Ressort CA0540-040-0105 · Ø5,4 × 10,5',
+      count('18'),
+      1,
+      5,
+      'https://www.ressorts-standard.com/Ressorts/comp040.htm',
+      'Provision de 5 € à faire confirmer. Tarif A de 2006 périmé. Fil 0,40 mm, raideur 0,60 N/mm, longueur minimale en charge 3,2 mm.',
     ],
     [
       '11',
@@ -67,12 +97,12 @@ export function shopping(parts) {
     ],
     [
       '12',
-      'SparkFun AT42QT1011 · SEN-14520',
+      'Adafruit MPR121 · ADA1982',
       count('12'),
       1,
-      6.2,
-      'https://www.gotronic.fr/art-module-touche-tactile-sen-14520-27979.htm',
-      'Touche externe à essayer. Ce module ne donne que oui ou non.',
+      10.2,
+      'https://www.gotronic.fr/art-module-tactile-capacitif-12-entrees-ada1982-22162.htm',
+      'Pour mesurer le signal sur le banc. Interface I²C. Le logiciel actuel ne sait pas la lire.',
     ],
     [
       '13',
@@ -136,7 +166,7 @@ export function shopping(parts) {
       'm',
       1,
     ],
-  ].map(([id, name, n, pack, price, url, note, unit = 'u', extra = 0, bulk]) => ({
+  ].map(([id, name, n, pack, price, url, note, unit = 'u', extra = 0]) => ({
     id,
     name,
     n,
@@ -146,11 +176,20 @@ export function shopping(parts) {
     note,
     unit,
     extra,
-    bulk,
+
     vendor: new URL(url).hostname.replace(/^www\./, ''),
-    date: ['PETG', '13', 'EP'].includes(id) ? '12/2026' : '02/01/2027',
+    date: id === '18' ? 'Provision' : ['PETG', '13', 'EP'].includes(id) ? '12/2026' : '02/01/2027',
   }))
+  const dimensions = {
+    '06': 'Aimantation diamétrale, Ø6 × 2,5 mm',
+    '08': 'Carte 22 × 28 mm',
+    11: 'Quatre bandes de 25 × 75 mm',
+    12: 'Enveloppe 33 × 20 × 12 mm',
+    15: '10 mm sur plats',
+    16: '10 mm sur plats',
+  }
   for (const p of parts) {
+    p.dim = dimensions[p.id]
     p.shop = p.file ? 'PETG' : p.id === '06' ? '08' : p.ref
     if (!goods.some((g) => g.id === p.shop)) throw Error('Missing reference ' + p.id)
   }
@@ -158,9 +197,7 @@ export function shopping(parts) {
   const packs = (wheels, reserve) =>
     total((g) => {
       const need = g.n * wheels + (reserve ? g.extra : 0)
-      return Math.min(
-        ...[[g.pack, g.price], ...(g.bulk ? [g.bulk] : [])].map(([n, price]) => Math.ceil(need / n) * price),
-      )
+      return Math.ceil(need / g.pack) * g.price
     })
   // One delivery per domain. Unknown charges stay blank.
   const estimates = {
@@ -180,7 +217,7 @@ export function shopping(parts) {
   const equipment = [
     'Imprimante PETG et lit utile de 210 × 210 mm',
     'Pied à coulisse, comparateur sur support et cales',
-    'Multimètre et essai de référence du toucher',
+    'Multimètre, contrôleur I²C et enregistreur des deux capteurs',
     'Fer à souder, étain, repères de fils et retenue du câble',
     'Quatre serre-joints et établi ouvert au milieu',
     'Carte du lecteur, alimentation protégée et instruments de contrôle',
@@ -212,21 +249,24 @@ export function shopping(parts) {
 export const notes = {
   '01': 'Le dessus se colle sur la roue. Le métal reste isolé. On espère détecter la main à travers le plastique et l’air.',
   '02': 'Le bord strié, le plateau et l’axe central forment un seul bloc. La grande face plane se pose sur le lit de l’imprimante.',
-  '03': 'Le socle porte le roulement, le cuivre et le frein. Les quatre pieds se fixent au banc une fois le dessous monté.',
-  '04': 'La bague intérieure tourne avec l’axe. Deux rangées de billes dans le même roulement guident le mouvement.',
+  '03': 'Le socle porte le roulement, le cuivre et le frein. Les pieds se fixent au banc après la pose du support 09.',
+  '04a':
+    'La bague intérieure tourne avec l’axe. Deux rangées de billes dans le même roulement guident le mouvement.',
   '04b':
-    'La bague extérieure reste dans le socle. Le gris représente aussi les billes et les flasques internes, sans les détailler.',
+    'La bague extérieure reste dans le socle. Le dessin simplifie les billes et les protections du roulement.',
   '05': 'Cette rondelle imprimée retient la bague intérieure par le bas. Le bout de l’axe passe au centre.',
   '06': 'Prévu dans le kit 08. Il se loge au bout de l’axe 02, au-dessus de la puce. La position de ses pôles indique l’angle.',
-  '07': 'Trois vis en laiton serrent le flasque sur l’axe. Les trois trous du plastique sont à tarauder, pour former le filet.',
+  '07': 'Les trois vis courtes serrent le flasque sur l’axe. Les trois trous du plastique sont à tarauder, pour former le filet.',
   '08': 'La puce lit le champ de l’aimant sans le toucher. Aligner la puce sur l’axe, le circuit imprimé est décalé.',
-  '09': 'Cette pièce ferme le logement du roulement. Le fond porte la carte et la fente laisse sortir les fils.',
-  10: 'Ces trois vis se retirent par le dessous pour accéder au capteur et au flasque. Même référence que 07.',
+  '09': 'La collerette centre le support sous le roulement. Les quatre pions positionnent la carte. Deux fenêtres permettent de contrôler l’écart entre l’aimant et la puce.',
+  10: 'Ces trois vis se retirent par le dessous pour accéder au capteur et au flasque. Elles se vissent dans les trois écrous 19.',
   11: 'Quatre bandes reliées forment un seul capteur sous la roue. Elles restent immobiles et ne frottent pas.',
-  12: 'Cette carte devrait détecter une main sur le dessus via le cuivre. Le risque est de confondre survol et toucher.',
+  12: 'La carte mesure le signal du cuivre. Le test doit distinguer un doigt posé, une paume en survol et une poussée du bord. Le lecteur actuel ne sait pas lire cette carte.',
   13: 'Le feutre effleure le dessous du plateau. En appuyant davantage, on freine la roue. Il doit rester remplaçable.',
-  14: 'Le petit cylindre coulisse dans le socle. La vis le pousse vers le haut, sans toucher directement la roue.',
+  14: 'Le petit cylindre coulisse dans le socle. Le ressort pousse le feutre vers le plateau.',
+  18: 'Le ressort sous le poussoir absorbe une partie des petites irrégularités du plateau. Les spires sont schématiques.',
+  19: 'Ces trois écrous se glissent dans le dessus du socle avant de mettre la roue. Ils reçoivent les vis 10.',
   15: 'Le logement hexagonal empêche cet écrou de tourner quand on ajuste le frein.',
   16: 'Ce deuxième écrou bloque le réglage sous le socle. Même référence que 15.',
-  17: 'Réglage d’atelier, par dessous, roue arrêtée, avec deux clés de 10. Un huitième de tour déplace le poussoir de 0,125 mm.',
+  17: 'Réglage d’atelier, par dessous, roue arrêtée, avec deux clés de 10. Un tour déplace la vis de 1 mm.',
 }
