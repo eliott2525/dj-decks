@@ -13,7 +13,11 @@ with (out / "J1-pieces.csv").open(encoding="utf-8-sig") as file:
     items = list(csv.DictReader(file, delimiter=";"))
 with (out / "J1-budget.csv").open(encoding="utf-8-sig") as file:
     costs = list(csv.reader(file, delimiter=";"))[1:]
-refs = {row[0] for row in costs if row[0] not in ("Outil", "Total indicatif")}
+refs = {
+    row[0]
+    for row in costs
+    if row[0] not in ("Outil", "Total indicatif", "Port", "À vérifier", "Avec port partiel")
+}
 assert all(row["Référence budget"] in refs for row in items)
 assert {row["Fichier"] for row in items if row["Fichier"]} == {
     path.name for path in out.glob("J1-*.stl")
@@ -22,20 +26,29 @@ assert sum(int(row["Quantité"]) for row in items if row["Quantité"].isdecimal(
 assert sum(int(row["Quantité"]) for row in items if row["Référence budget"] == "07") == 6
 assert len([p for p in items if p["Référence budget"] == "08"]) == 2
 assert len([p for p in items if p["Référence budget"] == "04"]) == 2
-basket = [list(map(float, row[3:7])) for row in costs if row[0] in refs]
+basket = [list(map(float, row[3:7])) + [row[10], row[11]] for row in costs if row[0] in refs]
 setup = sum(float(row[6]) for row in costs if row[0] == "Outil")
 actual = [float(row[6]) for row in costs if row[0] == "Total indicatif"]
-expected = [sum(n * price / size for n, _, size, price in basket)]
-for wheels, reserve in ((1, False), (1, True), (2, True)):
+expected = [sum(n * price / size for n, _, size, price, *_ in basket)]
+for wheels, reserve in ((1, False), (1, True), (2, True), (2, False)):
     expected.append(
         sum(
-            math.ceil((n * wheels + extra * reserve) / size) * price
-            for n, extra, size, price in basket
+            min(
+                math.ceil((n * wheels + extra * reserve) / size) * price,
+                math.ceil((n * wheels + extra * reserve) / float(bulk)) * float(rate)
+                if bulk
+                else math.inf,
+            )
+            for n, extra, size, price, bulk, rate in basket
         )
         + (setup if reserve else 0)
     )
 assert actual == [round(price, 2) for price in expected]
-print("Verified quantities, print files and four budget estimates", actual)
+shipping = [float(row[6]) for row in costs if row[0] == "Port" and row[6]]
+partial = [float(row[6]) for row in costs if row[0] == "Avec port partiel"]
+assert partial == [round(price + sum(shipping), 2) for price in actual[2:4]]
+assert len({len(r) for r in costs}) == 1
+print("Verified quantities, print files and budget scenarios", actual, partial)
 with sync_playwright() as pw:
     mode = "cpu"
     b = pw.chromium.launch(args=["--disable-webgl"])
@@ -113,7 +126,18 @@ with sync_playwright() as pw:
     assert "24,90" in page.locator("#gauge").text_content()
     assert "52,16" in page.locator("#gauge").text_content()
     shot("sample")
-    click("details#shop summary")
+    click("details#how summary")
+    assert page.locator("#foot").get_attribute("d").startswith("M")
+    assert "87,68" in page.locator("#spacing").text_content()
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+    click("details#shop > summary")
+    assert str(partial[0]).replace(".", ",") in page.locator("#reads b").first.inner_text()
+    page.locator("#reads summary").first.click()
+    assert page.locator("#reads details a").count() == len([r for r in costs if r[0] == "Port"])
+    page.locator("#reads summary").last.click()
+    page.locator("#reads input[type=checkbox]").first.check()
+    page.locator("#bench").screenshot(path=out / "cpu-bench.png")
+    page.locator("#reads").screenshot(path=out / "cpu-budget.png")
     assert page.locator("tbody tr").count() == len(refs)
     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
     assert not errors, errors

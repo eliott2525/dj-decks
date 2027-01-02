@@ -124,7 +124,13 @@ add("02", "Roue et axe", rotor, "35465d", 81, rot=True, print_face=180)
 # Fixed carrier. Printed top down. Hole opens from the bottom. Four integral
 # legs leave room for both modules, the harness and access from underneath.
 body = disk(73, -5, 0) + disk(35, -23.6, -5)
-body += around(ring(5.5, 10, -44, -5).translate((62, 0, 0)), range(45, 360, 90))
+# Each opposing pair sits on a bench rail along X. Thread a removable tie
+# across the foot in Y and under the rail. No fastener inside the rotor.
+foot_at = 62 / math.sqrt(2)
+foot = ring(5.5, 10, -44, -5) - block(0, 0, 6, 22, -39, -36)
+for x in (-foot_at, foot_at):
+    for y in (-foot_at, foot_at):
+        body += foot.translate((x, y, 0))
 body += block(71, 0, 16, 17, -5, 0) + disk(9, -15.5, 0, brake_x)
 body -= disk(23, -25, 1) + disk(seat / 2, -25, -3)
 body -= around(disk(pilot / 2, -24, -11, 30, n=40))
@@ -206,11 +212,18 @@ def coupon():
     mesh_of(boss + gauge).export(path)
     c = trimesh.load_mesh(path)
     assert c.is_volume and c.body_count == 2
+    # Cut a foot back out of the finished carrier so this view includes
+    # the actual printed openings, even after subsequent body operations.
+    leg = body ^ block(foot_at, foot_at, 21, 21, -45, -5)
+    leg_path = section_path(radial(leg.translate((-foot_at, -foot_at, 0)), 90))
+    assert leg_path.count("M") == 4
     sample = {
         "boss": section_path(boss),
         "seat": section_path(gauge),
         "post_d": shaft,
         "housing_d": seat,
+        "foot": leg_path,
+        "rail_spacing": round(2 * foot_at, 2),
     }
     (OUT / "sample.json").write_text(json.dumps(sample))
 
@@ -233,6 +246,16 @@ def assembled_glb():
 
 def check():
     count = 0
+    # Bench, excluded from the wheel count. Check four straight tie paths
+    # and both 25 × 25 mm rails against the finished assembly.
+    for y in (-foot_at, foot_at):
+        rail = block(0, y, 300, 25, -69, -44)
+        for solid in solids:
+            assert (solid ^ rail).volume() < 1e-4
+        for x in (-foot_at, foot_at):
+            strap = block(x, y, 4.8, 26, -39, -37.5)
+            assert (strap ^ body).volume() < 1e-4
+            assert (block(x, y, 21, 21, -45, -5) ^ body).volume() > 8000
     # Preserve two 0.4 mm roads between a counterbore and the centre opening.
     assert cap_radius - head_radius - cap_bore >= 0.8
     assert shaft / 2 - cap_radius - 1.5 >= 1.8

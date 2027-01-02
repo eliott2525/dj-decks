@@ -6,6 +6,9 @@ const dot = (col) => '<span class="dot" style="background:#' + col + '"></span>'
 const canvas = $('scene')
 const french = (n) => n.toLocaleString('fr-FR', { minimumFractionDigits: 2 })
 const color = (id) => '#' + parts.find((p) => p.id === id).color
+$('foot').setAttribute('d', sample.foot)
+$('foot').setAttribute('fill', color('03'))
+$('spacing').textContent = 'Entre les axes des tasseaux · ' + french(sample.rail_spacing) + ' mm'
 $('gauge').innerHTML = `
   <path d="${sample.boss}" fill="${color('02')}" transform="translate(24 23)" fill-rule="evenodd"/>
   <path d="${sample.seat}" fill="${color('03')}" transform="translate(87 23)" fill-rule="evenodd"/>
@@ -38,6 +41,8 @@ const row = (g) =>
   '">' +
   g.name +
   '</a><br><small>' +
+  g.date +
+  ' · ' +
   g.note +
   '</small></td><td class="num">' +
   g.n +
@@ -51,18 +56,21 @@ const row = (g) =>
   g.unit +
   '<br>' +
   money(g.price) +
+  (g.bulk ? '<br>' + g.bulk[0] + ' u<br>' + money(g.bulk[1]) : '') +
   '</td></tr>'
+const missing = budget.shipping.filter((s) => s.amount == null).length
 $('reads').innerHTML =
-  '<p>Par roue montée <b>' +
-  money(budget.single) +
-  '</b> · Lots pour une roue <b>' +
-  money(budget.one) +
-  '</b></p>' +
-  '<p>Avec essais, réserves et petit outillage chiffrés, prévoir au moins <b>' +
-  money(budget.first) +
-  '</b> pour une roue ou <b>' +
-  money(budget.two) +
-  '</b> pour deux. Estimation du 2 janvier 2027, hors livraison, accès à l’imprimante, mesures, soudure, électronique commune du lecteur et éventuels minimums de commande.</p>' +
+  `<p><b>Premier achat estimé pour une roue · ${money(budget.first + budget.known)}</b>
+    avec les frais déjà chiffrés. Il manque encore ${missing} tarifs de livraison, les éventuels minimums de commande et les outils à vérifier.</p>
+    <p>Les lots coûtent ${money(budget.one)} pour une roue. La cible de 100 € est dépassée. Pour deux roues, les lots partagés reviennent à ${money(budget.pair / 2)} par roue avant les essais, les outils et le port.</p>
+    <p>Avec les essais, les réserves et ${money(budget.once)} de petit matériel, compter ${money(budget.first)} pour une roue ou ${money(budget.two)} pour deux hors port. Avec les mêmes frais partiels, deux roues reviennent à ${money(budget.two + budget.known)}.</p>
+    <p>Les quantités utilisées sur une roue valent ${money(budget.single)} en répartissant les lots. On ne peut pas les commander à ce prix.</p>
+    <details><summary>Port et préparation · ${money(budget.known)} chiffrés</summary>
+    <p>Hypothèse en France métropolitaine, un envoi par site. Vérifier les montants au panier.</p>
+    ${budget.shipping.map((s) => `<p><a target="_blank" rel="noopener" href="${s.link}">${s.vendor}</a> · ${s.amount === null ? '' : money(s.amount) + ' · '}${s.note}</p>`).join('')}</details>
+    <details><summary>Matériel à vérifier avant toute commande</summary>
+    <p>Coche uniquement ce que tu as déjà ou peux emprunter. Le reste est à chiffrer. Les coches ne sont pas sauvegardées.</p>
+    ${budget.equipment.map((t) => `<p><label><input type="checkbox"> ${t}</label></p>`).join('')}</details>` +
   '<div class="scroller"><table><thead><tr><th>Rep.</th><th>Source</th><th class="num">Monté</th><th class="num">Lot</th></tr></thead><tbody>' +
   goods.map(row).join('') +
   '</tbody></table></div>' +

@@ -25,7 +25,14 @@ const html = (await file('index.html'))
 await Bun.write('dist/J1.html', html)
 const csv = (rows) =>
   '\uFEFF' +
-  rows.map((row) => row.map((c) => '"' + String(c).replaceAll('"', '""') + '"').join(';')).join('\r\n') +
+  rows
+    .map((row) =>
+      row
+        .concat(Array(rows[0].length - row.length).fill(''))
+        .map((c) => '"' + String(c).replaceAll('"', '""') + '"')
+        .join(';'),
+    )
+    .join('\r\n') +
   '\r\n'
 await Bun.write(
   'dist/J1-pieces.csv',
@@ -67,6 +74,9 @@ await Bun.write(
       'Prix lot EUR',
       'Source',
       'Limites',
+      'Relevé',
+      'Autre lot',
+      'Prix autre lot EUR',
     ],
     ...budget.goods.map((g) => [
       g.id,
@@ -78,15 +88,42 @@ await Bun.write(
       g.price.toFixed(2),
       g.url,
       g.note,
+      g.date,
+      g.bulk?.[0] ?? '',
+      g.bulk?.[1] ?? '',
     ]),
     ...budget.tools.map(([name, price]) => ['Outil', name, 'u', 0, 1, 1, price.toFixed(2), '', 'Provision']),
-    ...['single', 'one', 'first', 'two'].map((k, i) => [
+    ...budget.shipping.map((s) => [
+      'Port',
+      s.vendor,
+      'EUR',
+      '',
+      '',
+      '',
+      s.amount?.toFixed(2) ?? '',
+      s.link,
+      s.note,
+      '02/01/2027',
+    ]),
+    ...budget.equipment.map((name) => [
+      'À vérifier',
+      name,
+      '',
+      '',
+      '',
+      '',
+      '',
+      '',
+      'Présent, à emprunter ou à chiffrer',
+    ]),
+    ...['single', 'one', 'first', 'two', 'pair'].map((k, i) => [
       'Total indicatif',
       [
         'Monté pour une roue',
         'Lots pour une roue',
         'Premier achat pour une roue avec matériel chiffré',
         'Deux roues avec matériel chiffré',
+        'Lots pour deux roues',
       ][i],
       'EUR',
       '',
@@ -95,6 +132,17 @@ await Bun.write(
       budget[k].toFixed(2),
       '',
       'Hors livraison, atelier, mesures, soudure, électronique commune et minimums fournisseur.',
+    ]),
+    ...['first', 'two'].map((key, i) => [
+      'Avec port partiel',
+      i ? 'Deux roues' : 'Une roue',
+      'EUR',
+      '',
+      '',
+      '',
+      (budget[key] + budget.known).toFixed(2),
+      '',
+      'Frais inconnus et outils non chiffrés exclus.',
     ]),
   ]),
 )

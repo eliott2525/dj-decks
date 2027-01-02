@@ -442,6 +442,10 @@
     <details id="sample">
       <summary>Que faut-il imprimer pour le premier essai ?</summary>
       <p>
+        Pour la roue complète, la simulation suppose une imprimante PETG avec un lit utile de 210 × 210 mm.
+        Vérifie la place disponible avant d’engager les frais.
+      </p>
+      <p>
         <b>TEST-fit.stl</b> réunit deux petites formes. À gauche, la partie courte de l’axe 02. À droite, le
         bord du logement 03. Les deux sont dessinés en coupe, dans le sens d’impression.
       </p>
@@ -453,6 +457,10 @@
         style="max-width: 620px; width: 100%"
       ></svg>
       <p id="gaugeText"></p>
+      <p>
+        Avant la grande impression, vérifier aussi si le cuivre peut détecter une main à travers un
+        échantillon plat. Voir le protocole dans GUIDE.md.
+      </p>
     </details>
     <details id="how">
       <summary>Dans quel ordre monter la roue ?</summary>
@@ -464,26 +472,59 @@
         </li>
         <li>
           <b>Préparer le socle 03.</b> Former les filets M3, poser le cuivre 11, faire descendre le fil par la
-          fente. Présenter la carte 12 en dessous. Fixer les pieds au banc, avec accès par le dessous.
+          fente. Présenter la carte 12 en dessous. Garder les pieds libres le temps du montage.
         </li>
         <li>
           <b>Poser le frein.</b> Mettre 15 par le haut, visser 17 avec 16 par le bas. Poser 14 puis 13 par le
           haut. Reculer la vis pour garder le feutre libre.
         </li>
         <li>
-          <b>Monter l’axe.</b> Introduire 04 sous le socle. Descendre 02 dans la bague intérieure. Par
-          dessous, serrer légèrement 05 avec les trois vis 07. Vérifier la rotation. Centrer 06 et contrôler
-          sa trajectoire avant collage.
+          <b>Monter l’axe.</b> Introduire 04 sous le socle et le soutenir. Descendre 02 dans la bague
+          intérieure. Par dessous, serrer légèrement 05 avec les trois vis 07. Vérifier la rotation. Centrer
+          06 et contrôler sa trajectoire avant collage.
         </li>
         <li>
           <b>Présenter la carte 08.</b> Sur 09, centrer la puce sur l’aimant. Sortir les fils par la fente.
-          Fixer 09 avec 10. Mesurer l’écart sur un tour entier, puis vérifier que le socle reste libre.
+          Fixer 09 avec 10. Contrôler l’écart sur un tour entier, puis vérifier que la roue tourne librement.
         </li>
         <li>
-          <b>Contrôler le dessus.</b> Centrer 01 sur 02. Vérifier sa tenue et la garde sous le plateau. Régler
-          le frein à l’arrêt. Bloquer avec 16. Le guide précise les essais avant tout branchement.
+          <b>Fixer les quatre pieds.</b> Passer un collier dans chaque pied et sous le tasseau. Brider les
+          deux extrémités de chaque tasseau à l’établi. Laisser le milieu ouvert. Vérifier la stabilité avant
+          d’appuyer sur la roue.
+        </li>
+        <li>
+          <b>Contrôler le dessus.</b> Centrer 01 sur 02. Vérifier sa tenue et la garde sous le plateau. À
+          l’arrêt, par dessous, régler 17 et bloquer 16 avec deux clés de 10. Le guide précise les essais
+          avant tout branchement.
         </li>
       </ol>
+      <svg
+        id="bench"
+        viewBox="0 0 165 80"
+        role="img"
+        aria-label="Coupe d’un des quatre pieds. Le collier traverse le pied et passe sous le tasseau."
+        style="max-width: 550px; width: 100%"
+      >
+        <rect x="14" y="44" width="25" height="25" fill="#caa570" />
+        <path id="foot" transform="translate(26.5 0)" fill-rule="evenodd" />
+        <path
+          d="M13 38.3 H40 V70 H13 Z"
+          fill="none"
+          stroke="#dc7c29"
+          stroke-width="1.5"
+          stroke-linejoin="round"
+        />
+        <g fill="currentColor" font-size="4.3">
+          <text x="48" y="12">Coupe d’un pied du socle 03</text>
+          <text x="48" y="21">Le logement central reste vide.</text>
+          <text x="48" y="39.7">Collier amovible · passage 6 × 3 mm</text>
+          <text x="48" y="57">Tasseau du banc · 25 × 25 mm</text>
+          <text x="48" y="66" id="spacing"></text>
+        </g>
+      </svg>
+      <p>
+        Les tasseaux, les colliers et les serre-joints sont des outils de banc. Ils restent hors de la roue.
+      </p>
     </details>
     <details id="shop">
       <summary>Références et budget pour une ou deux roues</summary>

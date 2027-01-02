@@ -40,18 +40,19 @@ export function shopping(parts) {
       1,
       17.82,
       'https://fr.farnell.com/ams-osram-group/as5048a-ts-ek-ab/carte-adaptateur-capteur-position/dp/4759580',
-      'Sur commande. 14,85 € HT + 20 % supposés. Confirmer l’aimant inclus et la révision.',
+      'Délai fabricant annoncé de 7 semaines, à confirmer. 14,85 € HT + 20 % supposés. Vérifier la révision et la présence de l’aimant 06 avant toute commande.',
     ],
     [
       '07',
       'Vis laiton M3 × 12 · DIN 84',
       count('07'),
       10,
-      10.23,
-      'https://www.vis-express.be/vis-metaux-tete-cylindrique-tc-fendue-laiton-din-84/34907-vis-metaux-laiton-tete-cylindrique-tc-fendue-m3x12-microvis-3663072238527.html',
-      'Lot belge. Le prix pour 100 est plus bas par vis mais plus élevé par lot.',
+      10.14,
+      'https://www.vis-express.fr/vis-metaux-laiton-tete-cylindrique-tc-fendue-din-84/22539-2371734-vis-metaux-laiton-tete-cylindrique-tc-fendue-m3x12.html',
+      'Laiton non magnétique. Pour deux roues, un lot de 100 revient moins cher que deux lots de 10.',
       'u',
       2,
+      [100, 12.18],
     ],
     [
       '11',
@@ -98,9 +99,9 @@ export function shopping(parts) {
       'Vis M6 × 20 · DIN 933 A2',
       count('17'),
       1,
-      0.17,
-      'https://www.marleva.net/7539-vis-a-tete-hexagonale-th-entierement-filetee-din-933-m-6-x-20-inox-a2.html',
-      'Pas de 1 mm. Provision avec TVA.',
+      0.6,
+      'https://www.vis-express.fr/vis-metaux-inox-a2-tete-hexagonale-th-din-933/19040-vis-metaux-inox-a2-tete-hexagonale-th-m6x20.html',
+      'Pas de 1 mm, même fournisseur que les écrous et les vis 07.',
     ],
     [
       'AD',
@@ -126,16 +127,16 @@ export function shopping(parts) {
     ],
     [
       'FL',
-      'Fil souple 0,14 mm²',
+      'Fil souple 0,14 mm² · FC14N 49090',
       3.2,
       10,
-      2.01,
-      'https://www.reichelt.com/fr/fr/shop/produit/toron_en_cuivre_isole_10_m_1_x_0_14_mm_blanc-10299',
-      'Longueur provisoire. Prix de décembre 2026. Repérer les extrémités.',
+      2.3,
+      'https://www.gotronic.fr/art-bobine-10-m-de-cablage-fc14n-23880.htm',
+      'Longueur provisoire. Repérer chaque extrémité. Grouper avec la carte 12.',
       'm',
       1,
     ],
-  ].map(([id, name, n, pack, price, url, note, unit = 'u', extra = 0]) => ({
+  ].map(([id, name, n, pack, price, url, note, unit = 'u', extra = 0, bulk]) => ({
     id,
     name,
     n,
@@ -145,26 +146,63 @@ export function shopping(parts) {
     note,
     unit,
     extra,
+    bulk,
+    vendor: new URL(url).hostname.replace(/^www\./, ''),
+    date: ['PETG', '13', 'EP'].includes(id) ? '12/2026' : '02/01/2027',
   }))
   for (const p of parts) {
     p.shop = p.file ? 'PETG' : p.id === '06' ? '08' : p.ref
     if (!goods.some((g) => g.id === p.shop)) throw Error('Missing reference ' + p.id)
   }
-  const total = (f) => goods.reduce((s, g) => s + g.price * f(g), 0)
-  const packs = (wheels, extra) => total((g) => Math.ceil((g.n * wheels + g.extra * extra) / g.pack))
+  const total = (f) => goods.reduce((s, g) => s + f(g), 0)
+  const packs = (wheels, reserve) =>
+    total((g) => {
+      const need = g.n * wheels + (reserve ? g.extra : 0)
+      return Math.min(
+        ...[[g.pack, g.price], ...(g.bulk ? [g.bulk] : [])].map(([n, price]) => Math.ceil(need / n) * price),
+      )
+    })
+  // One delivery per domain. Unknown charges stay blank.
+  const estimates = {
+    'fr.farnell.com': [
+      17.99,
+      'Préparation sous 75 € HT, hypothèse haute 14,99 € HT + 20 %. Tarif à confirmer.',
+      'https://fr.farnell.com/terms-of-purchase',
+    ],
+    'guitarnblues.com': [5, 'À partir de 5 € en France métropolitaine.'],
+    'gotronic.fr': [4.5, 'Point relais à partir de 4,50 € pour la carte et la bobine de fil.'],
+  }
+  const shipping = [...new Set(goods.map((g) => g.vendor))].map((vendor) => {
+    const [amount, note, link] = estimates[vendor] ?? [null, 'À chiffrer']
+    return { vendor, amount, note, link: link || goods.find((g) => g.vendor === vendor).url }
+  })
+  const known = shipping.reduce((sum, g) => sum + (g.amount ?? 0), 0)
+  const equipment = [
+    'Imprimante PETG et lit utile de 210 × 210 mm',
+    'Pied à coulisse, comparateur sur support et cales',
+    'Multimètre et essai de référence du toucher',
+    'Fer à souder, étain, repères de fils et retenue du câble',
+    'Quatre serre-joints et établi ouvert au milieu',
+    'Carte du lecteur, alimentation protégée et instruments de contrôle',
+  ]
+
   // Provisional tools/test allowance, subject to borrowing and actual quotes.
   const tools = [
-    ['Taraud M3 et porte-taraud', 15],
+    ['Tarauds M3 dont finition et porte-taraud', 15],
     ['Tournevis plat et deux clés de 10', 12],
     ['Petites fournitures et gabarit d’essai', 8],
-    ['Chute de panneau et fixation du socle', 9],
+    ['Deux tasseaux et quatre colliers pour le banc', 9],
   ]
   const once = tools.reduce((a, t) => a + t[1], 0)
   return {
     goods,
     tools,
+    shipping,
+    known,
+    equipment,
+    pair: packs(2, 0),
     once,
-    single: total((g) => g.n / g.pack),
+    single: total((g) => (g.n * g.price) / g.pack),
     one: packs(1, 0),
     first: packs(1, 1) + once,
     two: packs(2, 1) + once,
@@ -174,7 +212,7 @@ export function shopping(parts) {
 export const notes = {
   '01': 'Le dessus se colle sur la roue. Le métal reste isolé. On espère détecter la main à travers le plastique et l’air.',
   '02': 'Le bord strié, le plateau et l’axe central forment un seul bloc. La grande face plane se pose sur le lit de l’imprimante.',
-  '03': 'Le socle porte le roulement, le cuivre et le frein. Il se fixe sur la table avant de poser la roue.',
+  '03': 'Le socle porte le roulement, le cuivre et le frein. Les quatre pieds se fixent au banc une fois le dessous monté.',
   '04': 'La bague intérieure tourne avec l’axe. Deux rangées de billes dans le même roulement guident le mouvement.',
   '04b':
     'La bague extérieure reste dans le socle. Le gris représente aussi les billes et les flasques internes, sans les détailler.',
@@ -190,5 +228,5 @@ export const notes = {
   14: 'Le petit cylindre coulisse dans le socle. La vis le pousse vers le haut, sans toucher directement la roue.',
   15: 'Le logement hexagonal empêche cet écrou de tourner quand on ajuste le frein.',
   16: 'Ce deuxième écrou bloque le réglage sous le socle. Même référence que 15.',
-  17: 'Par le dessous, régler le frottement à l’arrêt. Un huitième de tour déplace le poussoir de 0,125 mm.',
+  17: 'Réglage d’atelier, par dessous, roue arrêtée, avec deux clés de 10. Un huitième de tour déplace le poussoir de 0,125 mm.',
 }
