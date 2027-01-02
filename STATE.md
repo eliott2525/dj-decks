@@ -8,6 +8,7 @@ Check the [voltage warnings](chapters/05-onto-the-raspberry-pi/README.md#next-ru
 
 ## Waiting for evidence
 
+- [J1 wheel study](prototypes/jog/README.md#cost). Check the four-store estimate, the magnet and delivery before seeking purchase approval. Try the flat touch test on a separate bench and check the bearing sample before printing the rotor. The player cannot read the proposed touch board yet.
 - [First player](chapters/05-onto-the-raspberry-pi/README.md#the-decision-and-the-test). Local sound, touch on a physical panel, load times and the uninterrupted run are still open.
 - [Controls](prototypes/player-3d/README.md#controls). Try browsing, searching and returning to the waveform without a keyboard before assigning switches.
 - [Wheel](screen/wheel/README.md#compare-with-a-cdj-3000). With a loop on a CDJ, pull the first kick back. Listen for the previous part of the track or the end of the loop.

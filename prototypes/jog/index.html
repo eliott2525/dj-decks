@@ -1,0 +1,549 @@
+<!doctype html>
+<html lang="fr">
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>J1 · La jogwheel en pièces</title>
+  <style>
+    :root {
+      color-scheme: light dark;
+      --ink: var(--foreground, #202a35);
+      --line: var(--border, #ccd2d9);
+      --sub: var(--muted-foreground, #596472);
+      --active: #1762aa;
+      --wash: var(--secondary, #eff3f7);
+      --radius: 10px;
+      font: 14px/1.45 var(--font-sans, system-ui, sans-serif);
+      color: var(--ink);
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --ink: var(--foreground, #dce5ef);
+        --line: var(--border, #39414d);
+        --sub: var(--muted-foreground, #acb7c8);
+        --wash: var(--secondary, #242c36);
+        --active: #8fc7ff;
+      }
+    }
+    * {
+      box-sizing: border-box;
+    }
+    body {
+      margin: 0 auto;
+      max-width: 1180px;
+    }
+    button,
+    input,
+    select {
+      font: inherit;
+      color: inherit;
+      cursor: pointer;
+    }
+    button,
+    select {
+      background: transparent;
+      border: 1px solid var(--line);
+      border-radius: 8px;
+      padding: 7px 10px;
+      font-weight: 550;
+      white-space: nowrap;
+    }
+    button:hover,
+    select:hover {
+      background: var(--wash);
+    }
+    button:focus-visible,
+    select:focus-visible,
+    input:focus-visible,
+    [tabindex]:focus-visible {
+      outline: 2px solid var(--active);
+      outline-offset: 1px;
+    }
+    button[aria-pressed='true'],
+    button.on {
+      color: white;
+      background: #235e97;
+      border-color: #235e97;
+    }
+    a {
+      color: var(--active);
+      text-underline-offset: 3px;
+    }
+    input[type='range'] {
+      accent-color: #2874bf;
+      min-width: 55px;
+    }
+    b,
+    strong {
+      font-weight: 650;
+    }
+    p {
+      margin: 6px 0;
+    }
+    .quiet,
+    small {
+      color: var(--sub);
+      font-size: 12px;
+    }
+    nav,
+    .toolbar,
+    .line,
+    .slider,
+    .mode {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+    .line {
+      justify-content: space-between;
+    }
+    .toolbar {
+      margin: 10px 0;
+    }
+    .grow {
+      flex: 1;
+    }
+    .mono,
+    .id,
+    td.num {
+      font-family: var(--font-mono, ui-monospace, monospace);
+      font-variant-numeric: tabular-nums;
+    }
+    .stage {
+      isolation: isolate;
+      position: relative;
+      background: radial-gradient(ellipse at 50% 40%, #fafbfc, #e8eef4);
+      border-radius: var(--radius);
+      overflow: hidden;
+      color: #435369;
+      user-select: none;
+      container-type: inline-size;
+    }
+    #scene,
+    #slice {
+      width: 100%;
+      height: 460px;
+      display: block;
+      touch-action: none;
+    }
+    #slice {
+      height: auto;
+      min-height: 290px;
+      max-height: 520px;
+      touch-action: pan-y;
+    }
+    .stage canvas {
+      cursor: grab;
+    }
+    .stage canvas:active {
+      cursor: grabbing;
+    }
+    .stage [hidden],
+    [hidden] {
+      display: none !important;
+    }
+    .hint,
+    .stamp {
+      position: absolute;
+      pointer-events: none;
+      left: 14px;
+      font-size: 12px;
+      letter-spacing: 0.015em;
+    }
+    .stamp {
+      top: 12px;
+      font-weight: 600;
+    }
+    .hint {
+      bottom: 11px;
+    }
+    .stage button {
+      color: #2c4156;
+      background: #ffffffc9;
+      border-color: #cdd7de;
+    }
+    .stage button:hover {
+      background: white;
+    }
+    .tools {
+      position: absolute;
+      right: 12px;
+      bottom: 10px;
+      display: flex;
+      gap: 5px;
+    }
+    .tools button {
+      min-width: 34px;
+      padding: 5px 8px;
+    }
+    #legend {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 12px;
+      font-size: 12px;
+      color: var(--sub);
+      margin: 7px 0;
+    }
+    .dot {
+      width: 10px;
+      height: 10px;
+      display: inline-block;
+      flex: none;
+      border-radius: 3px;
+      margin-right: 5px;
+    }
+    .slider {
+      padding: 9px 0;
+      gap: 10px;
+      font-size: 13px;
+    }
+    #legend {
+      flex: 1;
+    }
+    .slider input {
+      flex: 1;
+    }
+    #detail {
+      border-top: 1px solid var(--line);
+      padding: 11px 0 6px;
+      min-height: 90px;
+    }
+    #partName {
+      font-weight: 680;
+      font-size: 16px;
+    }
+    #partInfo {
+      font-size: 13px;
+      margin: 6px 0;
+    }
+    .parts {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 4px 10px;
+      margin-bottom: 10px;
+    }
+    .part {
+      display: flex;
+      gap: 6px;
+      align-items: center;
+      text-align: left;
+      border: 0;
+      border-bottom: 1px solid var(--line);
+      border-radius: 4px;
+      font-size: 12px;
+      font-weight: 500;
+      white-space: normal;
+      line-height: 1.25;
+      padding: 8px 4px;
+      min-height: 34px;
+    }
+    .part .dot {
+      margin: 0;
+    }
+    .id {
+      font-size: 11px;
+      opacity: 0.85;
+    }
+    details {
+      border-top: 1px solid var(--line);
+      padding: 10px 0;
+    }
+    summary {
+      cursor: pointer;
+      font-weight: 650;
+    }
+    details p,
+    li,
+    td,
+    th {
+      font-size: 13px;
+    }
+    li {
+      margin: 7px 0;
+    }
+    ol {
+      padding-left: 22px;
+    }
+    .part i {
+      margin-left: auto;
+      font-style: normal;
+    }
+    .price {
+      font-variant-numeric: tabular-nums;
+    }
+    .section-label {
+      font-size: 3.5px;
+      fill: #22374a;
+      font-family: system-ui, sans-serif;
+      font-weight: 600;
+    }
+    .pick {
+      cursor: pointer;
+    }
+    .pick:hover {
+      filter: brightness(0.85);
+    }
+    .leaders {
+      stroke: #708599;
+      stroke-width: 0.35;
+      fill: none;
+    }
+    #selector {
+      max-width: 100%;
+      font-size: 13px;
+    }
+    @media (min-width: 940px) {
+      .main {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) 294px;
+        gap: 22px;
+      }
+      .parts {
+        grid-template-columns: 1fr;
+        gap: 0;
+      }
+      .part {
+        min-height: 26px;
+        padding-block: 4px;
+      }
+      #detail {
+        border-top: 0;
+        padding: 0 0 8px;
+      }
+      #scene {
+        height: 538px;
+      }
+      .part {
+        font-size: 13px;
+      }
+      .toolbar {
+        margin: 14px 0;
+      }
+    }
+    @media (max-width: 550px) {
+      #scene {
+        height: 355px;
+      }
+      #slice {
+        min-height: 215px;
+      }
+      .parts {
+        grid-template-columns: 1fr 1fr;
+      }
+      .toolbar {
+        gap: 4px;
+      }
+      nav {
+        gap: 3px;
+      }
+      .toolbar button,
+      .mode button,
+      .slider button {
+        font-size: 12px;
+        padding: 7px 5px;
+      }
+      .stamp,
+      .hint {
+        font-size: 10px;
+        left: 9px;
+      }
+      .hint {
+        max-width: 46%;
+      }
+      .tools {
+        right: 7px;
+      }
+      .line {
+        gap: 3px;
+      }
+      #legend {
+        gap: 7px;
+        font-size: 11px;
+      }
+      .slider {
+        gap: 4px;
+      }
+      #selector {
+        max-width: 150px;
+      }
+      .section-label {
+        font-size: 4.2px;
+      }
+    }
+  </style>
+  <style>
+    /*ORDERS_CSS*/
+  </style>
+  <body>
+    <div class="line">
+      <strong>J1 &nbsp;·&nbsp; Ø 190 mm</strong
+      ><span class="quiet">Étude à tester &nbsp; / &nbsp; <span id="counts"></span></span>
+    </div>
+    <div class="toolbar">
+      <nav aria-label="Vues">
+        <button data-view="axis">Le centre</button><button data-view="whole">Montée</button
+        ><button data-view="open">Éclatée</button><button data-view="cut">Coupe</button
+        ><button data-view="brake">Frein</button>
+      </nav>
+      <span class="grow"></span>
+      <div class="mode">
+        <button id="rotate" aria-pressed="false">↻ Tourner</button><button id="flip">Dessous</button>
+      </div>
+    </div>
+    <div class="main">
+      <div>
+        <div class="stage">
+          <canvas
+            id="scene"
+            aria-label="Roue en 3D. Glisser pour l’orienter, sélectionner une pièce pour l’identifier."
+          ></canvas>
+          <svg id="slice" xmlns="http://www.w3.org/2000/svg" hidden></svg>
+          <div class="stamp mono" id="stamp"></div>
+          <div class="hint" id="hint">Glisse pour orienter · Clique sur une pièce</div>
+          <div class="tools" id="tools">
+            <button id="minus" aria-label="Dézoomer">−</button><button id="plus" aria-label="Zoomer">+</button
+            ><button id="reset" aria-label="Réinitialiser la caméra">Recentrer</button>
+          </div>
+        </div>
+        <div class="slider" id="slider">
+          <label for="explode">Assemblage</label
+          ><input id="explode" type="range" min="0" max="100" step="1" value="65" /><span
+            class="mono"
+            id="amount"
+          ></span>
+        </div>
+        <div class="line">
+          <div id="legend"></div>
+          <button id="motion" aria-pressed="false">Fixe / mobile</button>
+        </div>
+      </div>
+      <div>
+        <div id="detail" aria-live="polite">
+          <div class="line"><span id="partName"></span><button id="isolate" hidden>Isoler</button></div>
+          <p id="partInfo"></p>
+          <div id="more" class="quiet"></div>
+        </div>
+        <div id="pieces" class="parts"></div>
+      </div>
+    </div>
+    <details id="sample">
+      <summary>Que faut-il imprimer pour le premier essai ?</summary>
+      <p>
+        Pour la roue complète, la simulation suppose une imprimante PETG avec un lit utile de 210 × 210 mm.
+        Vérifie la place disponible avant d’engager les frais.
+      </p>
+      <p>
+        <b>TEST-fit.stl</b> réunit deux petites formes. À gauche, la partie courte de l’axe 02. À droite, le
+        bord du logement 03. Les deux sont dessinés en coupe, dans le sens d’impression.
+      </p>
+      <svg
+        id="gauge"
+        viewBox="0 0 124 35"
+        role="img"
+        aria-label="Coupes séparées des deux formes du gabarit d’essai"
+        style="max-width: 620px; width: 100%"
+      ></svg>
+      <p id="gaugeText"></p>
+      <p>
+        Avant la grande impression, vérifier aussi si le cuivre peut détecter une main à travers un
+        échantillon plat. Voir le protocole dans GUIDE.md.
+      </p>
+    </details>
+    <details id="how">
+      <summary>Dans quel ordre monter la roue ?</summary>
+      <p>
+        Avant le montage, essayer le roulement sur les deux formes de TEST-fit et tester le toucher à plat. Le
+        gabarit reste hors de la roue. Suivre GUIDE.md pour les contrôles.
+      </p>
+      <ol>
+        <li>
+          <b>Préparer la roue 02.</b> Tarauder les trois avant-trous de l’axe au pas M3. Vérifier la position
+          de l’aimant 06, puis sa retenue après collage.
+        </li>
+        <li>
+          <b>Préparer le socle 03.</b> Poser les trois écrous 19 côté dessus. Poser le cuivre 11, faire
+          descendre le fil par la fente. Présenter la carte 12 en dessous. Garder les pieds libres.
+        </li>
+        <li>
+          <b>Poser le frein.</b> Mettre 15 par le haut et visser 17 avec 16 par le bas. Poser le ressort 18
+          sur le bout de 17. Coiffer le ressort avec le poussoir 14 muni du feutre 13. Reculer la vis pour
+          libérer le feutre.
+        </li>
+        <li>
+          <b>Retourner ensemble 02 et 03.</b> Placer les trois cales amovibles comme dans le guide. Poser le
+          dessus de la roue sur une surface plane. Enfiler le roulement 04 autour de l’axe, dans le socle.
+          Serrer légèrement le flasque 05 sur la bague intérieure avec les trois vis courtes 07.
+        </li>
+        <li>
+          <b>Fermer le logement du roulement.</b> Placer 08 sur les quatre pions de 09. Sortir les fils par la
+          fente. Engager la collerette de 09 dans 03. Serrer les trois vis longues 10 dans les écrous 19.
+          Contrôler l’écart entre l’aimant et la puce par les deux fenêtres. Remettre à l’endroit et retirer
+          les cales.
+        </li>
+        <li>
+          <b>Fixer les quatre pieds.</b> Passer un collier dans chaque pied et sous le tasseau. Brider les
+          deux extrémités de chaque tasseau à l’établi. Laisser le milieu ouvert. Vérifier la stabilité avant
+          d’appuyer sur la roue.
+        </li>
+        <li>
+          <b>Contrôler le dessus.</b> Centrer 01 sur 02. Vérifier sa tenue et la garde sous le plateau. À
+          l’arrêt, par dessous, régler 17 et bloquer 16 avec deux clés de 10. Le guide précise les essais
+          avant tout branchement.
+        </li>
+      </ol>
+      <svg
+        id="bench"
+        viewBox="0 0 165 80"
+        role="img"
+        aria-label="Coupe d’un des quatre pieds. Le collier traverse le pied et passe sous le tasseau."
+        style="max-width: 550px; width: 100%"
+      >
+        <rect x="14" y="44" width="25" height="25" fill="#caa570" />
+        <path id="foot" transform="translate(26.5 0)" fill-rule="evenodd" />
+        <path
+          d="M13 38.3 H40 V70 H13 Z"
+          fill="none"
+          stroke="#dc7c29"
+          stroke-width="1.5"
+          stroke-linejoin="round"
+        />
+        <g fill="currentColor" font-size="4.3">
+          <text x="48" y="12">Coupe d’un pied du socle 03</text>
+          <text x="48" y="21">Le logement central reste vide.</text>
+          <text x="48" y="39.7">Collier amovible · passage 6 × 3 mm</text>
+          <text x="48" y="57">Tasseau du banc · 25 × 25 mm</text>
+          <text x="48" y="66" id="spacing"></text>
+        </g>
+      </svg>
+      <p>
+        Les tasseaux, les colliers et les serre-joints sont des outils de banc. Ils restent hors de la roue.
+      </p>
+    </details>
+    <details id="shop">
+      <summary>Références et budget pour une ou deux roues</summary>
+      <div id="reads"><!--ORDERS--></div>
+    </details>
+    <details>
+      <summary>Ce qu’il reste à prouver</summary>
+      <p>
+        Les cinq STL numérotés décrivent les pièces à imprimer. La carte 12 sert à mesurer le toucher. Le
+        logiciel actuel du lecteur ne sait pas la lire. Les détails internes du roulement, les cartes, la
+        visserie et le cuivre sont représentés par leurs volumes utiles. Les fils et les colles figurent au
+        budget. Ils ne sont pas dessinés. L’éclaté sépare les pièces pour les lire, sans simuler le trajet de
+        montage.
+      </p>
+      <p>
+        La rotation à l’écran illustre le mouvement. Le jeu, la résistance, la sensibilité de la main, le
+        ressenti par rapport à une CDJ et la compatibilité électrique n’ont pas été mesurés. Aucun achat ni
+        branchement à ce stade.
+      </p>
+    </details>
+    <p class="quiet mono" id="revision"></p>
+    <script id="data" type="application/json">
+      __DATA__
+    </script>
+    <script>
+      __SCRIPT__
+    </script>
+  </body>
+</html>

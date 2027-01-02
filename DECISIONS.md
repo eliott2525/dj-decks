@@ -181,6 +181,8 @@ One line per choice. If we change our mind, the old line moves to [Replaced](#re
 | 2027-01-01 | Use the Mac as a temporary screen and keyboard for the Pi. | This lets us try the player before choosing a panel. <a id="pi-preview"></a> |
 | 2027-01-01 | Keep 1920 × 1200 in landscape for the first touchscreen. | Use the full height of the [larger display](#panel-size) and check the touch targets on the real panel. <a id="panel-resolution"></a> |
 | 2027-01-01 | Reconcile accepted work in one record and [check changes before merging](AGENTS.md#record-changes-as-they-happen) | Parallel branches held different next steps. Keep evidence, proposals and approvals separate so a drawing alone cannot authorize a build <a id="project-records"></a> |
+| 2027-01-02 | Use no custom-made steel in the [homemade wheel](prototypes/jog/README.md). | The owner ruled it out on cost. Use stock parts and try printing the shapes we need. The mechanism still needs a physical test. <a id="wheel-stock-steel"></a> |
+| 2027-01-02 | Derive the [J1 study](prototypes/jog/README.md) views, printable parts and parts list from one assembly. | Every item must be traceable from its place in the wheel to its source. Mark test pieces separately. This is a way to review the design, with the [choice of mechanism](#wheel-mechanics) still open. <a id="wheel-one-model"></a> |
 
 ## Still open
 

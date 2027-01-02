@@ -1,0 +1,4 @@
+manifold3d==3.3.2
+trimesh==4.9.0
+numpy==2.3.5
+scipy==1.16.3
