@@ -2,6 +2,7 @@ import { shopping, notes } from './catalog.js'
 
 const parts = await Bun.file('dist/parts.json').json()
 const sliced = await Bun.file('dist/slice.json').json()
+const sample = { ...(await Bun.file('dist/sample.json').json()), ...sliced['TEST-fit.stl'] }
 for (const part of parts.filter((p) => p.file)) {
   const s = sliced[part.file]
   if (!s?.grams || !s?.layers) throw Error('Missing slice for ' + part.file)
@@ -19,7 +20,7 @@ if (!result.success) throw new AggregateError(result.logs)
 const code = await result.outputs[0].text()
 
 const html = (await file('index.html'))
-  .replace('__DATA__', () => JSON.stringify({ parts, budget, notes }))
+  .replace('__DATA__', () => JSON.stringify({ parts, budget, notes, sample }))
   .replace('__SCRIPT__', () => code.replaceAll('</script', '<\\/script'))
 await Bun.write('dist/J1.html', html)
 const csv = (rows) =>

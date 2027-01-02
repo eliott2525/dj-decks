@@ -1,9 +1,22 @@
 import { createViewer } from './raster.js'
-const { parts, budget, notes } = JSON.parse(document.getElementById('data').textContent)
+const { parts, budget, notes, sample } = JSON.parse(document.getElementById('data').textContent)
 const $ = (id) => document.getElementById(id)
 const money = (n) => n.toLocaleString('fr-FR', { style: 'currency', currency: 'EUR' })
 const dot = (col) => '<span class="dot" style="background:#' + col + '"></span>'
 const canvas = $('scene')
+const french = (n) => n.toLocaleString('fr-FR', { minimumFractionDigits: 2 })
+const color = (id) => '#' + parts.find((p) => p.id === id).color
+$('gauge').innerHTML = `
+  <path d="${sample.boss}" fill="${color('02')}" transform="translate(24 23)" fill-rule="evenodd"/>
+  <path d="${sample.seat}" fill="${color('03')}" transform="translate(87 23)" fill-rule="evenodd"/>
+  <g fill="currentColor" text-anchor="middle" font-size="3.5">
+    <text x="24" y="30">02 · Ø ${french(sample.post_d)} mm</text>
+    <text x="87" y="30">03 · Ø ${french(sample.housing_d)} mm</text>
+  </g>`
+$('gaugeText').textContent =
+  'Environ ' +
+  french(sample.grams) +
+  ' g pour les deux. Une fois les formes refroidies, sépare-les. Essaye le même roulement sur chacune, à la main. Garde ces formes à part. Aucune ne se monte sur la roue.'
 const total = parts.reduce((s, p) => s + p.qty, 0)
 const prints = parts.filter((p) => p.file)
 $('counts').textContent = total + ' pièces dont ' + prints.length + ' imprimées'
@@ -259,7 +272,7 @@ $('rotate').onclick = () => {
   if (turning) viewer.play()
   else viewer.update()
 }
-$('flip').onclick = () => viewer.fit(true, true)
+$('flip').onclick = () => viewer.flip()
 $('reset').onclick = () => viewer.fit(true)
 $('motion').onclick = () => {
   movement = !movement

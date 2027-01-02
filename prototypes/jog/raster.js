@@ -21,15 +21,14 @@ export function createViewer(canvas, parts, state, pick) {
     height,
     last
   const side = Math.min(2, Math.max(1.5, devicePixelRatio))
-  function fit(reset = false, under = false) {
+  function fit(reset = false, under) {
     if (canvas.hidden) return
     const { solo, amount, selected } = state()
     if (reset) {
       zoom = 1
       yaw = 0.3
-      elevation =
-        (under || (solo && ['02', '03', '05'].includes(selected.id)) ? -1 : 1) *
-        (solo ? 0.55 : 0.8 - 0.61 * amount)
+      const underside = under ?? (solo && ['02', '03', '05'].includes(selected.id))
+      elevation = (underside ? -1 : 1) * (solo ? 0.55 : 0.8 - 0.61 * amount)
     }
     const w = Math.round(canvas.clientWidth * side),
       h = Math.round(canvas.clientHeight * side)
@@ -94,7 +93,8 @@ export function createViewer(canvas, parts, state, pick) {
 
   function draw() {
     if (canvas.hidden || !width) return
-    const { amount, solo, selected, movement } = state()
+    const { amount, solo, selected, movement, turning } = state()
+    document.getElementById('flip').textContent = elevation < 0 ? 'Dessus' : 'Dessous'
     const se = Math.sin(elevation),
       ce = Math.cos(elevation)
     let size = Math.max((232 * height) / width, 193 + amount * 171),
@@ -159,7 +159,7 @@ export function createViewer(canvas, parts, state, pick) {
     }
     ctx.putImageData(img, 0, 0)
     // An on-screen azimuth indicator, only while the demonstration is running.
-    if (state().turning && (!selected || selected.id === '01') && elevation > 0) {
+    if (turning && (!selected || selected.id === '01') && elevation > 0) {
       const theta = yaw + angle - Math.PI / 2
       const surface = parts[0].box[5] + (solo ? 0 : parts[0].explode * amount) - tz
       const x = width / 2 + scale * 62 * Math.cos(theta)
@@ -173,6 +173,7 @@ export function createViewer(canvas, parts, state, pick) {
     }
     if (
       !solo &&
+      !turning &&
       !selected &&
       zoom === 1 &&
       amount > 0.95 &&
@@ -279,6 +280,7 @@ export function createViewer(canvas, parts, state, pick) {
   new ResizeObserver(() => fit()).observe(canvas)
   return {
     fit,
+    flip: () => fit(true, elevation >= 0),
     update: fit,
     zoom: magnify,
     play: () => {

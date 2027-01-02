@@ -1,5 +1,5 @@
 {
   "name": "jog-one",
   "private": true,
-  "scripts": { "build": "python3 model.py && python3 slice.py && bun build.js" }
+  "scripts": { "build": "python3 model.py && python3 slice.py && bun build.js && python3 package.py" }
 }

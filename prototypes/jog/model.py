@@ -22,6 +22,9 @@ shaft = 25 - 0.10
 seat = 52 + 0.16
 pilot = 2.5
 magnet_seat = 6.14
+cap_radius = 9.0
+cap_bore = 5.05
+head_radius = 3.0
 brake_x = 79
 gap = 1.6
 floor = -33.6
@@ -62,6 +65,12 @@ def encode(a):
     return base64.b64encode(a.tobytes()).decode()
 
 
+def section_path(p):
+    # Front cut through the centre and the brake. SVG coordinates point down.
+    section = p.rotate((-90, 0, 0)).slice(0).to_polygons()
+    return " ".join("M" + " ".join(f"{x:.3f},{-y:.3f}" for x, y in path) + "Z" for path in section)
+
+
 def add(code, name, p, color, explode, *, rot=False, print_face=None, qty=1, ref=None, offset=0):
     assert p.status() == Error.NoError and p.volume() > 0, code
     m = mesh_of(p)
@@ -91,11 +100,7 @@ def add(code, name, p, color, explode, *, rot=False, print_face=None, qty=1, ref
         record.update(
             file=filename, size=check.extents.round(2).tolist(), cm3=round(p.volume() / 1000, 3)
         )
-    # Front cut through the centre and the brake. SVG coordinates point down.
-    section = p.rotate((-90, 0, 0)).slice(0).to_polygons()
-    record["path"] = " ".join(
-        "M" + " ".join(f"{x:.3f},{-y:.3f}" for x, y in path) + "Z" for path in section
-    )
+    record["path"] = section_path(p)
     record["xyz"] = encode(np.rint(m.vertices * 200).astype("<i2"))
     assert len(m.vertices) < 65536 and abs(m.vertices).max() < 163
     record["tri"] = encode(m.faces.astype("<u2"))
@@ -112,7 +117,7 @@ rotor += disk(15.75, -3, gap + 0.1) + disk(shaft / 2, -23.4, -2.9)
 # never determine where the magnet runs.
 rotor += disk(4.6, -28.6, -23.3)
 rotor -= disk(magnet_seat / 2, -30, -26.6)
-rotor -= around(disk(pilot / 2, -24, -10, 8, n=40))
+rotor -= around(disk(pilot / 2, -24, -10, cap_radius, n=40))
 add("01", "Disque alu", disk(75, gap + 4 + pad, gap + 7 + pad), "b8c5d2", 122, rot=True)
 add("02", "Roue et axe", rotor, "35465d", 81, rot=True, print_face=180)
 
@@ -133,8 +138,10 @@ add("04", "Bague intérieure", ring(12.5, 16.25, -23.6, -3), "e5ba7b", -35, rot=
 add("04b", "Corps du roulement", ring(16.25, 26, -23.6, -3), "97aabc", -35, ref="04", qty=0)
 
 # The cap clamps the inner ring with 0.2 mm nominal clearance to the shaft end.
-cap = ring(5.05, 15.75, -28.6, -23.6)
-cap -= around(disk(1.7, -30, -23, 8, n=40) + disk(3, -30, -26.1, 8, n=48))
+cap = ring(cap_bore, 15.75, -28.6, -23.6)
+cap -= around(
+    disk(1.7, -30, -23, cap_radius, n=40) + disk(head_radius, -30, -26.1, cap_radius, n=48)
+)
 add("05", "Flasque tournant", cap, "e99142", -55, rot=True, print_face=180)
 add("06", "Aimant", disk(3, -29.2, -26.7), "dd5163", -76, rot=True)
 
@@ -149,7 +156,7 @@ def screw(x, z, length_free):
     )
 
 
-add("07", "Vis du flasque", around(screw(8, -26.1, 2.7)), "cba263", -64, qty=3, rot=True)
+add("07", "Vis du flasque", around(screw(cap_radius, -26.1, 2.7)), "cba263", -64, qty=3, rot=True)
 # PCB envelope and its sensing package. Wires leave downwards through the tray.
 pcb = block(0, 6.5, 22, 28, floor + pad, floor + pad + 1.6)
 for x in (-9, 9):
@@ -191,7 +198,7 @@ add(
 # shoulder, 3 pilot holes and a spigot of the same diameter as the rotor.
 def coupon():
     boss = disk(15.75, 0, 4.6) + disk(shaft / 2, 4.6, 11)
-    boss -= around(disk(pilot / 2, -1, 12, 8, n=40))
+    boss -= around(disk(pilot / 2, -1, 12, cap_radius, n=40))
     boss += disk(4.6, 10.9, 16.2)
     boss -= disk(magnet_seat / 2, 14.2, 17)
     gauge = ring(23, 30, 0, 3) + ring(seat / 2, 30, 3, 10)
@@ -199,6 +206,13 @@ def coupon():
     mesh_of(boss + gauge).export(path)
     c = trimesh.load_mesh(path)
     assert c.is_volume and c.body_count == 2
+    sample = {
+        "boss": section_path(boss),
+        "seat": section_path(gauge),
+        "post_d": shaft,
+        "housing_d": seat,
+    }
+    (OUT / "sample.json").write_text(json.dumps(sample))
 
 
 def assembled_glb():
@@ -219,6 +233,9 @@ def assembled_glb():
 
 def check():
     count = 0
+    # Preserve two 0.4 mm roads between a counterbore and the centre opening.
+    assert cap_radius - head_radius - cap_bore >= 0.8
+    assert shaft / 2 - cap_radius - 1.5 >= 1.8
     worst = 0
     for i, a in enumerate(solids):
         for j, b in enumerate(solids[:i]):
