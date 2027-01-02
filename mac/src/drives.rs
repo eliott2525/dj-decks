@@ -195,16 +195,20 @@ impl Sticks {
         sticks
     }
 
-    /// Those that are in now.
-    pub fn look(&self) -> Result<Value, String> {
-        let mut there = self.0.there.lock().unwrap();
-        if there.held {
-            return Ok(there.list.clone());
-        }
-        // First, so that one that comes in the meantime is seen the next time.
-        there.signs = signs(&self.0.dir);
+    fn scan(&self) -> Result<Value, String> {
         let found = find(&self.0.dir)?;
-        there.list = found.into_iter().map(|drive| self.describe(drive)).collect();
+        Ok(found.into_iter().map(|drive| self.describe(drive)).collect())
+    }
+
+    /// What the page learns when it asks for the list.
+    fn look(&self) -> Result<Value, String> {
+        let mut there = self.0.there.lock().unwrap();
+        if !there.held {
+            // Read the signs first so a change during the scan triggers another look.
+            let signs = signs(&self.0.dir);
+            there.list = self.scan()?;
+            there.signs = signs;
+        }
         Ok(there.list.clone())
     }
 
@@ -232,7 +236,12 @@ impl Sticks {
 
     /// The number of the stick that this folder is on.
     pub fn around(&self, folder: &Path) -> Option<String> {
-        self.look().ok()?;
+        // Learn any new drive numbers without consuming a change meant for the page.
+        let there = self.0.there.lock().unwrap();
+        if !there.held {
+            self.scan().ok()?;
+        }
+        drop(there);
         let folder = folder.canonicalize().ok()?;
         let known = self.0.known.lock().unwrap();
         let at = known.iter().position(|one| folder.starts_with(&one.about().folder) && one.now().is_some())?;
@@ -251,32 +260,40 @@ impl Sticks {
         let _hold = self.hold();
         let now = drive.now().ok_or_else(|| format!("“{name}” isn't there any more."))?;
         now.eject()?;
+        // A successful reply removes the stick from the page immediately. It can
+        // be back with exactly the same details before the next poll.
+        if let Some(list) = self.0.there.lock().unwrap().list.as_array_mut() {
+            list.retain(|one| &one["id"] != id);
+        }
         Ok(json!({"name": name}))
+    }
+
+    fn poll(&self) -> Option<Value> {
+        let mut there = self.0.there.lock().unwrap();
+        if there.held {
+            return None;
+        }
+        let signs = signs(&self.0.dir);
+        if there.signs == signs {
+            return None;
+        }
+        let list = self.scan().ok()?;
+        there.signs = signs;
+        if list == there.list {
+            return None;
+        }
+        there.list = list.clone();
+        Some(list)
     }
 
     /// Answers the page, and tells it when a stick came or went.
     pub fn watch(self, asked: mpsc::Receiver<crate::Request>, tell: impl Fn(Value)) {
-        let mut told = json!([]);
         loop {
             match asked.recv_timeout(Duration::from_secs(1)) {
-                Ok(request) => {
-                    let answer = self.look();
-                    if let Ok(list) = &answer {
-                        told = list.clone();
-                    }
-                    request.reply(answer);
-                }
+                Ok(request) => request.reply(self.look()),
                 Err(mpsc::RecvTimeoutError::Disconnected) => return,
                 Err(mpsc::RecvTimeoutError::Timeout) => {
-                    let same = {
-                        let there = self.0.there.lock().unwrap();
-                        there.held || there.signs == signs(&self.0.dir)
-                    };
-                    if !same
-                        && let Ok(list) = self.look()
-                        && list != told
-                    {
-                        told = list.clone();
+                    if let Some(list) = self.poll() {
                         tell(json!({"sticks": list}));
                     }
                 }
@@ -381,6 +398,28 @@ fn compare(pack: &Pack, old: &Library, format: &Format, free: u64, mut warnings:
 mod tests {
     use super::*;
     use decks_types::AudioId;
+
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn reinsert_between_polls() {
+        use std::fs;
+        let root = std::env::temp_dir().join(format!("decks-reinsert-{}", std::process::id()));
+        fs::create_dir(&root).unwrap();
+        let folder = root.join("MY STICK");
+        fs::create_dir(&folder).unwrap();
+        // Even the free space is identical when it comes back.
+        let drive = json!({"path": folder, "size": 1_000_000, "free": 500_000});
+        fs::write(root.join("sticks"), drive.to_string()).unwrap();
+        let sticks = Sticks::new(&root.join("library"));
+        let before = sticks.look().unwrap();
+        sticks.eject(&before[0]["id"]).unwrap();
+        fs::rename(folder.with_extension("ejected"), &folder).unwrap();
+        let returned = sticks.poll();
+        let repeated = sticks.poll();
+        fs::remove_dir_all(&root).unwrap();
+        assert_eq!(returned, Some(before));
+        assert_eq!(repeated, None);
+    }
 
     fn song(n: u8) -> Song {
         Song {

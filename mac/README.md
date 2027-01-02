@@ -174,6 +174,10 @@ Packaging fetches the same checksum-verified Beat This! model as the library. Se
 
 ## Tests
 
+In [the stick test at `77088cea`](https://github.com/eliott2525/dj-decks/actions/runs/53218976270/job/164804940025), WebKit missed a reinserted folder after eject. The FAT32 and exFAT runs passed. The [regression test](src/drives.rs) puts the folder back before the next scan with exactly the same free space. The old worker sent no update because the list looked identical.
+
+On 2027-01-02 the [eject reply](BRIDGE.md#copy-to-a-stick) began updating the worker's record of what is visible. The regression test then received exactly one update. Both Rust drive tests and all 11 stick export tests passed on Linux. A quick reconnect on a Mac with a physical stick remains to be tested.
+
 On 2027-01-01 [the keyboard test at `1832c739`](https://github.com/eliott2525/dj-decks/actions/runs/53214129895/job/164789616357) lost focus after closing Music folders. The [regression test](tests/page/music_in.py) moves focus before the browser delivers the close event. Both Chromium and WebKit returned focus to Edit before the fix. Both now keep it on the missing files button. The keyboard test also checks the fallback to Add music when the last file comes back.
 
 The [reload test](tests/program/mix.py) exercises a reply arriving before the new window installs its bridge. In the [first run](https://github.com/eliott2525/dj-decks/actions/runs/53212975306/job/164785915559), Chromium exposed the HTML section named `decks` before the script ran. The test driver mistook it for a listener and stopped reading. The separate playback test checks that the track, position and sound survive a page reload.
