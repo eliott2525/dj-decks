@@ -1,0 +1,272 @@
+"""J1. Millimetres, Z up, zero on the fixed deck. The same solids feed print, section and viewer."""
+
+from __future__ import annotations
+
+import base64
+import json
+import math
+from pathlib import Path
+
+import numpy as np
+import trimesh
+from manifold3d import Error, OpType
+from manifold3d import Manifold as M
+
+OUT = Path("dist")
+OUT.mkdir(exist_ok=True)
+parts = []
+solids = []
+segments = 192
+# Tune these DIAMETRAL offsets only after checking the matching printer/material.
+shaft = 25 - 0.10
+seat = 52 + 0.16
+pilot = 2.5
+magnet_seat = 6.14
+brake_x = 79
+gap = 1.6
+floor = -33.6
+pad = 0.2
+angles = (0, 120, 240)
+
+
+def disk(r, lo, hi, x=0, y=0, n=segments):
+    return M.cylinder(hi - lo, r, circular_segments=n).translate((x, y, lo))
+
+
+def block(x, y, w, d, lo, hi):
+    return M.cube((w, d, hi - lo)).translate((x - w / 2, y - d / 2, lo))
+
+
+def hexagon(af, lo, hi):
+    return disk(af / math.sqrt(3), lo, hi, brake_x, n=6)
+
+
+def ring(ri, ro, lo, hi):
+    return disk(ro, lo, hi) - disk(ri, lo - 1, hi + 1)
+
+
+def radial(shape, a):
+    return shape.rotate((0, 0, a))
+
+
+def around(shape, angles=angles):
+    return M.batch_boolean([radial(shape, a) for a in angles], OpType.Add)
+
+
+def mesh_of(s):
+    m = s.to_mesh()
+    return trimesh.Trimesh(m.vert_properties[:, :3], m.tri_verts, process=False)
+
+
+def encode(a):
+    return base64.b64encode(a.tobytes()).decode()
+
+
+def add(code, name, p, color, explode, *, rot=False, print_face=None, qty=1, ref=None, offset=0):
+    assert p.status() == Error.NoError and p.volume() > 0, code
+    m = mesh_of(p)
+    assert m.is_volume, code
+    record = {
+        "id": code,
+        "name": name,
+        "color": color,
+        "explode": explode,
+        "rot": rot,
+        "qty": qty,
+        "offset": offset,
+        "ref": ref or code,
+        "box": list(p.bounding_box()),
+    }
+    if print_face is not None:
+        assert len(p.decompose()) == 1, (code, [v.volume() for v in p.decompose()])
+        part = p.rotate((print_face, 0, 0))
+        x, y, z, u, v, _ = part.bounding_box()
+        part = part.translate((-(x + u) / 2, -(y + v) / 2, -z))
+        filename = f"J1-{code}.stl"
+        mesh_of(part).export(OUT / filename)
+        check = trimesh.load_mesh(OUT / filename)
+        assert check.is_volume and check.body_count == 1 and abs(check.volume - p.volume()) < 0.1, (
+            code
+        )
+        record.update(
+            file=filename, size=check.extents.round(2).tolist(), cm3=round(p.volume() / 1000, 3)
+        )
+    # Front cut through the centre and the brake. SVG coordinates point down.
+    section = p.rotate((-90, 0, 0)).slice(0).to_polygons()
+    record["path"] = " ".join(
+        "M" + " ".join(f"{x:.3f},{-y:.3f}" for x, y in path) + "Z" for path in section
+    )
+    record["xyz"] = encode(np.rint(m.vertices * 200).astype("<i2"))
+    assert len(m.vertices) < 65536 and abs(m.vertices).max() < 163
+    record["tri"] = encode(m.faces.astype("<u2"))
+    parts.append(record)
+    solids.append(p)
+
+
+# Rotor face down on the bed. The circular top has no overhanging disc recess.
+# The shallow flutes are negative cuts in a continuous skirt.
+rotor = disk(95, gap, gap + 4) + ring(89, 95, -11, gap + 0.1)
+rotor -= around(disk(2.5, -12, 6, 96.6, n=24), range(0, 360, 4))
+rotor += disk(15.75, -3, gap + 0.1) + disk(shaft / 2, -23.4, -2.9)
+# Locate the magnet in the rotor itself. Screw clearance in the cap must
+# never determine where the magnet runs.
+rotor += disk(4.6, -28.6, -23.3)
+rotor -= disk(magnet_seat / 2, -30, -26.6)
+rotor -= around(disk(pilot / 2, -24, -10, 8, n=40))
+add("01", "Disque alu", disk(75, gap + 4 + pad, gap + 7 + pad), "b8c5d2", 122, rot=True)
+add("02", "Roue et axe", rotor, "35465d", 81, rot=True, print_face=180)
+
+# Fixed carrier. Printed top down. Hole opens from the bottom. Four integral
+# legs leave room for both modules, the harness and access from underneath.
+body = disk(73, -5, 0) + disk(35, -23.6, -5)
+body += around(ring(5.5, 10, -44, -5).translate((62, 0, 0)), range(45, 360, 90))
+body += block(71, 0, 16, 17, -5, 0) + disk(9, -15.5, 0, brake_x)
+body -= disk(23, -25, 1) + disk(seat / 2, -25, -3)
+body -= around(disk(pilot / 2, -24, -11, 30, n=40))
+body -= disk(6.7, -7, 1, brake_x) + hexagon(10.4, -12, -6.9) + disk(3.3, -17, -11, brake_x)
+body -= block(24, -50, 7, 5, -6, 1)
+add("03", "Socle fixe", body, "547fa1", 0, print_face=180)
+
+# Bounding envelopes, not a reconstruction of the bearing races or balls.
+# Keep the inner race separate to show its actual movement.
+add("04", "Bague intérieure", ring(12.5, 16.25, -23.6, -3), "e5ba7b", -35, rot=True, ref="04")
+add("04b", "Corps du roulement", ring(16.25, 26, -23.6, -3), "97aabc", -35, ref="04", qty=0)
+
+# The cap clamps the inner ring with 0.2 mm nominal clearance to the shaft end.
+cap = ring(5.05, 15.75, -28.6, -23.6)
+cap -= around(disk(1.7, -30, -23, 8, n=40) + disk(3, -30, -26.1, 8, n=48))
+add("05", "Flasque tournant", cap, "e99142", -55, rot=True, print_face=180)
+add("06", "Aimant", disk(3, -29.2, -26.7), "dd5163", -76, rot=True)
+
+
+# DIN 84. Show the root in the tapped part, the shank in the clearance hole.
+def screw(x, z, length_free):
+    s = disk(2.75, z - 2, z, x, n=48) - block(x, 0, 7, 0.8, z - 2.1, z - 1.25)
+    return (
+        s
+        + disk(1.5, z, z + length_free, x, n=40)
+        + disk(pilot / 2, z + length_free, z + 12, x, n=40)
+    )
+
+
+add("07", "Vis du flasque", around(screw(8, -26.1, 2.7)), "cba263", -64, qty=3, rot=True)
+# PCB envelope and its sensing package. Wires leave downwards through the tray.
+pcb = block(0, 6.5, 22, 28, floor + pad, floor + pad + 1.6)
+for x in (-9, 9):
+    for y in (-5.5, 5.5):
+        pcb -= disk(1.3, -34, -30, x, y, n=36)
+pcb += block(0, 0, 5, 4.4, floor + pad + 1.6, floor + pad + 2.7)
+add("08", "Lecture de l’angle", pcb, "26ac99", -90)
+tray = disk(35, -36.6, -23.6) - disk(23, floor, -22)
+tray -= block(0, 19, 24, 7, -38, -22)
+tray -= around(disk(1.7, -38, -23, 30, n=40) + disk(3.1, -38, -27.6, 30, n=48))
+add("09", "Support du capteur", tray, "729bbd", -106, print_face=0)
+add("10", "Vis du support", around(screw(30, -27.6, 4)), "cba263", -125, qty=3, ref="07")
+
+# One electrically joined electrode. At the overlap the second pair of
+# strips rises by one foil thickness. Nominal adhesive included in 0.08 mm.
+strips = around(block(47.5, 0, 25, 75, 0, 0.08), (0, 180))
+bridge = block(0, 47.5, 70, 25, 0, 0.08)
+for sign in (-1, 1):
+    bridge += block(sign * 36.2, 47.5, 2.6, 25, 0.08, 0.16)
+strips += around(bridge, (0, 180))
+add("11", "Électrode cuivre", strips, "cf7940", 30, qty=4)
+add("12", "Détection de la main", block(0, -50, 34, 26, -7.2, -5.2), "26ac99", -28, offset=-90)
+# The pad is drawn at first contact. One turn of a regular M6 moves it 1 mm.
+add("13", "Feutre", disk(5, -0.4, gap, brake_x, n=64), "eedab5", 44)
+add("14", "Poussoir", disk(6.4, -5.4, -0.4, brake_x, n=64), "e99142", 31, print_face=0)
+nut = hexagon(10, -12, -7) - disk(3, -13, -6, brake_x)
+add("15", "Écrou prisonnier", nut, "92a2b3", 18)
+add("16", "Contre-écrou", nut.translate((0, 0, -8.5)), "92a2b3", -22, ref="15")
+add(
+    "17",
+    "Réglage du frein",
+    hexagon(10, -29.4, -25.4) + disk(3, -25.4, -5.4, brake_x),
+    "bccad4",
+    -40,
+)
+
+
+# Calibration sample only, not a part of the assembly. Includes the real
+# shoulder, 3 pilot holes and a spigot of the same diameter as the rotor.
+def coupon():
+    boss = disk(15.75, 0, 4.6) + disk(shaft / 2, 4.6, 11)
+    boss -= around(disk(pilot / 2, -1, 12, 8, n=40))
+    boss += disk(4.6, 10.9, 16.2)
+    boss -= disk(magnet_seat / 2, 14.2, 17)
+    gauge = ring(23, 30, 0, 3) + ring(seat / 2, 30, 3, 10)
+    path = OUT / "TEST-fit.stl"
+    mesh_of(boss + gauge).export(path)
+    c = trimesh.load_mesh(path)
+    assert c.is_volume and c.body_count == 2
+
+
+def assembled_glb():
+    # GLTF uses metres and Y up. One node for each selectable object.
+    scene = trimesh.Scene()
+    for part, solid in zip(parts, solids):
+        mesh = mesh_of(solid.rotate((-90, 0, 0)))
+        mesh.apply_scale(0.001)
+        mesh.visual.face_colors = list(bytes.fromhex(part["color"])) + [255]
+        name = part["id"] + " " + part["name"]
+        scene.add_geometry(mesh, node_name=name, geom_name=name)
+    path = OUT / "J1.glb"
+    scene.export(path)
+    saved = trimesh.load_scene(path)
+    assert len(saved.geometry) == len(parts)
+    assert np.allclose(saved.bounds, scene.bounds, atol=1e-6)
+
+
+def check():
+    count = 0
+    worst = 0
+    for i, a in enumerate(solids):
+        for j, b in enumerate(solids[:i]):
+            v = (a ^ b).volume()
+            worst = max(v, worst)
+            assert v < 1e-4, (parts[i]["id"], parts[j]["id"], v)
+            count += 1
+    print("Nominal intersections:", count, "pairs, max volume", worst, "mm³")
+    for p in parts:
+        if "file" in p:
+            print(p["file"], p["size"], p["cm3"], "cm³")
+    print("Pieces:", sum(p["qty"] for p in parts))
+    # A test of residual play before fabrication, not a tolerance guarantee.
+    print(
+        "Radial fit stack before PCB adjustment, excluding manufacture and play in the bearing:",
+        round((25 - shaft + seat - 52 + magnet_seat - 6) / 2 + (1.7 - 1.5), 3),
+        "mm",
+    )
+    print(
+        "Magnet relative to inner race, nominal radial clearance sum:",
+        round((25 - shaft + magnet_seat - 6) / 2, 3),
+        "mm",
+    )
+
+    # Each moving body lies in its own axisymmetric envelope. Check a full
+    # turn by filling even the flutes, counterbores and holes in that sweep.
+    sweep = (
+        disk(95, gap, gap + 4)
+        + ring(89, 95, -11, gap + 0.1)
+        + disk(75, gap + 4, gap + 7 + pad)
+        + disk(15.75, -28.6, gap)
+        + disk(16.25, -23.6, -3)
+        + disk(3, -29.2, -28.6)
+    )
+    for p, solid in zip(parts, solids):
+        overlap = (solid - sweep if p["rot"] else solid ^ sweep).volume()
+        assert overlap < 1e-4, (p["id"], overlap)
+    print(
+        "360° envelope clear. Magnet to IC:",
+        round(-29.2 - pcb.bounding_box()[-1], 3),
+        "mm. Min foil clearance:",
+        gap - strips.bounding_box()[-1],
+        "mm.",
+    )
+
+
+if __name__ == "__main__":
+    check()
+    coupon()
+    assembled_glb()
+    (OUT / "parts.json").write_text(json.dumps(parts, ensure_ascii=False, separators=(",", ":")))
