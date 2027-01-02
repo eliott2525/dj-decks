@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto'
 import { shopping, notes } from './catalog.js'
+import { orders } from './orders.js'
 
 const parts = await Bun.file('dist/parts.json').json()
 const sliced = await Bun.file('dist/slice.json').json()
@@ -35,7 +36,20 @@ const result = await Bun.build({
 if (!result.success) throw new AggregateError(result.logs)
 const code = await result.outputs[0].text()
 
+const list = orders(budget)
+const css = await file('orders.css')
+await Bun.write(
+  'dist/J1-achats.html',
+  `<!doctype html>
+<html lang="fr"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>J1 · Liste d’achats</title>
+<style>body{max-width:760px;margin:0 auto;padding:16px;font:15px/1.5 system-ui,sans-serif;color:#202a35}h1{font-size:24px;margin:0}a{color:#1762aa}${css}</style>
+<h1>J1 · Liste d’achats</h1><small>Proposition du 02/01/2027 · modèle ${revision}</small>
+<main id="reads">${list}</main></html>`,
+)
 const html = (await file('index.html'))
+  .replace('/*ORDERS_CSS*/', () => css)
+  .replace('<!--ORDERS-->', () => list)
   .replace('__DATA__', () => JSON.stringify({ parts, budget, notes, sample, revision, digests }))
   .replace('__SCRIPT__', () => code.replaceAll('</script', '<\\/script'))
 await Bun.write('dist/J1.html', html)
@@ -93,20 +107,46 @@ await Bun.write(
       'Source',
       'Limites',
       'Relevé',
+      'Magasin',
+      'Lots pour 1 roue',
+      'Lots pour 2 roues',
+      '1 roue EUR',
+      '2 roues EUR',
     ],
-    ...budget.goods.map((g) => [
-      g.id,
-      g.name,
-      g.unit,
-      g.n,
-      g.extra,
-      g.pack,
-      g.price.toFixed(2),
-      g.url,
-      g.note,
-      g.date,
+    ...budget.goods
+      .toSorted((a, b) => a.vendor.localeCompare(b.vendor))
+      .map((g) => [
+        g.id,
+        g.name,
+        g.unit,
+        g.n,
+        g.extra,
+        g.pack,
+        g.price.toFixed(2),
+        g.url,
+        g.note,
+        g.date,
+        g.vendor,
+        ...g.lots,
+        ...g.lots.map((n) => (n * g.price).toFixed(2)),
+      ]),
+    ...budget.tools.map(([name, price]) => [
+      'Outil',
+      name,
+      'u',
+      0,
+      1,
+      1,
+      price.toFixed(2),
+      '',
+      'Provision',
+      '',
+      '',
+      1,
+      1,
+      price.toFixed(2),
+      price.toFixed(2),
     ]),
-    ...budget.tools.map(([name, price]) => ['Outil', name, 'u', 0, 1, 1, price.toFixed(2), '', 'Provision']),
     ...budget.shipping.map((s) => [
       'Port',
       s.vendor,
@@ -114,10 +154,14 @@ await Bun.write(
       '',
       '',
       '',
-      s.amount?.toFixed(2) ?? '',
+      '',
       s.link,
       s.note,
       '02/01/2027',
+      s.vendor,
+      '',
+      '',
+      ...s.fees.map((amount) => amount?.toFixed(2) ?? ''),
     ]),
     ...budget.equipment.map((name) => [
       'À vérifier',
@@ -154,7 +198,7 @@ await Bun.write(
       '',
       '',
       '',
-      (budget[key] + budget.known).toFixed(2),
+      (budget[key] + budget.known[i]).toFixed(2),
       '',
       'Frais inconnus et outils non chiffrés exclus.',
     ]),

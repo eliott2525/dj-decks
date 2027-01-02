@@ -1,0 +1,61 @@
+#reads {
+  --divider: var(--line, #ccd2d9);
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+#reads table {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 14px 0 24px;
+  font-size: 14px;
+}
+#reads td,
+#reads th {
+  padding: 8px 6px;
+  text-align: left;
+  vertical-align: top;
+  border-bottom: 1px solid var(--divider);
+}
+#reads thead,
+#reads tfoot {
+  background: var(--wash, #eff3f7);
+  font-weight: 650;
+}
+#reads .num {
+  white-space: nowrap;
+  text-align: right;
+  width: 19%;
+}
+#reads details {
+  padding: 10px 0;
+  border-top: 1px solid var(--divider);
+}
+#reads summary {
+  font-weight: 600;
+  cursor: pointer;
+}
+#reads td details {
+  border: none;
+  padding: 2px 0 0;
+  font-size: 13px;
+}
+#reads td summary {
+  font-weight: 450;
+}
+#reads td small,
+#reads td details {
+  color: var(--sub, #505d6b);
+}
+@media (max-width: 480px) {
+  #reads td,
+  #reads th {
+    padding: 7px 3px;
+    font-size: 13px;
+  }
+}
+@media print {
+  #reads tr,
+  #reads details {
+    break-inside: avoid;
+  }
+}

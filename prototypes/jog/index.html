@@ -264,37 +264,12 @@
     ol {
       padding-left: 22px;
     }
-    .scroller {
-      overflow-x: auto;
-    }
-    table {
-      width: 100%;
-      border-collapse: collapse;
-      font-size: 12px;
-    }
-    td,
-    th {
-      padding: 8px 5px;
-      text-align: left;
-      vertical-align: top;
-      border-bottom: 1px solid var(--line);
-    }
-    .num {
-      white-space: nowrap;
-      text-align: right;
-    }
     .part i {
       margin-left: auto;
       font-style: normal;
     }
     .price {
       font-variant-numeric: tabular-nums;
-    }
-    #reads {
-      padding: 6px 0;
-    }
-    #reads p {
-      font-size: 13px;
     }
     .section-label {
       font-size: 3.5px;
@@ -395,6 +370,9 @@
         font-size: 4.2px;
       }
     }
+  </style>
+  <style>
+    /*ORDERS_CSS*/
   </style>
   <body>
     <div class="line">
@@ -543,7 +521,7 @@
     </details>
     <details id="shop">
       <summary>Références et budget pour une ou deux roues</summary>
-      <div id="reads"></div>
+      <div id="reads"><!--ORDERS--></div>
     </details>
     <details>
       <summary>Ce qu’il reste à prouver</summary>

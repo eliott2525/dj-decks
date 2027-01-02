@@ -3,44 +3,46 @@
 export function shopping(parts) {
   const count = (key) => parts.filter((p) => p.ref === key).reduce((n, p) => n + p.qty, 0)
   const grams = Number(parts.reduce((v, p) => v + (p.grams || 0), 0).toFixed(2))
+  const digiKeyNetCents = { '08': 1700, 12: 681, FL: 84 }
+  const gross = (id) => Math.round(digiKeyNetCents[id] * 1.2) / 100
   const goods = [
     [
       '01',
-      'Alu 5052 Ø150 × 3 mm · Uxcell P-2114956',
+      'QUARKZMAN · aluminium 5052 Ø150 × 3 mm',
       count('01'),
-      2,
-      21.48,
-      'https://www.harfington.com/de-de/products/p-2114956',
-      'Prix allemand. Vérifier la planéité et le tarif livré en France.',
+      1,
+      11.99,
+      'https://www.amazon.fr/dp/B0HQQ8XV4H',
+      'Un disque par roue. Confirmer le diamètre en mm et contrôler la planéité.',
     ],
     [
       'PETG',
-      'PETG noir · Arianeplast 423',
+      'NextShapes · PETG noir 1,75 mm',
       grams,
       1000,
-      19.99,
-      'https://www.arianeplast.com/fr/3d-filament-petg/423-petg-noir-3d-filament-arianeplast-fabrique-en-france.html',
-      'Simulation PrusaSlicer, 30 % de remplissage à 1,27 g/cm³. Prix de décembre 2026 à revoir.',
+      12.47,
+      'https://www.amazon.fr/dp/B0FNWGMNZQ',
+      'Simulation à 30 % de remplissage et 1,27 g/cm³. Refaire le test d’ajustement avec ce filament.',
       'g',
       250,
     ],
     [
       '04',
-      'ISB 3205-ZZ · 25 × 52 × 20,6',
+      'KBFDEE · 3205 ZZ 25 × 52 × 20,6 mm',
       count('04'),
       1,
-      10.85,
-      'https://adajusa.fr/en/double-row-angular-contact-ball-roller/9821-bearing-3205-zz-25x52x20-6mm-isb-8435532898214.html',
-      'Confirmer le jeu normal, la forme des bagues et la résistance au démarrage.',
+      18.15,
+      'https://www.amazon.fr/dp/B0HR9V46PV',
+      'Deux rangées à contact oblique. Écarter la version annoncée à 20 mm. Vérifier le jeu, les appuis et la résistance au démarrage.',
     ],
     [
       '08',
-      'Kit AS5048A-TS_EK_AB · 4759580',
+      'Carte de rotation AS5048A ADAPTERBOARD',
       count('08'),
       1,
-      17.82,
-      'https://fr.farnell.com/ams-osram-group/as5048a-ts-ek-ab/carte-adaptateur-capteur-position/dp/4759580',
-      'Délai fabricant annoncé de 7 semaines, à confirmer. 14,85 € HT + 20 % supposés. Vérifier la révision et la présence de l’aimant 06 avant toute commande.',
+      gross('08'),
+      'https://www.digikey.fr/fr/products/detail/ams-osram-usa-inc/AS5048A-ADAPTERBOARD/3188612',
+      'Confirmer la carte 22 × 28 mm et la présence de l’aimant 06 de Ø6 × 2,5 mm aimanté en travers. Sinon le budget est incomplet.',
     ],
     [
       '07',
@@ -86,34 +88,34 @@ export function shopping(parts) {
     ],
     [
       '11',
-      'Ruban cuivre 25 mm · COP25',
+      'Eco-Fused · ruban de cuivre 25 mm',
       count('11') * 75,
-      1000,
-      3,
-      'https://www.guitarnblues.com/7616-cuivre-blindage-guitare-auto-adhesif-25mm.html',
-      'Vérifier la continuité des quatre bandes.',
+      20000,
+      10.99,
+      'https://www.amazon.fr/dp/B07CSJMN11',
+      'Adhésif conducteur. Mesurer l’épaisseur, prévue à 0,08 mm, et vérifier la continuité aux quatre coins.',
       'mm',
       100,
     ],
     [
       '12',
-      'Adafruit MPR121 · ADA1982',
+      'Adafruit 1982 · carte tactile MPR121',
       count('12'),
       1,
-      10.2,
-      'https://www.gotronic.fr/art-module-tactile-capacitif-12-entrees-ada1982-22162.htm',
-      'Pour mesurer le signal sur le banc. Interface I²C. Le logiciel actuel ne sait pas la lire.',
+      gross('12'),
+      'https://www.digikey.fr/fr/products/detail/adafruit-industries-llc/1982/4990787',
+      'Mesure sur le banc en I²C. Le logiciel actuel ne sait pas la lire.',
     ],
     [
       '13',
-      'Feutre adhésif Ø10 × 2',
-      count('13'),
-      108,
-      7.33,
-      'https://www.amazon.fr/dp/B07PKFS9Z5',
-      'Ancien relevé de décembre 2026. Lot et épaisseur à confirmer.',
-      'u',
-      5,
+      'Loxzevox · feutre adhésif 20 × 2 mm',
+      count('13') * 12,
+      5000,
+      6.99,
+      'https://www.amazon.fr/dp/B0GZ15BMNR',
+      'Découper un rond de Ø10 mm par tronçon de 12 mm. Vérifier les 2 mm avec la colle et essayer le frein.',
+      'mm',
+      60,
     ],
     [
       '15',
@@ -135,34 +137,34 @@ export function shopping(parts) {
     ],
     [
       'AD',
-      'Double face 3M GPT-020 · 12 mm',
-      1000,
-      50000,
-      10.69,
-      'https://solbi-mural.com/fr/rubans-adhesifs-double-face/78-3m-ruban-double-face-polyester-gpt-020-transparent-4054596009530.html',
-      '0,2 mm pour les deux cartes et le disque. Tester l’adhérence.',
+      'KQDRAVINE · double face isolant 10 × 0,2 mm',
+      1200,
+      25000,
+      8.35,
+      'https://www.amazon.fr/dp/B0FJDGDZ98',
+      'Épaisseur annoncée. Tester l’isolation, la tenue au glissement et le décollement sur aluminium et PETG avant montage.',
       'mm',
-      500,
+      600,
     ],
     [
       'EP',
-      'Araldite Standard · 2 × 15 ml',
+      'Loctite · Power Epoxy Rapide 5 min',
       0.1,
-      30,
-      16.07,
-      'https://www.amazon.fr/dp/B00AU0MW1K',
-      'Aimant. Prix de décembre 2026 à revoir. Provision incluant les pertes.',
+      25,
+      7.01,
+      'https://www.amazon.fr/dp/B01LYEU43E',
+      'Essai de collage de l’aimant sur PETG indispensable. Prévoir les pertes et attendre le durcissement complet.',
       'ml',
       2,
     ],
     [
       'FL',
-      'Fil souple 0,14 mm² · FC14N 49090',
+      'Adafruit 1878 · fil souple 26 AWG',
       3.2,
-      10,
-      2.3,
-      'https://www.gotronic.fr/art-bobine-10-m-de-cablage-fc14n-23880.htm',
-      'Longueur provisoire. Repérer chaque extrémité. Grouper avec la carte 12.',
+      2,
+      gross('FL'),
+      'https://www.digikey.fr/en/products/detail/adafruit-industries-llc/1878/10670001',
+      'Vérifier le passage des fils et les longueurs de chaque liaison avant de couper. Repérer les extrémités.',
       'm',
       1,
     ],
@@ -178,7 +180,7 @@ export function shopping(parts) {
     extra,
 
     vendor: new URL(url).hostname.replace(/^www\./, ''),
-    date: id === '18' ? 'Provision' : ['PETG', '13', 'EP'].includes(id) ? '12/2026' : '02/01/2027',
+    date: id === '18' ? 'Provision' : '02/01/2027',
   }))
   const dimensions = {
     '06': 'Aimantation diamétrale, Ø6 × 2,5 mm',
@@ -193,27 +195,32 @@ export function shopping(parts) {
     p.shop = p.file ? 'PETG' : p.id === '06' ? '08' : p.ref
     if (!goods.some((g) => g.id === p.shop)) throw Error('Missing reference ' + p.id)
   }
+  // The spare stock is shared by the two wheels. Count whole packs before pricing.
+  const quantity = (g, wheels, reserve) => Math.ceil((g.n * wheels + (reserve ? g.extra : 0)) / g.pack)
+  for (const g of goods) g.lots = [quantity(g, 1, true), quantity(g, 2, true)]
   const total = (f) => goods.reduce((s, g) => s + f(g), 0)
-  const packs = (wheels, reserve) =>
-    total((g) => {
-      const need = g.n * wheels + (reserve ? g.extra : 0)
-      return Math.ceil(need / g.pack) * g.price
-    })
-  // One delivery per domain. Unknown charges stay blank.
-  const estimates = {
-    'fr.farnell.com': [
-      17.99,
-      'Préparation sous 75 € HT, hypothèse haute 14,99 € HT + 20 %. Tarif à confirmer.',
-      'https://fr.farnell.com/terms-of-purchase',
-    ],
-    'guitarnblues.com': [5, 'À partir de 5 € en France métropolitaine.'],
-    'gotronic.fr': [4.5, 'Point relais à partir de 4,50 € pour la carte et la bobine de fil.'],
-  }
+  const packs = (wheels, reserve) => total((g) => quantity(g, wheels, reserve) * g.price)
   const shipping = [...new Set(goods.map((g) => g.vendor))].map((vendor) => {
-    const [amount, note, link] = estimates[vendor] ?? [null, 'À chiffrer']
-    return { vendor, amount, note, link: link || goods.find((g) => g.vendor === vendor).url }
+    const lines = goods.filter((g) => g.vendor === vendor)
+    const subtotal = [0, 1].map((i) => lines.reduce((s, g) => s + g.lots[i] * g.price, 0))
+    let fees = [null, null]
+    let link = lines[0].url
+    let note = 'Livraison et minimum de commande à confirmer.'
+    if (vendor === 'amazon.fr') {
+      note = 'La gratuité affichée dépend de la première commande. Plusieurs vendeurs ou colis possibles.'
+    } else if (vendor === 'digikey.fr') {
+      link = 'https://www.digikey.fr/fr/resources/currencyprompt'
+      const net = [0, 1].map((i) => lines.reduce((s, g) => s + g.lots[i] * digiKeyNetCents[g.id], 0))
+      fees = net.map((cents) => (cents >= 5000 ? 0 : 21.6))
+      const prices = net.map((cents) => (cents / 100).toFixed(2).replace('.', ','))
+      note = `Pour une roue, ${prices[0]} € HT. Pour deux, ${prices[1]} € HT. Port offert à partir de 50 € selon le barème. Hypothèses à vérifier au panier, seuil hors taxes, port de 18 € HT sous ce seuil et TVA de 20 %.`
+    } else if (vendor === 'vis-express.fr') {
+      link = 'https://www.vis-express.fr/content/1-livraison-retours-et-remboursements'
+      note = 'Sous le seuil de 59 € TTC en relais en France métropolitaine.'
+    }
+    return { vendor, subtotal, fees, note, link }
   })
-  const known = shipping.reduce((sum, g) => sum + (g.amount ?? 0), 0)
+  const known = [0, 1].map((i) => shipping.reduce((sum, s) => sum + (s.fees[i] ?? 0), 0))
   const equipment = [
     'Imprimante PETG et lit utile de 210 × 210 mm',
     'Pied à coulisse, comparateur sur support et cales',

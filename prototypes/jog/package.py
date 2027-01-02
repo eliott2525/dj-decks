@@ -7,7 +7,9 @@ from zipfile import ZIP_DEFLATED, ZipFile
 
 out = Path("dist")
 items = json.loads((out / "parts.json").read_text())
-files = [out / name for name in ("J1.html", "J1.glb", "J1-pieces.csv", "J1-budget.csv")]
+files = [
+    out / name for name in ("J1.html", "J1-achats.html", "J1.glb", "J1-pieces.csv", "J1-budget.csv")
+]
 files += [Path("GUIDE.md"), out / "TEST-fit.stl"]
 files += [out / p["file"] for p in items if p.get("file")]
 manifest = "".join(f"{sha256(f.read_bytes()).hexdigest()}  {f.name}\n" for f in files)

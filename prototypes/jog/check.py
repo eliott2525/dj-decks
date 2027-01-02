@@ -45,9 +45,20 @@ for wheels, reserve in ((1, False), (1, True), (2, True), (2, False)):
         + (setup if reserve else 0)
     )
 assert actual == [round(price, 2) for price in expected]
-shipping = [float(row[6]) for row in costs if row[0] == "Port" and row[6]]
+shipping = {row[1]: row[13:15] for row in costs if row[0] == "Port"}
+assert shipping["digikey.fr"] == ["21.60", "0.00"]
+assert all(v == ["", ""] for k, v in shipping.items() if k != "digikey.fr")
+assert {row[10] for row in costs if row[0] in refs} == set(shipping)
 partial = [float(row[6]) for row in costs if row[0] == "Avec port partiel"]
-assert partial == [round(price + sum(shipping), 2) for price in actual[2:4]]
+for i, wheels in enumerate((1, 2)):
+    for row in costs:
+        if row[0] in refs:
+            n, extra, size, price = map(float, row[3:7])
+            qty = math.ceil((n * wheels + extra) / size)
+            assert int(row[11 + i]) == qty
+            assert float(row[13 + i]) == round(price * qty, 2)
+    assert round(sum(float(row[13 + i] or 0) for row in costs), 2) == partial[i]
+    assert partial[i] == round(actual[2 + i] + sum(float(v[i] or 0) for v in shipping.values()), 2)
 assert len({len(r) for r in costs}) == 1
 print("Verified quantities, print files and budget scenarios", actual, partial)
 
@@ -223,15 +234,36 @@ with sync_playwright() as pw:
     assert "87,68" in page.locator("#spacing").text_content()
     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
     click("details#shop > summary")
-    assert str(partial[0]).replace(".", ",") in page.locator("#reads b").first.inner_text()
-    page.locator("#reads summary").first.click()
-    assert page.locator("#reads details a").count() == len([r for r in costs if r[0] == "Port"])
-    page.locator("#reads summary").last.click()
-    page.locator("#reads input[type=checkbox]").first.check()
+
+    def check_orders():
+        headline = page.locator("#reads b").first.inner_text()
+        assert all(f"{v:.2f}".replace(".", ",") in headline for v in partial)
+        assert page.locator("#reads .purchases").count() == len(shipping)
+        assert page.locator("#reads tr[data-id]").count() == len(refs)
+        for row in costs:
+            if row[0] in refs:
+                listing = page.locator(f'#reads tr[data-id="{row[0]}"]')
+                assert listing.locator("a").get_attribute("href") == row[7]
+                for i, cell in enumerate(listing.locator("td.num").all()):
+                    assert cell.inner_text().startswith("× " + row[11 + i] + "\n")
+                    assert row[13 + i].replace(".", ",") in cell.inner_text()
+        click("#freight summary")
+        assert page.locator("#freight a").count() == len(shipping)
+        click("#equipment summary")
+        page.locator("#reads input[type=checkbox]").first.check()
+        click("#alternatives summary")
+        assert page.locator('#alternatives a[href*="aliexpress.com"]').count() >= 5
+        assert page.locator('#alternatives a[href*="temu.com"]').count() == 1
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+
+    check_orders()
     page.locator("#bench").screenshot(path=out / "cpu-bench.png")
     page.locator("#reads").screenshot(path=out / "cpu-budget.png")
-    assert page.locator("tbody tr").count() == len(refs)
-    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+    page.goto((out / "J1-achats.html").as_uri())
+    assert data["revision"] in page.locator("body").inner_text()
+    check_orders()
+    page.set_viewport_size({"width": 960, "height": 900})
+    shot("orders")
     assert not errors, errors
     print(mode, "offline desktop + mobile interaction OK")
     b.close()
